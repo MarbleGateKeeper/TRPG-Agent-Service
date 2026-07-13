@@ -44,7 +44,10 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
+from trpg_service.library.content import ContentEntryService
+from trpg_service.library.derive import RowNativePackageDeriver
 from trpg_service.library.imports import LibraryImportService
+from trpg_service.library.publishing import LibraryPublishingService
 from trpg_service.library.service import LibraryService
 from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
@@ -73,6 +76,7 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
+from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.inbound_queue import InboundQueueStore
@@ -156,6 +160,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.scenario_store = ScenarioStore(app.state.engine)
     app.state.canon_node_store = CanonNodeStore(app.state.engine)
     app.state.achievement_definition_store = AchievementDefinitionStore(app.state.engine)
+    app.state.content_entry_store = ContentEntryStore(app.state.engine)
+    app.state.content_entry_service = ContentEntryService(app.state.content_entry_store)
     app.state.library_service = LibraryService(
         accounts=app.state.account_store,
         series=app.state.series_store,
@@ -169,6 +175,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
         library=app.state.library_service,
+        content=app.state.content_entry_service,
+    )
+    app.state.library_publishing_service = LibraryPublishingService(
+        library=app.state.library_service,
+        content=app.state.content_entry_service,
+        artifact_root=settings.trpg_artifact_root,
+        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        rule_verification_bridge=RulePackageVerificationBridge(settings.trpg_skill_source),
+    )
+    app.state.row_native_package_deriver = RowNativePackageDeriver(
+        artifact_root=settings.trpg_artifact_root,
+        entries=app.state.content_entry_store,
+        content_packages=app.state.content_package_store,
+        scenarios=app.state.scenario_store,
     )
     app.state.platform_clock = lambda: datetime.now(UTC)
 

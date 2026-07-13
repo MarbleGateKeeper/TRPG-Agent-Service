@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.api.platform_auth import platform_now, require_platform_account
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
+from trpg_service.library.derive import PackageDeriveError
 from trpg_service.library.imports import LibraryImportError
 from trpg_service.library.service import LibraryError
 from trpg_service.storage.models import (
@@ -478,6 +479,22 @@ def download_artifact(artifact_id: str, request: Request, account: PlatformAccou
             artifact_id,
         )
     except LibraryImportError as error:
+        raise HTTPException(status_code=404, detail="not_found") from error
+    return FileResponse(
+        download.path,
+        filename=download.filename,
+        media_type=download.media_type,
+    )
+
+
+@router.get("/artifacts/by-version/{version_id}/download")
+def download_version(version_id: str, request: Request, account: PlatformAccount):
+    try:
+        download = request.app.state.row_native_package_deriver.derive_for_owner(
+            account.id,
+            version_id,
+        )
+    except PackageDeriveError as error:
         raise HTTPException(status_code=404, detail="not_found") from error
     return FileResponse(
         download.path,

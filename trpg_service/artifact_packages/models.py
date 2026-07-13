@@ -58,6 +58,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "audit-state-evolution",
         "audit-run-state-compaction",
         "human-index",
+        "content-entry",
     }
 )
 ALLOWED_AUDIENCES = frozenset(
@@ -69,6 +70,7 @@ ALLOWED_AUDIENCES = frozenset(
         "seat",
         "audit",
         "service",
+        "reveal-on-settlement",
     }
 )
 ALLOWED_INLINE_MODES = frozenset({"full", "summary", "none"})

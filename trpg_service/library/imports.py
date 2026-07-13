@@ -2,12 +2,18 @@ import mimetypes
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
 from trpg_service.artifacts.registry import ArtifactRegistry
-from trpg_service.artifacts.types import ArtifactPackageUnsupported, read_artifact_manifest
+from trpg_service.artifacts.types import (
+    ArtifactPackageUnsupported,
+    read_artifact_manifest,
+)
+from trpg_service.library.content import ContentEntryService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
@@ -43,10 +49,21 @@ class AuthorDownload:
 
 
 @dataclass(frozen=True)
+class ImportedContentEntry:
+    document: str
+    document_key: str
+    position: int
+    audience: list[str]
+    payload: Any
+    row_native: bool
+
+
+@dataclass(frozen=True)
 class LibraryImportService:
     engine: Engine
     artifact_root: Path
     library: LibraryService
+    content: ContentEntryService
 
     def import_package(
         self,
@@ -65,6 +82,7 @@ class LibraryImportService:
         domain_type = str(manifest.get("domainType") or "")
         if domain_type not in _SUPPORTED_DOMAINS:
             raise LibraryImportError("unsupported_domain_type")
+        imported_entries = self._read_content_entries(source_path)
         registry = ArtifactRegistry(self.artifact_root, validation_bridge=None)
         with session_scope(self.engine) as session:
             artifact = registry.import_file(
@@ -79,6 +97,7 @@ class LibraryImportService:
                 manifest,
                 domain_type,
                 artifact_id,
+                imported_entries,
                 now=now,
             )
         except Exception:
@@ -91,6 +110,7 @@ class LibraryImportService:
         manifest: dict,
         domain_type: str,
         artifact_id: str,
+        imported_entries: list[ImportedContentEntry],
         *,
         now: datetime,
     ) -> ImportedEntity:
@@ -103,7 +123,7 @@ class LibraryImportService:
                 evolution_profile="card",
                 now=now,
             )
-            self.library.publish_scenario_version(
+            version = self.library.publish_scenario_version(
                 owner_account_id,
                 entity.id,
                 rule_stack=[],
@@ -114,6 +134,7 @@ class LibraryImportService:
                 migration_notes=None,
                 now=now,
             )
+            self._persist_content_entries(version.id, imported_entries)
             return ImportedEntity(artifact_id, "scenario", entity)
         package_kind = "rule" if domain_type == "rule-package" else "background"
         entity = self.library.create_content_package(
@@ -124,14 +145,91 @@ class LibraryImportService:
             series_id=None,
             now=now,
         )
-        self.library.publish_content_package_version(
+        version = self.library.publish_content_package_version(
             owner_account_id,
             entity.id,
             artifact_id=artifact_id,
             migration_notes=None,
             now=now,
         )
+        self._persist_content_entries(version.id, imported_entries)
         return ImportedEntity(artifact_id, package_kind, entity)
+
+    def _read_content_entries(self, source_path: Path) -> list[ImportedContentEntry]:
+        reader = ArtifactPackageReader(source_path)
+        reader.validate_metadata()
+        audience = AudienceContext(roles=frozenset({"service"}))
+        entries = []
+        seen_row_keys = set()
+        for member in reader.all_members():
+            result = reader.read_member(member.id, audience)
+            if member.media_type == "application/json" or member.media_type.endswith("+json"):
+                payload = result.json
+            elif member.media_type.startswith("text/"):
+                payload = result.text
+            else:
+                payload = result.bytes
+            chunking = member.chunking or {}
+            row_native = chunking.get("strategy") == "content-entry"
+            if row_native:
+                document = chunking.get("document")
+                document_key = chunking.get("documentKey")
+                position = chunking.get("position")
+                if (
+                    not isinstance(document, str)
+                    or not document
+                    or not isinstance(document_key, str)
+                    or not document_key
+                    or not isinstance(position, int)
+                    or position < 0
+                    or (document, document_key) in seen_row_keys
+                ):
+                    raise LibraryImportError("invalid_content_entry_mapping")
+                seen_row_keys.add((document, document_key))
+            else:
+                document = _legacy_document(member.role, member.path, member.id)
+                document_key = "$"
+                position = 0
+            entries.append(
+                ImportedContentEntry(
+                    document=document,
+                    document_key=document_key,
+                    position=position,
+                    audience=list(dict.fromkeys(item.audience for item in member.audiences)),
+                    payload=payload,
+                    row_native=row_native,
+                )
+            )
+        return entries
+
+    def _persist_content_entries(
+        self,
+        version_ref: str,
+        entries: list[ImportedContentEntry],
+    ) -> None:
+        for entry in entries:
+            audience = entry.audience or ["service"]
+            if entry.row_native:
+                self.content.persist_entry(
+                    version_ref=version_ref,
+                    document=entry.document,
+                    document_key=entry.document_key,
+                    payload=entry.payload,
+                    audience=audience,
+                    position=entry.position,
+                )
+                continue
+            audience_by_key = (
+                {key: audience for key in entry.payload}
+                if isinstance(entry.payload, dict)
+                else {"$": audience}
+            )
+            self.content.persist_document(
+                version_ref,
+                entry.document,
+                entry.payload,
+                audience_by_key=audience_by_key,
+            )
 
     def _discard_artifact(self, artifact_id: str) -> None:
         path: Path | None = None
@@ -190,3 +288,16 @@ class LibraryImportService:
             filename=path.name,
             media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
         )
+
+
+def _legacy_document(role: str, path: str, member_id: str) -> str:
+    mapped = {
+        "scenario": "scenario",
+        "scenario-lobby": "lobby",
+        "scenario-player-setup": "player-setup",
+        "background-package": "background",
+    }.get(role)
+    if mapped is not None:
+        return mapped
+    normalized = Path(path).as_posix().removeprefix("content/")
+    return normalized or member_id

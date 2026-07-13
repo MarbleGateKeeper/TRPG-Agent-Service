@@ -28,21 +28,40 @@ class ContentEntryService:
     ) -> None:
         items = list(payload.items()) if isinstance(payload, dict) else [("$", payload)]
         for position, (document_key, value) in enumerate(items):
-            payload_kind, payload_values, content_bytes = _normalize_payload(value)
-            entry = self.entries.ensure_entry(
-                content_hash=sha256(content_bytes).hexdigest(),
-                payload_kind=payload_kind,
-                search_text=_extract_search_text(value, document_key=document_key),
-                **payload_values,
-            )
-            self.entries.bind(
+            self.persist_entry(
                 version_ref=version_ref,
                 document=document,
                 document_key=document_key,
-                entry_id=entry.id,
                 audience=list(audience_by_key.get(document_key, ("owner",))),
                 position=position,
+                payload=value,
             )
+
+    def persist_entry(
+        self,
+        *,
+        version_ref: str,
+        document: str,
+        document_key: str,
+        payload: Any,
+        audience: Sequence[str],
+        position: int,
+    ) -> None:
+        payload_kind, payload_values, content_bytes = _normalize_payload(payload)
+        entry = self.entries.ensure_entry(
+            content_hash=sha256(content_bytes).hexdigest(),
+            payload_kind=payload_kind,
+            search_text=_extract_search_text(payload, document_key=document_key),
+            **payload_values,
+        )
+        self.entries.bind(
+            version_ref=version_ref,
+            document=document,
+            document_key=document_key,
+            entry_id=entry.id,
+            audience=list(audience),
+            position=position,
+        )
 
     def reassemble(
         self,
