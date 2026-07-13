@@ -92,6 +92,31 @@ class SeriesStore:
                 session.expunge(record)
             return records
 
+    def list_all(self) -> list[SeriesRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(SeriesRecord).order_by(SeriesRecord.name, SeriesRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def set_publish_level(
+        self,
+        series_id: str,
+        publish_level: str,
+        *,
+        now: datetime,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(SeriesRecord)
+                .where(SeriesRecord.id == series_id)
+                .values(publish_level=publish_level, updated_at=now)
+            )
+
     def set_mainline_node(
         self,
         series_id: str,
@@ -351,6 +376,23 @@ class ScenarioStore:
 
     def list_by_series(self, series_id: str) -> list[ScenarioRecord]:
         return self._list(ScenarioRecord.series_id == series_id)
+
+    def list_all(self) -> list[ScenarioRecord]:
+        return self._list(ScenarioRecord.id.is_not(None))
+
+    def set_publish_level(
+        self,
+        scenario_id: str,
+        publish_level: str,
+        *,
+        now: datetime,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(ScenarioRecord)
+                .where(ScenarioRecord.id == scenario_id)
+                .values(publish_level=publish_level, updated_at=now)
+            )
 
     def publish_version(
         self,
