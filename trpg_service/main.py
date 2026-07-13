@@ -1,9 +1,11 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI
 
+from trpg_service.accounts.service import AccountService
 from trpg_service.adapters.napcat.broker import NapCatActionBroker
 from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
 from trpg_service.ai.providers.factory import create_model_provider
@@ -18,6 +20,7 @@ from trpg_service.api import (
     napcat,
     napcat_bindings,
     outbox,
+    platform_accounts,
     runs,
     tables,
 )
@@ -63,6 +66,7 @@ from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.tool_registry import ToolRegistry
 from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
+from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
@@ -126,6 +130,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
+    app.state.account_store = AccountStore(app.state.engine)
+    app.state.group_whitelist_store = GroupWhitelistStore(app.state.engine)
+    app.state.web_session_store = WebSessionStore(app.state.engine)
+    app.state.account_service = AccountService(
+        app.state.account_store,
+        app.state.web_session_store,
+    )
+    app.state.platform_clock = lambda: datetime.now(UTC)
 
     @app.middleware("http")
     async def security_headers(request, call_next):
@@ -296,6 +308,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(artifacts.router)
     app.include_router(build_workbench.router)
+    app.include_router(platform_accounts.router)
     home.mount_frontend_assets(app)
     app.include_router(home.router)
     app.include_router(tables.router)

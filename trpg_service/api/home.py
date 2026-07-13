@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "dist"
 RESERVED_WORKBENCH_PATHS = {"api", "assets"}
+RESERVED_PLATFORM_PATHS = {"api", "assets"}
 
 router = APIRouter(tags=["home"])
 
@@ -60,5 +61,18 @@ def workbench_shortcut_shell():
 @router.get("/build-workbench/{stage_session_id}", include_in_schema=False)
 def workbench_shell(stage_session_id: str):
     if stage_session_id in RESERVED_WORKBENCH_PATHS:
+        raise HTTPException(status_code=404, detail="not found")
+    return _frontend_shell()
+
+
+@router.get("/platform", include_in_schema=False)
+def platform_shell():
+    return _frontend_shell()
+
+
+@router.get("/platform/{path:path}", include_in_schema=False)
+def platform_nested_shell(path: str):
+    first_segment = path.split("/", 1)[0]
+    if first_segment in RESERVED_PLATFORM_PATHS:
         raise HTTPException(status_code=404, detail="not found")
     return _frontend_shell()
