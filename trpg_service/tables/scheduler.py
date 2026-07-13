@@ -30,12 +30,13 @@ class TableNotifier(Protocol):
 class OutboxTableNotifier:
     accounts: AccountStore
     outbox: Outbox
+    dispatch: Callable[[dict], None] | None = None
 
     def private(self, table_id: str, account_id: str, text: str) -> None:
         account = self.accounts.get_by_id(account_id)
         if account is None or not account.qq_user_id:
             return
-        self.outbox.enqueue(
+        self._enqueue(
             Delivery(
                 kind="table-private",
                 table_id=table_id,
@@ -49,13 +50,18 @@ class OutboxTableNotifier:
         )
 
     def group(self, table_id: str, group_id: str, text: str) -> None:
-        self.outbox.enqueue(
+        self._enqueue(
             Delivery(kind="table-public", table_id=table_id, text=text),
             onebot_action(
                 "send_group_msg",
                 {"group_id": int(group_id), "message": text},
             ),
         )
+
+    def _enqueue(self, delivery: Delivery, action: dict) -> None:
+        item = self.outbox.enqueue(delivery, action)
+        if self.dispatch is not None and item.action is not None:
+            self.dispatch(dict(item.action))
 
 
 @dataclass(frozen=True)

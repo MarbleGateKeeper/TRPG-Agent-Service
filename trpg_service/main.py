@@ -158,11 +158,20 @@ async def _workbench_sweeper_loop(
         sweep_once(app.state.engine, session_service, artifact_root)
 
 
+def _dispatch_table_action(app: FastAPI, action: dict) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    asyncio.create_task(app.state.napcat_dispatcher.send_action(action))
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
     settings = settings or Settings()
     app = FastAPI(title="Obsidian Gate", version="0.1.0", lifespan=_lifespan)
     app.state.settings = settings
+    app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
     app.state.account_store = AccountStore(app.state.engine)
@@ -214,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         notifier=OutboxTableNotifier(
             accounts=app.state.account_store,
             outbox=app.state.outbox,
+            dispatch=lambda action: _dispatch_table_action(app, action),
         ),
         clock=lambda: app.state.platform_clock(),
     )
@@ -250,7 +260,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         return response
 
-    app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.napcat_broker = NapCatActionBroker(app.state.napcat_dispatcher)
     app.state.inbound_queue = InboundQueueStore(app.state.engine)
     recovered = app.state.inbound_queue.recover_stale_processing()

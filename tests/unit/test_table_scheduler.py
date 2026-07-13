@@ -189,7 +189,12 @@ def test_outbox_notifier_persists_private_and_group_actions_while_offline(tmp_pa
         tmp_path,
         suffix="outbox",
     )
-    notifier = OutboxTableNotifier(accounts=accounts, outbox=SqliteOutbox(engine))
+    dispatched = []
+    notifier = OutboxTableNotifier(
+        accounts=accounts,
+        outbox=SqliteOutbox(engine),
+        dispatch=dispatched.append,
+    )
 
     notifier.private(table.id, host.id, "private reminder")
     notifier.group(table.id, table.group_id, "group reminder")
@@ -208,6 +213,7 @@ def test_outbox_notifier_persists_private_and_group_actions_while_offline(tmp_pa
         action["echo"] == record_id
         for action, record_id in zip(actions, record_ids, strict=True)
     )
+    assert dispatched == actions
 
 
 def test_app_lifespan_runs_scheduler_startup_scan_with_platform_clock(tmp_path):
