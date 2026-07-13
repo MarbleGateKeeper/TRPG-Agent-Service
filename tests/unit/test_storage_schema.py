@@ -215,7 +215,16 @@ def test_library_series_tables_created(tmp_path):
             )
         }
 
-    assert {"series", "publish_grants"} <= table_names
+    assert {
+        "achievement_definitions",
+        "canon_nodes",
+        "content_package_versions",
+        "content_packages",
+        "publish_grants",
+        "scenario_versions",
+        "scenarios",
+        "series",
+    } <= table_names
 
 
 def test_active_seat_binding_unique(tmp_path):

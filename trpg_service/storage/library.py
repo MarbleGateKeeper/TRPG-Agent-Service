@@ -6,6 +6,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
+    AchievementDefinitionRecord,
     CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
@@ -524,3 +525,90 @@ class CanonNodeStore:
                 path.append(record)
                 current_id = record.parent_id
             raise ValueError("canon_depth_exceeded")
+
+
+@dataclass(frozen=True)
+class AchievementDefinitionStore:
+    engine: Engine
+
+    def create(
+        self,
+        *,
+        scope_type: str,
+        scope_id: str,
+        name: str,
+        condition_text: str,
+        hidden: bool,
+        now: datetime,
+    ) -> AchievementDefinitionRecord:
+        record = AchievementDefinitionRecord(
+            scope_type=scope_type,
+            scope_id=scope_id,
+            name=name,
+            condition_text=condition_text,
+            hidden=hidden,
+            created_at=now,
+            updated_at=now,
+        )
+        with session_scope(self.engine) as session:
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get(self, definition_id: str) -> AchievementDefinitionRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(AchievementDefinitionRecord, definition_id))
+
+    def update(
+        self,
+        definition_id: str,
+        *,
+        name: str,
+        condition_text: str,
+        hidden: bool,
+        now: datetime,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(AchievementDefinitionRecord)
+                .where(AchievementDefinitionRecord.id == definition_id)
+                .values(
+                    name=name,
+                    condition_text=condition_text,
+                    hidden=hidden,
+                    updated_at=now,
+                )
+            )
+
+    def delete(self, definition_id: str) -> bool:
+        with session_scope(self.engine) as session:
+            result = session.execute(
+                delete(AchievementDefinitionRecord).where(
+                    AchievementDefinitionRecord.id == definition_id
+                )
+            )
+            return bool(result.rowcount)
+
+    def list_for_scope(
+        self,
+        scope_type: str,
+        scope_id: str,
+    ) -> list[AchievementDefinitionRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(AchievementDefinitionRecord)
+                    .where(
+                        AchievementDefinitionRecord.scope_type == scope_type,
+                        AchievementDefinitionRecord.scope_id == scope_id,
+                    )
+                    .order_by(
+                        AchievementDefinitionRecord.created_at,
+                        AchievementDefinitionRecord.id,
+                    )
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records

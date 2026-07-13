@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from trpg_service.storage.accounts import AccountStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import (
+    AchievementDefinitionStore,
     ContentPackageStore,
     PublishGrantStore,
     ScenarioStore,
@@ -413,3 +414,58 @@ def test_scenario_versions_preserve_ordered_stacks_and_player_contract(tmp_path)
         first.id,
         second.id,
     ]
+
+
+def test_achievement_definitions_are_managed_per_scope(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'achievements.db'}")
+    create_tables(engine)
+    achievements = AchievementDefinitionStore(engine)
+
+    visible = achievements.create(
+        scope_type="series",
+        scope_id="ser_scope",
+        name="Gatekeeper",
+        condition_text="Seal the gate.",
+        hidden=False,
+        now=NOW,
+    )
+    hidden = achievements.create(
+        scope_type="series",
+        scope_id="ser_scope",
+        name="Secret Witness",
+        condition_text="Learn the hidden name.",
+        hidden=True,
+        now=NOW + timedelta(minutes=1),
+    )
+    achievements.create(
+        scope_type="scenario",
+        scope_id="scn2_scope",
+        name="Scenario Only",
+        condition_text="Finish the scenario.",
+        hidden=False,
+        now=NOW,
+    )
+
+    assert visible.id.startswith("ach_")
+    assert achievements.get(hidden.id).hidden is True
+    assert [
+        record.id for record in achievements.list_for_scope("series", "ser_scope")
+    ] == [visible.id, hidden.id]
+
+    achievements.update(
+        visible.id,
+        name="Master Gatekeeper",
+        condition_text="Seal every gate.",
+        hidden=True,
+        now=NOW + timedelta(hours=1),
+    )
+    updated = achievements.get(visible.id)
+    assert updated.name == "Master Gatekeeper"
+    assert updated.condition_text == "Seal every gate."
+    assert updated.hidden is True
+
+    assert achievements.delete(hidden.id) is True
+    assert achievements.delete(hidden.id) is False
+    assert [
+        record.id for record in achievements.list_for_scope("series", "ser_scope")
+    ] == [visible.id]
