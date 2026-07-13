@@ -389,6 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
         account_service=app.state.account_service,
+        table_service=app.state.table_service,
         platform_clock=lambda: app.state.platform_clock(),
     )
     pacing_model_arbiter = (

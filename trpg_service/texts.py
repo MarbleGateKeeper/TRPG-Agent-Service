@@ -92,6 +92,44 @@ TABLE_DECISION_GROUP_TEMPLATE = (
     "桌 {table_id} 已到筹备时限，请发起者处理：延长、踢除未就绪者并开团，或取消。"
 )
 TABLE_HARD_CANCEL_TEMPLATE = "桌 {table_id} 在裁决期内无人处理，现已自动取消并归档。"
+TABLE_OPENED_GROUP_TEMPLATE = (
+    "桌号：{table_id}\n剧本：{scenario_name}\n筹备时限：{deadline}"
+)
+TABLE_CONSOLE_LINK_TEMPLATE = "桌控制台：{url}"
+TABLE_INVITE_DISCLOSURE = "私线内容将在结团后公开"
+TABLE_INVITE_PRIVATE_TEMPLATE = (
+    "你被邀请加入《{scenario_name}》（桌 {table_id}）。\n"
+    "{disclosure}。\n筹备页面：{url}{credentials}"
+)
+TABLE_INVITE_CREDENTIALS_TEMPLATE = (
+    "\n黑门账号已自动开通。\n用户名：{qq_user_id}\n初始密码：{password}\n"
+    "首次登录后请立即修改密码。"
+)
+TABLE_INVITE_FALLBACK_TEMPLATE = (
+    "@{qq_user_id} 暂时无法接收私聊邀请，请先私聊 bot 一句话以接收邀请。"
+)
+TABLE_INVITE_ACK_TEMPLATE = "已向 @{qq_user_id} 发出桌 {table_id} 的邀请。"
+TABLE_STARTED_TEMPLATE = "桌 {table_id} 已正式开始，所有参与角色卡快照已保存。"
+TABLE_CANCELLED_TEMPLATE = "桌 {table_id} 已取消并归档。"
+TABLE_ONLY_HOST_MESSAGE = "只有发起者可以执行这个桌操作。"
+TABLE_NOT_FOUND_MESSAGE = "当前群里没有可操作的筹备桌。"
+TABLE_INVITE_TARGET_REQUIRED = "请在 /邀请 后 @ 一位群成员。"
+TABLE_OPEN_CODE_REQUIRED = "请使用 /开桌 <剧本码>。"
+TABLE_GENERIC_FAILURE = "桌操作没有成功，请稍后重试。"
+TABLE_ERROR_MESSAGES = {
+    "account_not_active": "账号当前不可用，无法执行桌操作。",
+    "account_not_found": "请先在白名单群里发一句话开通账号。",
+    "group_active_table_conflict": "本群已有进行中或挂起的桌，暂时不能开始另一桌。",
+    "group_not_whitelisted": "这个群未开通黑门服务。",
+    "invalid_qq_user_id": TABLE_INVITE_TARGET_REQUIRED,
+    "no_openable_node": "这个系列暂时没有可开桌的正史节点。",
+    "scenario_not_found": "没有找到这个剧本码。",
+    "scenario_not_openable": "你没有在本群开这个剧本的授权。",
+    "scenario_unpublished": "这个剧本还没有可用版本。",
+    "table_full": "这张桌已达到剧本人数上限。",
+    "table_not_preparing": "这张桌已封闭邀请或不再筹备。",
+    "table_not_ready": "桌还未满足开始条件，请先查看 /桌况。",
+}
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
@@ -165,3 +203,91 @@ def table_decision_group_message(table_id: str) -> str:
 
 def table_hard_cancel_message(table_id: str) -> str:
     return TABLE_HARD_CANCEL_TEMPLATE.format(table_id=table_id)
+
+
+def table_opened_group_message(
+    table_id: str,
+    scenario_name: str,
+    deadline: str,
+) -> str:
+    return TABLE_OPENED_GROUP_TEMPLATE.format(
+        table_id=table_id,
+        scenario_name=scenario_name,
+        deadline=deadline,
+    )
+
+
+def table_console_link_message(url: str) -> str:
+    return TABLE_CONSOLE_LINK_TEMPLATE.format(url=url)
+
+
+def table_invite_private_message(
+    *,
+    table_id: str,
+    scenario_name: str,
+    url: str,
+    qq_user_id: str,
+    initial_password: str | None,
+) -> str:
+    credentials = ""
+    if initial_password is not None:
+        credentials = TABLE_INVITE_CREDENTIALS_TEMPLATE.format(
+            qq_user_id=qq_user_id,
+            password=initial_password,
+        )
+    return TABLE_INVITE_PRIVATE_TEMPLATE.format(
+        table_id=table_id,
+        scenario_name=scenario_name,
+        disclosure=TABLE_INVITE_DISCLOSURE,
+        url=url,
+        credentials=credentials,
+    )
+
+
+def table_invite_fallback_message(qq_user_id: str) -> str:
+    return TABLE_INVITE_FALLBACK_TEMPLATE.format(qq_user_id=qq_user_id)
+
+
+def table_invite_ack_message(table_id: str, qq_user_id: str) -> str:
+    return TABLE_INVITE_ACK_TEMPLATE.format(table_id=table_id, qq_user_id=qq_user_id)
+
+
+def table_started_message(table_id: str) -> str:
+    return TABLE_STARTED_TEMPLATE.format(table_id=table_id)
+
+
+def table_cancelled_message(table_id: str) -> str:
+    return TABLE_CANCELLED_TEMPLATE.format(table_id=table_id)
+
+
+def table_status_message(tables: list[dict]) -> str:
+    if not tables:
+        return TABLE_NOT_FOUND_MESSAGE
+    lines = []
+    invite_labels = {
+        "accepted": "已接受",
+        "declined": "已拒绝",
+        "invited": "待回应",
+        "removed": "已移除",
+    }
+    status_labels = {
+        "active": "进行中",
+        "cancelled": "已取消",
+        "preparing": "筹备中",
+        "ready": "就绪",
+        "suspended": "挂起",
+    }
+    for table in tables:
+        lines.append(
+            f"桌 {table['id']}｜{table['scenarioName']}｜"
+            f"{status_labels.get(table['status'], table['status'])}"
+        )
+        for seat in table["seats"]:
+            readiness = "已就绪" if seat["ready"] else "未就绪"
+            invite = invite_labels.get(seat["inviteStatus"], seat["inviteStatus"])
+            lines.append(f"- {seat['qqUserId']}：{invite} / {readiness}")
+    return "\n".join(lines)
+
+
+def table_command_error_message(reason: str) -> str:
+    return TABLE_ERROR_MESSAGES.get(reason, TABLE_GENERIC_FAILURE)

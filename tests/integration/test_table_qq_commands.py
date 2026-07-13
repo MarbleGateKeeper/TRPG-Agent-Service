@@ -1,0 +1,283 @@
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from trpg_service.adapters.napcat.dispatcher import DispatchResult
+from trpg_service.config import Settings
+from trpg_service.main import create_app
+
+NOW = datetime(2035, 5, 1, tzinfo=UTC)
+
+
+def _client(tmp_path: Path):
+    app = create_app(
+        Settings(
+            _env_file=None,
+            model_provider="fake",
+            model_response_cache_enabled=False,
+            trpg_db_url=f"sqlite:///{tmp_path / 'table-qq.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=tmp_path / "skill",
+            napcat_access_token="test-token",
+            public_base_url="https://trpg.example/base/",
+        )
+    )
+    app.state.platform_clock = lambda: NOW
+    app.state.group_whitelist_store.add("70001")
+    author = app.state.account_service.provision("60001", now=NOW).account
+    host = app.state.account_service.provision("60002", can_create=False, now=NOW).account
+    player = app.state.account_service.provision("60003", now=NOW).account
+    scenario = app.state.library_service.create_scenario(
+        author.id,
+        name="The Lantern Crossing",
+        series_id=None,
+        now=NOW,
+    )
+    app.state.library_service.publish_scenario_version(
+        author.id,
+        scenario.id,
+        rule_stack=[],
+        background_stack=[],
+        min_players=2,
+        max_players=4,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    app.state.library_service.set_publish_level(
+        author.id,
+        "scenario",
+        scenario.id,
+        "public",
+        now=NOW,
+    )
+    return TestClient(app), scenario, host, player
+
+
+def _group_event(*, message_id: int, user_id: int, text: str, mention: int | None = None):
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 70001,
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": text,
+    }
+    if mention is not None:
+        event["message"] = [
+            {"type": "text", "data": {"text": f"{text} "}},
+            {"type": "at", "data": {"qq": str(mention)}},
+        ]
+    return event
+
+
+def _private_event(*, message_id: int, user_id: int, text: str):
+    return {
+        "post_type": "message",
+        "message_type": "private",
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": text,
+    }
+
+
+def test_open_invite_status_and_start_commands_complete_the_group_flow(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(
+                message_id=1,
+                user_id=60002,
+                text=f"/开桌 {scenario.share_code.lower()}",
+            )
+        )
+        opened_group = websocket.receive_json()
+        opened_private = websocket.receive_json()
+        assert opened_group["action"] == "send_group_msg"
+        assert scenario.name in opened_group["params"]["message"]
+        assert "桌号" in opened_group["params"]["message"]
+        assert "筹备时限" in opened_group["params"]["message"]
+        assert opened_private["action"] == "send_private_msg"
+        assert "/platform/tables/" in opened_private["params"]["message"]
+        table = client.app.state.play_table_store.list_by_group("70001")[0]
+
+        websocket.send_json(
+            _group_event(
+                message_id=2,
+                user_id=60002,
+                text="/邀请",
+                mention=60003,
+            )
+        )
+        invitation = websocket.receive_json()
+        invite_ack = websocket.receive_json()
+        assert invitation["action"] == "send_private_msg"
+        assert invitation["params"]["user_id"] == 60003
+        assert "私线内容将在结团后公开" in invitation["params"]["message"]
+        assert f"/platform/tables/{table.id}" in invitation["params"]["message"]
+        assert invite_ack["action"] == "send_group_msg"
+        seat = client.app.state.play_table_seat_store.get_by_player(table.id, player.id)
+        assert seat.reachable is True
+
+        client.app.state.table_service.respond(player.id, table.id, accept=True, now=NOW)
+        for account, name in ((host, "Host Hero"), (player, "Player Hero")):
+            card = client.app.state.card_service.create_card(
+                account.id,
+                series_id=None,
+                name=name,
+                sheet={"name": name},
+                rule_version_ref=None,
+                now=NOW,
+            )
+            client.app.state.card_service.assign_card(
+                account.id,
+                table.id,
+                card.id,
+                now=NOW,
+            )
+            client.app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
+
+        websocket.send_json(
+            _group_event(message_id=3, user_id=60002, text="/桌况")
+        )
+        status = websocket.receive_json()
+        assert status["action"] == "send_group_msg"
+        assert "已就绪" in status["params"]["message"]
+
+        websocket.send_json(
+            _group_event(message_id=4, user_id=60002, text="/开始")
+        )
+        started = websocket.receive_json()
+        assert started["action"] == "send_group_msg"
+        assert "正式开始" in started["params"]["message"]
+
+    assert client.app.state.play_table_store.get(table.id).status == "active"
+    assert len(client.app.state.card_snapshot_store.list_for_table(table.id)) == 2
+
+
+def test_invite_auto_provisions_target_and_includes_credentials_and_disclosure(tmp_path):
+    client, scenario, host, _ = _client(tmp_path)
+    table = client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(
+                message_id=8,
+                user_id=60002,
+                text="/邀请",
+                mention=60006,
+            )
+        )
+        invitation = websocket.receive_json()
+        websocket.receive_json()
+
+    message = invitation["params"]["message"]
+    assert "私线内容将在结团后公开" in message
+    assert "用户名：60006" in message
+    assert "初始密码" in message
+    provisioned = client.app.state.account_store.get_by_qq_user_id("60006")
+    assert provisioned is not None
+    assert client.app.state.play_table_seat_store.get_by_player(
+        table.id,
+        provisioned.id,
+    ).reachable is True
+
+
+@pytest.mark.parametrize(
+    "private_result",
+    [None, DispatchResult(False, "private_unreachable")],
+)
+def test_invite_private_dispatch_failure_falls_back_to_group_at(
+    tmp_path,
+    monkeypatch,
+    private_result,
+):
+    client, scenario, host, _ = _client(tmp_path)
+    table = client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    original_send = client.app.state.napcat_dispatcher.send_action
+
+    async def fail_target_private(action):
+        if (
+            action.get("action") == "send_private_msg"
+            and action.get("params", {}).get("user_id") == 60005
+        ):
+            return private_result
+        return await original_send(action)
+
+    monkeypatch.setattr(client.app.state.napcat_dispatcher, "send_action", fail_target_private)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(
+                message_id=10,
+                user_id=60002,
+                text="/邀请",
+                mention=60005,
+            )
+        )
+        group_messages = [websocket.receive_json(), websocket.receive_json()]
+
+    fallback = next(
+        action
+        for action in group_messages
+        if "先私聊 bot 一句话" in action["params"]["message"]
+    )
+    assert "@60005" in fallback["params"]["message"]
+    invited = client.app.state.account_store.get_by_qq_user_id("60005")
+    seat = client.app.state.play_table_seat_store.get_by_player(table.id, invited.id)
+    assert seat.reachable is False
+
+
+def test_non_host_start_gets_host_only_message(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=20, user_id=60003, text="/开始")
+        )
+        response = websocket.receive_json()
+
+    assert response["action"] == "send_group_msg"
+    assert "只有发起者" in response["params"]["message"]
+    assert player.id != host.id
+
+
+def test_table_group_commands_are_silent_in_private_chat(tmp_path):
+    client, scenario, host, _ = _client(tmp_path)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _private_event(
+                message_id=30,
+                user_id=60002,
+                text=f"/开桌 {scenario.share_code}",
+            )
+        )
+        websocket.send_json(
+            _private_event(message_id=31, user_id=60002, text="/登录")
+        )
+        delimiter = websocket.receive_json()
+
+    assert delimiter["action"] == "send_private_msg"
+    assert "登录地址" in delimiter["params"]["message"]
+    assert client.app.state.play_table_store.list_by_group("70001") == []
+    assert host.qq_user_id == "60002"

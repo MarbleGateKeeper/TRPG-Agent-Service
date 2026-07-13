@@ -8,6 +8,7 @@ from trpg_service.runners.safety_matching import normalize_stop_signal
 class CommandKind(StrEnum):
     ENTRY = "entry"
     ACCOUNT_PRIVATE = "account-private"
+    TABLE_GROUP = "table-group"
     RUN_MANAGEMENT = "run-management"
     SAFETY = "safety"
     UNKNOWN_SLASH = "unknown-slash"
@@ -31,6 +32,7 @@ _ENTRY_STAGES = {
 }
 _BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
 _ACCOUNT_PRIVATE_COMMANDS = {"/登录", "/重置密码"}
+_TABLE_GROUP_COMMANDS = {"/开桌", "/邀请", "/桌况", "/开始", "/取消桌"}
 _RUN_MANAGEMENT_COMMANDS = {"/join", "/leave", "/status", "/go", "/swap"}
 STRUCTURED_STOP_SIGNALS = frozenset(
     normalize_stop_signal(value)
@@ -80,6 +82,8 @@ def classify_command(text: str) -> CommandDecision:
         return CommandDecision(CommandKind.SAFETY, normalized=normalized)
     if normalized in _ACCOUNT_PRIVATE_COMMANDS:
         return CommandDecision(CommandKind.ACCOUNT_PRIVATE, normalized=normalized)
+    if _is_table_group_normalized(normalized):
+        return CommandDecision(CommandKind.TABLE_GROUP, normalized=normalized)
     if normalized in _RUN_MANAGEMENT_COMMANDS or normalized.startswith("/swap "):
         return CommandDecision(CommandKind.RUN_MANAGEMENT, normalized=normalized)
     if stripped.startswith("/"):
@@ -107,6 +111,10 @@ def is_run_management_command(text: str) -> bool:
 
 def is_account_private_command(text: str) -> bool:
     return classify_command(text).kind == CommandKind.ACCOUNT_PRIVATE
+
+
+def is_table_group_command(text: str) -> bool:
+    return classify_command(text).kind == CommandKind.TABLE_GROUP
 
 
 def is_structured_safety_signal(text: str) -> bool:
@@ -160,3 +168,10 @@ def _entry_match(text: str) -> tuple[str, str] | None:
 
 def _normalize_command(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().casefold())
+
+
+def _is_table_group_normalized(normalized: str) -> bool:
+    return any(
+        normalized == command or normalized.startswith(f"{command} ")
+        for command in _TABLE_GROUP_COMMANDS
+    )

@@ -10,6 +10,7 @@ from trpg_service.floor.commands import (
     is_build_workbench_entry,
     is_run_management_command,
     is_settle_request,
+    is_table_group_command,
     is_unknown_slash,
     queue_text_for_pacing,
 )
@@ -75,6 +76,22 @@ def test_safety_bare_forms_classified():
 def test_account_private_commands_have_a_distinct_classification(text):
     assert is_account_private_command(text) is True
     assert classify_command(text).kind == CommandKind.ACCOUNT_PRIVATE
+    assert is_unknown_slash(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/开桌 A1B2C3",
+        "/邀请 @10005",
+        "/桌况",
+        "/开始",
+        "/取消桌",
+    ],
+)
+def test_table_group_commands_have_a_distinct_classification(text):
+    assert is_table_group_command(text) is True
+    assert classify_command(text).kind == CommandKind.TABLE_GROUP
     assert is_unknown_slash(text) is False
 
 

@@ -20,11 +20,12 @@ from trpg_service.floor.commands import (
     is_build_workbench_entry,
     is_run_management_command,
     is_settle_request,
+    is_table_group_command,
     is_unknown_slash,
 )
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox
-from trpg_service.floor.run_commands import RunCommandController
+from trpg_service.floor.run_commands import RunCommandController, mentioned_user_id_from_text
 from trpg_service.floor.run_settlement import RunSettlementController
 from trpg_service.floor.safety_pause import (
     RunControlState,
@@ -41,15 +42,29 @@ from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.table_run_repository import get_run_controls, set_run_controls
+from trpg_service.tables.service import TableError, TableService
 from trpg_service.texts import (
     ACCOUNT_BANNED_NOTICE,
     ACCOUNT_NOT_PROVISIONED_GUIDANCE,
     BUILD_WORKBENCH_OPENED_GROUP,
     BUILD_WORKBENCH_UNAVAILABLE,
+    TABLE_INVITE_TARGET_REQUIRED,
+    TABLE_NOT_FOUND_MESSAGE,
+    TABLE_ONLY_HOST_MESSAGE,
+    TABLE_OPEN_CODE_REQUIRED,
     account_login_info_message,
     account_password_reset_message,
     build_workbench_owner_link_message,
     prepare_seal_notification,
+    table_cancelled_message,
+    table_command_error_message,
+    table_console_link_message,
+    table_invite_ack_message,
+    table_invite_fallback_message,
+    table_invite_private_message,
+    table_opened_group_message,
+    table_started_message,
+    table_status_message,
 )
 
 if TYPE_CHECKING:
@@ -81,6 +96,14 @@ class RuntimeContext:
 @dataclass(frozen=True)
 class PrivateRuntimeContext(RuntimeContext):
     seat_key: str | None = None
+
+
+@dataclass(frozen=True)
+class PendingTableInviteDelivery:
+    table_id: str
+    seat_id: str
+    group_id: str
+    qq_user_id: str
 
 
 class RuntimeContextResolver(Protocol):
@@ -234,12 +257,16 @@ class FloorRuntime:
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
     account_service: AccountService | None = None
+    table_service: TableService | None = None
     platform_clock: Callable[[], datetime] | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
     private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
     run_controls: dict[str, RunControlState] = field(default_factory=dict)
     stop_signals_by_artifact_id: dict[str, str | None] = field(default_factory=dict)
+    pending_table_invites: dict[str, PendingTableInviteDelivery] = field(
+        default_factory=dict
+    )
     processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
         default_factory=set
     )
@@ -347,6 +374,10 @@ class FloorRuntime:
             if event.scope != "private":
                 return []
             return self._handle_account_private_command(event, text)
+        if is_table_group_command(text):
+            if event.scope != "group":
+                return []
+            return self._handle_table_group_command(event, text)
         command_stage = entry_stage(text)
         if command_stage == "run-world":
             if self.stage_session_service is None:
@@ -472,6 +503,207 @@ class FloorRuntime:
             password = self.account_service.reset_password(event.user_id, now=now)
             message = account_password_reset_message(password)
         return self._account_private_message(event.user_id, message)
+
+    def _handle_table_group_command(
+        self,
+        event: NormalizedNapCatEvent,
+        text: str,
+    ) -> list[dict]:
+        if (
+            self.table_service is None
+            or self.account_service is None
+            or event.group_id is None
+            or event.user_id is None
+        ):
+            return []
+        account = self.account_service.get_account(event.user_id)
+        if account is None:
+            return self._group_message(event.group_id, table_command_error_message("account_not_found"))
+        normalized = " ".join(text.strip().split())
+        command, _, argument = normalized.partition(" ")
+        if command == "/开桌":
+            if not argument:
+                return self._group_message(event.group_id, TABLE_OPEN_CODE_REQUIRED)
+            try:
+                table = self.table_service.open_table(
+                    account.id,
+                    event.group_id,
+                    argument,
+                    now=self._platform_now(),
+                )
+                scenario = self.table_service._scenario_for_table(table)
+            except TableError as exc:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(exc.reason),
+                )
+            url = self._table_url(table.id)
+            return [
+                *self._group_message(
+                    event.group_id,
+                    table_opened_group_message(
+                        table.id,
+                        scenario.name,
+                        table.deadline_at.isoformat(sep=" ", timespec="minutes"),
+                    ),
+                ),
+                onebot_action(
+                    "send_private_msg",
+                    {
+                        "user_id": int(event.user_id),
+                        "message": table_console_link_message(url),
+                    },
+                ),
+            ]
+        if command == "/桌况":
+            return self._group_message(
+                event.group_id,
+                table_status_message(self._table_status_payload(event.group_id)),
+            )
+        table = self._latest_owned_table(event.group_id, account.id)
+        if table is None:
+            if command == "/开始" and self._latest_group_table(event.group_id) is not None:
+                return self._group_message(event.group_id, TABLE_ONLY_HOST_MESSAGE)
+            return self._group_message(event.group_id, TABLE_NOT_FOUND_MESSAGE)
+        if command == "/邀请":
+            target_qq = mentioned_user_id_from_text(text)
+            if target_qq is None:
+                return self._group_message(event.group_id, TABLE_INVITE_TARGET_REQUIRED)
+            try:
+                invitation = self.table_service.invite(
+                    account.id,
+                    table.id,
+                    target_qq,
+                    now=self._platform_now(),
+                )
+                scenario = self.table_service._scenario_for_table(table)
+            except TableError as exc:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(exc.reason),
+                )
+            action = onebot_action(
+                "send_private_msg",
+                {
+                    "user_id": int(target_qq),
+                    "message": table_invite_private_message(
+                        table_id=table.id,
+                        scenario_name=scenario.name,
+                        url=self._table_url(table.id),
+                        qq_user_id=target_qq,
+                        initial_password=invitation.provision.initial_password,
+                    ),
+                },
+            )
+            self.pending_table_invites[action["echo"]] = PendingTableInviteDelivery(
+                table_id=table.id,
+                seat_id=invitation.seat.id,
+                group_id=event.group_id,
+                qq_user_id=target_qq,
+            )
+            return [
+                action,
+                *self._group_message(
+                    event.group_id,
+                    table_invite_ack_message(table.id, target_qq),
+                ),
+            ]
+        if command == "/开始":
+            try:
+                started = self.table_service.start(account.id, table.id, now=self._platform_now())
+            except TableError as exc:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(exc.reason),
+                )
+            return self._group_message(event.group_id, table_started_message(started.table.id))
+        if command == "/取消桌":
+            try:
+                cancelled = self.table_service.cancel(
+                    account.id,
+                    table.id,
+                    now=self._platform_now(),
+                )
+            except TableError as exc:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(exc.reason),
+                )
+            return self._group_message(
+                event.group_id,
+                table_cancelled_message(cancelled.id),
+            )
+        return []
+
+    def record_table_dispatch_result(self, action: dict, result: object) -> list[dict]:
+        pending = self.pending_table_invites.pop(str(action.get("echo") or ""), None)
+        if pending is None or self.table_service is None:
+            return []
+        reachable = bool(getattr(result, "ok", False))
+        self.table_service.seats.set_reachable(
+            pending.seat_id,
+            reachable,
+            now=self._platform_now(),
+        )
+        if reachable:
+            return []
+        return self._group_message(
+            pending.group_id,
+            table_invite_fallback_message(pending.qq_user_id),
+        )
+
+    def _latest_owned_table(self, group_id: str, account_id: str):
+        return next(
+            (
+                table
+                for table in reversed(self.table_service.tables.list_by_group(group_id))
+                if table.host_account_id == account_id
+                and table.status in {"preparing", "ready"}
+            ),
+            None,
+        )
+
+    def _latest_group_table(self, group_id: str):
+        return next(
+            (
+                table
+                for table in reversed(self.table_service.tables.list_by_group(group_id))
+                if table.status in {"preparing", "ready"}
+            ),
+            None,
+        )
+
+    def _table_status_payload(self, group_id: str) -> list[dict]:
+        payload = []
+        for table in self.table_service.tables.list_by_group(group_id):
+            if table.status not in {"preparing", "ready", "active", "suspended"}:
+                continue
+            scenario = self.table_service._scenario_for_table(table)
+            seats = []
+            for seat in self.table_service.seats.seats_for(table.id):
+                account = self.table_service.accounts.get_by_id(seat.player_account_id)
+                seats.append(
+                    {
+                        "qqUserId": account.qq_user_id if account is not None else "?",
+                        "inviteStatus": seat.invite_status,
+                        "ready": seat.ready,
+                    }
+                )
+            payload.append(
+                {
+                    "id": table.id,
+                    "scenarioName": scenario.name,
+                    "status": table.status,
+                    "seats": seats,
+                }
+            )
+        return payload
+
+    def _platform_now(self) -> datetime:
+        return self.platform_clock() if self.platform_clock is not None else datetime.now(UTC)
+
+    def _table_url(self, table_id: str) -> str:
+        return f"{self.public_base_url.rstrip('/')}/platform/tables/{table_id}"
 
     @staticmethod
     def _account_private_message(user_id: str | None, message: str) -> list[dict]:
