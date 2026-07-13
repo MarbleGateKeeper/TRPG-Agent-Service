@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from trpg_service.content_audiences import CONTENT_AUDIENCES
+
 ARTIFACT_FORMAT_VERSION = "2.0"
 SUPPORTED_FORMAT_MAJOR = 2
 PACKAGE_KIND = "artifact-package"
@@ -61,18 +63,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "content-entry",
     }
 )
-ALLOWED_AUDIENCES = frozenset(
-    {
-        "public",
-        "group",
-        "owner",
-        "gm",
-        "seat",
-        "audit",
-        "service",
-        "reveal-on-settlement",
-    }
-)
+ALLOWED_AUDIENCES = CONTENT_AUDIENCES
 ALLOWED_INLINE_MODES = frozenset({"full", "summary", "none"})
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 

@@ -11,9 +11,9 @@ from trpg_service.artifact_packages import (
     ArtifactMember,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
-    MemberAudience,
     PackageStage,
 )
+from trpg_service.content_audiences import member_audiences_from_entries
 from trpg_service.storage.content_entries import BoundContentEntry, ContentEntryStore
 from trpg_service.storage.library import ContentPackageStore, ScenarioStore
 
@@ -129,11 +129,10 @@ def _member_from_entry(domain_type: str, row: BoundContentEntry) -> ArtifactMemb
         "text": ("txt", "text/plain"),
         "blob": ("bin", "application/octet-stream"),
     }[entry.payload_kind]
-    audiences = []
-    for value in binding.audience:
-        if value == "seat":
-            raise PackageDeriveError("seat_audience_requires_identity")
-        audiences.append(MemberAudience(value))
+    try:
+        audiences = member_audiences_from_entries(binding.audience)
+    except ValueError as error:
+        raise PackageDeriveError(str(error)) from error
     return ArtifactMember(
         id=f"entry.{binding.id}",
         path=f"content/{binding.id}.{extension}",
@@ -143,7 +142,7 @@ def _member_from_entry(domain_type: str, row: BoundContentEntry) -> ArtifactMemb
         sha256="",
         size_bytes=0,
         summary="Row-native content entry.",
-        audiences=tuple(audiences),
+        audiences=audiences,
         chunking={
             "strategy": "content-entry",
             "document": binding.document,

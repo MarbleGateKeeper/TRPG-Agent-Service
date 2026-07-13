@@ -5,21 +5,11 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from trpg_service.content_audiences import CONTENT_AUDIENCES
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ContentEntryRecord, VersionContentEntryRecord
 
-ENTRY_AUDIENCES = frozenset(
-    {
-        "public",
-        "group",
-        "owner",
-        "gm",
-        "seat",
-        "audit",
-        "service",
-        "reveal-on-settlement",
-    }
-)
+ENTRY_AUDIENCES = CONTENT_AUDIENCES
 _PAYLOAD_KINDS = frozenset({"json", "text", "blob"})
 _FTS_TABLE = "content_entries_fts"
 

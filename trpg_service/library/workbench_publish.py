@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
+from trpg_service.content_audiences import audience_by_document_key
 from trpg_service.library.content import ContentEntryService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.accounts import AccountStore
@@ -198,30 +199,13 @@ def _audiences_for_document(
 ) -> Mapping[str, Sequence[str]]:
     keys = list(payload) if isinstance(payload, dict) else ["$"]
     if product_type == "scenario":
-        return {
-            key: (
-                ["reveal-on-settlement"]
-                if isinstance(payload, dict) and _declares_reveal(payload.get(key))
-                else ["group"]
-            )
-            for key in keys
-        }
+        return audience_by_document_key(payload, default="group")
     if product_type == "rule-package":
         audience = ["service"] if document.endswith((".py", ".json")) else ["group"]
         if document == "rule-package":
             audience = ["owner"]
         return {key: audience for key in keys}
-    return {key: ["group"] for key in keys}
-
-
-def _declares_reveal(value: Any) -> bool:
-    if isinstance(value, dict):
-        if value.get("revealOnSettlement") is True:
-            return True
-        return any(_declares_reveal(nested) for nested in value.values())
-    if isinstance(value, list):
-        return any(_declares_reveal(nested) for nested in value)
-    return False
+    return audience_by_document_key(payload, default="group")
 
 
 def _text(value: Any) -> str | None:

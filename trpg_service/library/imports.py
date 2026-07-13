@@ -13,6 +13,7 @@ from trpg_service.artifacts.types import (
     ArtifactPackageUnsupported,
     read_artifact_manifest,
 )
+from trpg_service.content_audiences import entry_audiences_from_members
 from trpg_service.library.content import ContentEntryService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.artifact_repository import artifact_abs_path
@@ -195,7 +196,7 @@ class LibraryImportService:
                     document=document,
                     document_key=document_key,
                     position=position,
-                    audience=list(dict.fromkeys(item.audience for item in member.audiences)),
+                    audience=entry_audiences_from_members(member.audiences),
                     payload=payload,
                     row_native=row_native,
                 )

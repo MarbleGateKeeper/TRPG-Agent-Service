@@ -21,6 +21,7 @@ from trpg_service.artifact_packages import (
     ReadPlanEntry,
     ReadProfile,
 )
+from trpg_service.content_audiences import member_audiences_from_entries
 from trpg_service.runners.prepare_lobby import (
     _compact_labeled_items,
     _compact_options,
@@ -156,7 +157,7 @@ class BundleWriter:
                     "validation-report",
                     "application/json",
                     "Scenario validation report.",
-                    audiences=(MemberAudience("audit"), MemberAudience("group")),
+                    audiences=member_audiences_from_entries(("audit", "group")),
                 ),
                 _member(
                     "index.human",
@@ -235,7 +236,7 @@ class BundleWriter:
                     "validation-report",
                     "application/json",
                     "Background package verification report.",
-                    audiences=(MemberAudience("audit"), MemberAudience("service")),
+                    audiences=member_audiences_from_entries(("audit", "service")),
                 ),
                 _member(
                     "index.human",
@@ -353,7 +354,7 @@ class BundleWriter:
                 "validation-report",
                 "application/json",
                 "Rule package verification report.",
-                audiences=(MemberAudience("audit"), MemberAudience("service")),
+                audiences=member_audiences_from_entries(("audit", "service")),
             ),
             _member(
                 "audit.rule-package-verification",
@@ -361,7 +362,7 @@ class BundleWriter:
                 "audit-rule-trace",
                 "application/json",
                 "Rule package source verification report.",
-                audiences=(MemberAudience("audit"), MemberAudience("service")),
+                audiences=member_audiences_from_entries(("audit", "service")),
             ),
             _member(
                 "index.human",
@@ -718,7 +719,7 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                     "semantic-gate-report",
                     "application/json",
                     "Complete semantic gate report.",
-                    audiences=(MemberAudience("audit"), MemberAudience("service")),
+                    audiences=member_audiences_from_entries(("audit", "service")),
                 ),
                 _member(
                     "quality.semantic-gate-summary",
@@ -1086,11 +1087,11 @@ def _member(
 
 
 def _group_audiences() -> tuple[MemberAudience, ...]:
-    return (MemberAudience("group"),)
+    return member_audiences_from_entries(("group",))
 
 
 def _audit_audiences() -> tuple[MemberAudience, ...]:
-    return (MemberAudience("audit"),)
+    return member_audiences_from_entries(("audit",))
 
 
 def _scenario_title(scenario: dict, fallback: str) -> str:
