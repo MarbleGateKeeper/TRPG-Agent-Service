@@ -6,6 +6,8 @@ from trpg_service.storage import repositories
 EXPECTED_EXPORTS = {
     "AccountStore",
     "GroupWhitelistStore",
+    "PublishGrantStore",
+    "SeriesStore",
     "WebSessionStore",
     "add_artifact",
     "add_build_workbench_token",

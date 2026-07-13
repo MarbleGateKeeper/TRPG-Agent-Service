@@ -1,0 +1,171 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from trpg_service.storage.accounts import AccountStore
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.library import PublishGrantStore, SeriesStore
+from trpg_service.storage.models import PublishGrantRecord
+
+NOW = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+def _stores(tmp_path: Path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'library.db'}")
+    create_tables(engine)
+    return AccountStore(engine), SeriesStore(engine), PublishGrantStore(engine)
+
+
+def _account(accounts: AccountStore, qq_user_id: str):
+    return accounts.create(
+        qq_user_id=qq_user_id,
+        password_hash="hash",
+        now=NOW,
+    )
+
+
+def test_series_store_creates_reads_updates_and_lists_by_owner(tmp_path):
+    accounts, series, _ = _stores(tmp_path)
+    owner = _account(accounts, "10001")
+    other = _account(accounts, "10002")
+
+    created = series.create(
+        owner_account_id=owner.id,
+        name="Obsidian Chronicle",
+        summary="First summary",
+        publish_level="private",
+        default_evolution_profile="full",
+        now=NOW,
+    )
+    series.create(
+        owner_account_id=other.id,
+        name="Other Chronicle",
+        now=NOW,
+    )
+
+    assert created.id.startswith("ser_")
+    assert series.get(created.id).name == "Obsidian Chronicle"
+    assert [record.id for record in series.list_by_owner(owner.id)] == [created.id]
+
+    series.update_fields(
+        created.id,
+        name="Obsidian Chronicle Revised",
+        summary=None,
+        publish_level="targeted",
+        default_evolution_profile="overlay",
+        now=NOW + timedelta(hours=1),
+    )
+    series.set_mainline_node(
+        created.id,
+        "cnn_future",
+        now=NOW + timedelta(hours=2),
+    )
+
+    updated = series.get(created.id)
+    assert updated.name == "Obsidian Chronicle Revised"
+    assert updated.summary is None
+    assert updated.publish_level == "targeted"
+    assert updated.default_evolution_profile == "overlay"
+    assert updated.mainline_node_id == "cnn_future"
+    assert updated.updated_at == (NOW + timedelta(hours=2)).replace(tzinfo=None)
+
+
+def test_series_owner_is_an_account_foreign_key(tmp_path):
+    _, series, _ = _stores(tmp_path)
+
+    with pytest.raises(IntegrityError):
+        series.create(
+            owner_account_id="acct_missing",
+            name="Orphaned Chronicle",
+            now=NOW,
+        )
+
+
+def test_publish_grants_are_idempotent_unique_listed_and_revoked(tmp_path):
+    accounts, series, grants = _stores(tmp_path)
+    owner = _account(accounts, "10003")
+    subject = series.create(
+        owner_account_id=owner.id,
+        name="Shared Chronicle",
+        now=NOW,
+    )
+
+    first = grants.grant(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="account",
+        grantee_id="20001",
+        now=NOW,
+    )
+    duplicate = grants.grant(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="account",
+        grantee_id="20001",
+        now=NOW + timedelta(minutes=1),
+    )
+    group = grants.grant(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="group",
+        grantee_id="30001",
+        now=NOW,
+    )
+
+    assert first.id == duplicate.id
+    assert {record.id for record in grants.grants_for_subject("series", subject.id)} == {
+        first.id,
+        group.id,
+    }
+    assert grants.subjects_granted_to("account", "20001", "series") == [subject.id]
+    assert grants.subjects_granted_to("group", "30001", "series") == [subject.id]
+
+    assert grants.revoke(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="account",
+        grantee_id="20001",
+    ) is True
+    assert grants.revoke(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="account",
+        grantee_id="20001",
+    ) is False
+    assert grants.subjects_granted_to("account", "20001", "series") == []
+
+
+def test_publish_grant_database_constraint_rejects_duplicates(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'grant-constraint.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    series = SeriesStore(engine)
+    grants = PublishGrantStore(engine)
+    owner = _account(accounts, "10004")
+    subject = series.create(
+        owner_account_id=owner.id,
+        name="Unique Grants",
+        now=NOW,
+    )
+
+    grants.grant(
+        subject_type="series",
+        subject_id=subject.id,
+        grantee_type="account",
+        grantee_id="20002",
+        now=NOW,
+    )
+
+    with pytest.raises(IntegrityError):
+        with session_scope(engine) as session:
+            session.add(
+                PublishGrantRecord(
+                    subject_type="series",
+                    subject_id=subject.id,
+                    grantee_type="account",
+                    grantee_id="20002",
+                    created_at=NOW,
+                )
+            )

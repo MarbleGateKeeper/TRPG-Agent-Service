@@ -419,3 +419,51 @@ class WebSessionRecord(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SeriesRecord(Base):
+    __tablename__ = "series"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ser"))
+    owner_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    publish_level: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    default_evolution_profile: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="full",
+    )
+    mainline_node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
+class PublishGrantRecord(Base):
+    __tablename__ = "publish_grants"
+    __table_args__ = (
+        Index(
+            "uq_publish_grant",
+            "subject_type",
+            "subject_id",
+            "grantee_type",
+            "grantee_id",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pgr"))
+    subject_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    subject_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    grantee_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    grantee_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
