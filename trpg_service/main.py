@@ -22,6 +22,7 @@ from trpg_service.api import (
     outbox,
     platform_accounts,
     platform_admin,
+    platform_author,
     runs,
     tables,
 )
@@ -42,6 +43,7 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
+from trpg_service.library.service import LibraryService
 from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
@@ -72,6 +74,14 @@ from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.inbound_queue import InboundQueueStore
+from trpg_service.storage.library import (
+    AchievementDefinitionStore,
+    CanonNodeStore,
+    ContentPackageStore,
+    PublishGrantStore,
+    ScenarioStore,
+    SeriesStore,
+)
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
@@ -137,6 +147,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.account_service = AccountService(
         app.state.account_store,
         app.state.web_session_store,
+    )
+    app.state.series_store = SeriesStore(app.state.engine)
+    app.state.publish_grant_store = PublishGrantStore(app.state.engine)
+    app.state.content_package_store = ContentPackageStore(app.state.engine)
+    app.state.scenario_store = ScenarioStore(app.state.engine)
+    app.state.canon_node_store = CanonNodeStore(app.state.engine)
+    app.state.achievement_definition_store = AchievementDefinitionStore(app.state.engine)
+    app.state.library_service = LibraryService(
+        accounts=app.state.account_store,
+        series=app.state.series_store,
+        grants=app.state.publish_grant_store,
+        content_packages=app.state.content_package_store,
+        scenarios=app.state.scenario_store,
+        canon_nodes=app.state.canon_node_store,
+        achievements=app.state.achievement_definition_store,
     )
     app.state.platform_clock = lambda: datetime.now(UTC)
 
@@ -313,6 +338,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(build_workbench.router)
     app.include_router(platform_accounts.router)
     app.include_router(platform_admin.router)
+    app.include_router(platform_author.router)
     home.mount_frontend_assets(app)
     app.include_router(home.router)
     app.include_router(tables.router)
