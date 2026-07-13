@@ -10,12 +10,20 @@ from trpg_service.storage.models import Base
 
 
 def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:
+    from trpg_service.storage.content_entries import _bigram_search_text
+
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=15000")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
+    dbapi_connection.create_function(
+        "content_bigrams",
+        1,
+        _bigram_search_text,
+        deterministic=True,
+    )
 
 
 def create_sqlite_engine(url: str) -> Engine:
@@ -32,6 +40,9 @@ def create_sqlite_engine(url: str) -> Engine:
 
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    from trpg_service.storage.content_entries import initialize_content_entry_search
+
+    initialize_content_entry_search(engine)
 
 
 @contextmanager
