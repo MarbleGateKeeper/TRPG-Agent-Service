@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +13,8 @@ from trpg_service.library.imports import LibraryImportError
 from trpg_service.library.service import LibraryError
 from trpg_service.storage.models import (
     AccountRecord,
+    AchievementDefinitionRecord,
+    CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
     PublishGrantRecord,
@@ -89,6 +91,40 @@ class PublishGrantRequest(BaseModel):
     grantee_id: str = Field(alias="granteeId", min_length=1)
 
 
+class CreateCanonNodeRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    parent_id: str | None = Field(default=None, alias="parentId")
+    title: str = Field(min_length=1, max_length=200)
+    summary: str | None = None
+    state_delta: dict = Field(default_factory=dict, alias="stateDelta")
+    anchored_stack: list[str] = Field(default_factory=list, alias="anchoredStack")
+    accumulated_overlays: list[str] = Field(
+        default_factory=list,
+        alias="accumulatedOverlays",
+    )
+
+
+class SetOpenableRequest(BaseModel):
+    openable: bool
+
+
+class SetMainlineRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+
+
+class CreateAchievementRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    scope_type: Literal["series", "scenario"] = Field(alias="scopeType")
+    scope_id: str = Field(alias="scopeId")
+    name: str = Field(min_length=1, max_length=200)
+    condition_text: str = Field(alias="conditionText", min_length=1)
+    hidden: bool = False
+
+
 def _series_payload(record: SeriesRecord) -> dict:
     return {
         "id": record.id,
@@ -158,6 +194,30 @@ def _grant_payload(record: PublishGrantRecord) -> dict:
     }
 
 
+def _canon_node_payload(record: CanonNodeRecord) -> dict:
+    return {
+        "id": record.id,
+        "parentId": record.parent_id,
+        "title": record.title,
+        "summary": record.summary,
+        "stateDelta": record.state_delta,
+        "openable": record.openable,
+        "anchoredStack": record.anchored_stack,
+        "accumulatedOverlays": record.accumulated_overlays,
+    }
+
+
+def _achievement_payload(record: AchievementDefinitionRecord) -> dict:
+    return {
+        "id": record.id,
+        "scopeType": record.scope_type,
+        "scopeId": record.scope_id,
+        "name": record.name,
+        "conditionText": record.condition_text,
+        "hidden": record.hidden,
+    }
+
+
 def _subject_type(path_segment: str) -> str:
     if path_segment == "series":
         return "series"
@@ -171,6 +231,8 @@ def _raise_library_http_error(error: LibraryError) -> None:
         raise HTTPException(status_code=403, detail=error.reason) from error
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail=error.reason) from error
+    if error.reason == "canon_node_has_children":
+        raise HTTPException(status_code=409, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error
 
 
@@ -416,3 +478,146 @@ def download_artifact(artifact_id: str, request: Request, account: PlatformAccou
         filename=download.filename,
         media_type=download.media_type,
     )
+
+
+@router.post("/series/{series_id}/canon-nodes", status_code=status.HTTP_201_CREATED)
+def create_canon_node(
+    series_id: str,
+    payload: CreateCanonNodeRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.create_canon_node(
+            account.id,
+            series_id,
+            parent_id=payload.parent_id,
+            title=payload.title,
+            summary=payload.summary,
+            state_delta=payload.state_delta,
+            anchored_stack=payload.anchored_stack,
+            accumulated_overlays=payload.accumulated_overlays,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _canon_node_payload(record)
+
+
+@router.post("/canon-nodes/{node_id}/openable")
+def set_canon_openable(
+    node_id: str,
+    payload: SetOpenableRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.set_canon_openable(
+            account.id,
+            node_id,
+            payload.openable,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _canon_node_payload(record)
+
+
+@router.post("/series/{series_id}/mainline")
+def set_mainline_node(
+    series_id: str,
+    payload: SetMainlineRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.set_mainline_node(
+            account.id,
+            series_id,
+            payload.node_id,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _series_payload(record)
+
+
+@router.get("/series/{series_id}/canon-tree")
+def get_canon_tree(series_id: str, request: Request, account: PlatformAccount):
+    try:
+        tree = request.app.state.library_service.get_canon_tree(account.id, series_id)
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return {
+        "seriesId": tree.series.id,
+        "mainlineNodeId": tree.series.mainline_node_id,
+        "nodes": [_canon_node_payload(record) for record in tree.nodes],
+    }
+
+
+@router.delete("/canon-nodes/{node_id}")
+def delete_canon_node(node_id: str, request: Request, account: PlatformAccount):
+    try:
+        removed = request.app.state.library_service.delete_canon_node(
+            account.id,
+            node_id,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return {"removed": removed}
+
+
+@router.post("/achievements", status_code=status.HTTP_201_CREATED)
+def create_achievement(
+    payload: CreateAchievementRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.create_achievement(
+            account.id,
+            scope_type=payload.scope_type,
+            scope_id=payload.scope_id,
+            name=payload.name,
+            condition_text=payload.condition_text,
+            hidden=payload.hidden,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _achievement_payload(record)
+
+
+@router.get("/achievements")
+def list_achievements(
+    request: Request,
+    account: PlatformAccount,
+    scope_type: Literal["series", "scenario"] = Query(alias="scopeType"),
+    scope_id: str = Query(alias="scopeId"),
+):
+    try:
+        records = request.app.state.library_service.list_achievements(
+            account.id,
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return {"achievements": [_achievement_payload(record) for record in records]}
+
+
+@router.delete("/achievements/{definition_id}")
+def delete_achievement(
+    definition_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        removed = request.app.state.library_service.delete_achievement(
+            account.id,
+            definition_id,
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return {"removed": removed}

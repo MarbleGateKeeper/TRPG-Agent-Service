@@ -548,6 +548,20 @@ class CanonNodeStore:
                 .values(openable=openable, updated_at=now)
             )
 
+    def delete_leaf(self, node_id: str) -> bool:
+        with session_scope(self.engine) as session:
+            child_id = session.scalar(
+                select(CanonNodeRecord.id)
+                .where(CanonNodeRecord.parent_id == node_id)
+                .limit(1)
+            )
+            if child_id is not None:
+                raise ValueError("canon_node_has_children")
+            result = session.execute(
+                delete(CanonNodeRecord).where(CanonNodeRecord.id == node_id)
+            )
+            return bool(result.rowcount)
+
     def path_to_root(self, node_id: str) -> list[CanonNodeRecord]:
         with session_scope(self.engine) as session:
             path: list[CanonNodeRecord] = []

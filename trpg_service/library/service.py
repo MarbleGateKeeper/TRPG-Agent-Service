@@ -14,6 +14,7 @@ from trpg_service.storage.library import (
 )
 from trpg_service.storage.models import (
     AccountRecord,
+    AchievementDefinitionRecord,
     CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
@@ -39,6 +40,12 @@ class LibraryWorks:
     series: list[SeriesRecord]
     content_packages: list[ContentPackageRecord]
     scenarios: list[ScenarioRecord]
+
+
+@dataclass(frozen=True)
+class CanonTree:
+    series: SeriesRecord
+    nodes: list[CanonNodeRecord]
 
 
 @dataclass(frozen=True)
@@ -315,6 +322,128 @@ class LibraryService:
         ):
             raise LibraryError("not_found")
         return record
+
+    def set_canon_openable(
+        self,
+        owner_account_id: str,
+        node_id: str,
+        openable: bool,
+        *,
+        now: datetime,
+    ) -> CanonNodeRecord:
+        node = self.canon_nodes.get(node_id)
+        if node is None:
+            raise LibraryError("not_found")
+        self._owned_series(owner_account_id, node.series_id)
+        self.canon_nodes.set_openable(node_id, openable, now=now)
+        updated = self.canon_nodes.get(node_id)
+        if updated is None:
+            raise LibraryError("not_found")
+        return updated
+
+    def set_mainline_node(
+        self,
+        owner_account_id: str,
+        series_id: str,
+        node_id: str,
+        *,
+        now: datetime,
+    ) -> SeriesRecord:
+        self._owned_series(owner_account_id, series_id)
+        node = self.canon_nodes.get(node_id)
+        if node is None or node.series_id != series_id:
+            raise LibraryError("invalid_node")
+        self.series.set_mainline_node(series_id, node_id, now=now)
+        return self._owned_series(owner_account_id, series_id)
+
+    def get_canon_tree(
+        self,
+        owner_account_id: str,
+        series_id: str,
+    ) -> CanonTree:
+        series = self._owned_series(owner_account_id, series_id)
+        records = self.canon_nodes.list_by_series(series_id)
+        children: dict[str | None, list[CanonNodeRecord]] = {}
+        for record in records:
+            children.setdefault(record.parent_id, []).append(record)
+        ordered: list[CanonNodeRecord] = []
+
+        def append_branch(node: CanonNodeRecord) -> None:
+            ordered.append(node)
+            for child in children.get(node.id, []):
+                append_branch(child)
+
+        for root in children.get(None, []):
+            append_branch(root)
+        return CanonTree(series=series, nodes=ordered)
+
+    def delete_canon_node(
+        self,
+        owner_account_id: str,
+        node_id: str,
+        *,
+        now: datetime,
+    ) -> bool:
+        node = self.canon_nodes.get(node_id)
+        if node is None:
+            raise LibraryError("not_found")
+        series = self._owned_series(owner_account_id, node.series_id)
+        try:
+            removed = self.canon_nodes.delete_leaf(node_id)
+        except ValueError as exc:
+            if str(exc) == "canon_node_has_children":
+                raise LibraryError("canon_node_has_children") from exc
+            raise
+        if removed and series.mainline_node_id == node_id:
+            self.series.set_mainline_node(series.id, None, now=now)
+        return removed
+
+    def create_achievement(
+        self,
+        owner_account_id: str,
+        *,
+        scope_type: str,
+        scope_id: str,
+        name: str,
+        condition_text: str,
+        hidden: bool,
+        now: datetime,
+    ) -> AchievementDefinitionRecord:
+        self._require_creator(owner_account_id)
+        self._owned_subject(owner_account_id, scope_type, scope_id)
+        return self.achievements.create(
+            scope_type=scope_type,
+            scope_id=scope_id,
+            name=name,
+            condition_text=condition_text,
+            hidden=hidden,
+            now=now,
+        )
+
+    def list_achievements(
+        self,
+        owner_account_id: str,
+        *,
+        scope_type: str,
+        scope_id: str,
+    ) -> list[AchievementDefinitionRecord]:
+        self._owned_subject(owner_account_id, scope_type, scope_id)
+        return self.achievements.list_for_scope(scope_type, scope_id)
+
+    def delete_achievement(
+        self,
+        owner_account_id: str,
+        definition_id: str,
+    ) -> bool:
+        definition = self.achievements.get(definition_id)
+        if definition is None:
+            raise LibraryError("not_found")
+        self._owned_subject(
+            owner_account_id,
+            definition.scope_type,
+            definition.scope_id,
+        )
+        return self.achievements.delete(definition_id)
 
     def _account(self, account_id: str) -> AccountRecord:
         account = self.accounts.get_by_id(account_id)
