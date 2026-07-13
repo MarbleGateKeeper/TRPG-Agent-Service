@@ -96,6 +96,7 @@ from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextReso
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
+from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableService
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         library=app.state.library_service,
         tables=app.state.play_table_store,
         seats=app.state.play_table_seat_store,
+        cards=app.state.character_card_store,
+        snapshots=app.state.card_snapshot_store,
+    )
+    app.state.card_service = CardService(
+        cards=app.state.character_card_store,
+        table_service=app.state.table_service,
     )
     app.state.library_import_service = LibraryImportService(
         engine=app.state.engine,

@@ -9,7 +9,7 @@ from trpg_service.storage.models import PlayTableRecord, PlayTableSeatRecord
 
 _TABLE_TRANSITIONS = {
     "preparing": {"ready", "cancelled"},
-    "ready": {"active", "cancelled"},
+    "ready": {"preparing", "active", "cancelled"},
 }
 _INVITE_STATUSES = {"invited", "accepted", "declined", "removed"}
 
@@ -237,7 +237,7 @@ class PlayTableSeatStore:
     def set_reachable(
         self,
         seat_id: str,
-        reachable: bool,
+        reachable: bool | None,
         *,
         now: datetime,
     ) -> PlayTableSeatRecord:

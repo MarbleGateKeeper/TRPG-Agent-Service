@@ -1,11 +1,19 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from trpg_service.accounts.service import AccountService
+from trpg_service.accounts.service import AccountService, ProvisionResult
 from trpg_service.library.service import LibraryError, LibraryService
 from trpg_service.library.visibility import viewer_context
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore
-from trpg_service.storage.models import CanonNodeRecord, PlayTableRecord, ScenarioRecord
+from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
+from trpg_service.storage.models import (
+    CanonNodeRecord,
+    CardSnapshotRecord,
+    PlayTableRecord,
+    PlayTableSeatRecord,
+    ScenarioRecord,
+    ScenarioVersionRecord,
+)
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 
 PREPARATION_WINDOW = timedelta(days=7)
@@ -14,9 +22,22 @@ _UNSET = object()
 
 
 class TableError(ValueError):
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, details: dict | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.details = details or {}
+
+
+@dataclass(frozen=True)
+class InvitationResult:
+    seat: PlayTableSeatRecord
+    provision: ProvisionResult
+
+
+@dataclass(frozen=True)
+class StartResult:
+    table: PlayTableRecord
+    snapshots: list[CardSnapshotRecord]
 
 
 @dataclass(frozen=True)
@@ -27,6 +48,8 @@ class TableService:
     library: LibraryService
     tables: PlayTableStore
     seats: PlayTableSeatStore
+    cards: CharacterCardStore | None = None
+    snapshots: CardSnapshotStore | None = None
 
     def open_table(
         self,
@@ -58,7 +81,7 @@ class TableService:
             raise TableError("scenario_unpublished")
         canon_node = self._default_canon_node(scenario)
         deadline_at = now + PREPARATION_WINDOW
-        return self.tables.create(
+        table = self.tables.create(
             group_id=group_id,
             scenario_version_id=version.id,
             canon_node_id=canon_node.id if canon_node is not None else None,
@@ -68,6 +91,176 @@ class TableService:
             hard_deadline_at=deadline_at + HARD_EXPIRY_WINDOW,
             now=now,
         )
+        self._ensure_host_seat(table, now=now)
+        return table
+
+    def invite(
+        self,
+        host_account_id: str,
+        table_id: str,
+        qq_user_id: str,
+        *,
+        now: datetime,
+    ) -> InvitationResult:
+        table = self._host_table(host_account_id, table_id)
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_preparing")
+        normalized_qq = qq_user_id.strip()
+        if not normalized_qq:
+            raise TableError("invalid_qq_user_id")
+        if not self.groups.is_whitelisted(table.group_id):
+            raise TableError("group_not_whitelisted")
+        account = self.account_service.get_account(normalized_qq)
+        existing = (
+            self.seats.get_by_player(table.id, account.id)
+            if account is not None
+            else None
+        )
+        if account is not None and account.status != "active":
+            raise TableError("account_not_active")
+        if existing is not None and existing.invite_status in {"invited", "accepted"}:
+            return InvitationResult(
+                existing,
+                ProvisionResult(account, False, None),
+            )
+        self._require_capacity(table)
+        provision = self.account_service.provision(normalized_qq, now=now)
+        if existing is None:
+            seat = self.seats.invite(table.id, provision.account.id, now=now)
+        else:
+            self.seats.set_reachable(existing.id, None, now=now)
+            seat = self.seats.set_invite_status(existing.id, "invited", now=now)
+        self.sync_readiness(table.id, now=now)
+        return InvitationResult(seat, provision)
+
+    def respond(
+        self,
+        player_account_id: str,
+        table_id: str,
+        *,
+        accept: bool,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table = self.tables.get(table_id)
+        account = self.accounts.get_by_id(player_account_id)
+        seat = self.seats.get_by_player(table_id, player_account_id)
+        if table is None or seat is None or account is None or account.status != "active":
+            raise TableError("not_found")
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_preparing")
+        self.seats.set_ready(seat.id, False, now=now)
+        updated = self.seats.set_invite_status(
+            seat.id,
+            "accepted" if accept else "declined",
+            now=now,
+        )
+        self.sync_readiness(table.id, now=now)
+        return updated
+
+    def remove_seat(
+        self,
+        host_account_id: str,
+        table_id: str,
+        seat_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table = self._host_table(host_account_id, table_id)
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_preparing")
+        seat = self.seats.get(seat_id)
+        if seat is None or seat.table_id != table.id:
+            raise TableError("not_found")
+        if table.host_plays and seat.player_account_id == table.host_account_id:
+            raise TableError("cannot_remove_host_seat")
+        removed = self.seats.remove(seat.id, now=now)
+        self.sync_readiness(table.id, now=now)
+        return removed
+
+    def start(
+        self,
+        host_account_id: str,
+        table_id: str,
+        *,
+        now: datetime,
+    ) -> StartResult:
+        table = self._host_table(host_account_id, table_id)
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_ready")
+        version = self.scenario_version_for_table(table)
+        seats = self.seats.seats_for(table.id)
+        participants = [
+            seat for seat in seats if seat.invite_status in {"invited", "accepted"}
+        ]
+        pending = [
+            seat.player_account_id
+            for seat in participants
+            if seat.invite_status == "invited"
+        ]
+        accepted = [seat for seat in participants if seat.invite_status == "accepted"]
+        unready = [
+            seat.player_account_id
+            for seat in accepted
+            if not seat.ready or seat.card_id is None
+        ]
+        player_count = len(accepted)
+        below_minimum = version.min_players is not None and player_count < version.min_players
+        if pending or unready or below_minimum:
+            raise TableError(
+                "table_not_ready",
+                {
+                    "pendingAccountIds": pending,
+                    "unreadyAccountIds": unready,
+                    "playerCount": player_count,
+                    "minPlayers": version.min_players,
+                },
+            )
+        if any(
+            candidate.id != table.id
+            and candidate.status in {"active", "suspended"}
+            for candidate in self.tables.list_by_group(table.group_id)
+        ):
+            raise TableError("group_active_table_conflict")
+        if self.cards is None or self.snapshots is None:
+            raise RuntimeError("table_card_stores_not_configured")
+        snapshots = []
+        for seat in accepted:
+            card = self.cards.get(seat.card_id or "")
+            if card is None:
+                raise TableError("table_not_ready")
+            snapshots.append(
+                self.snapshots.create(
+                    card_id=card.id,
+                    table_id=table.id,
+                    sheet=card.sheet,
+                    now=now,
+                )
+            )
+        try:
+            started = self.tables.transition(table.id, "active", now=now)
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+        return StartResult(started, snapshots)
+
+    def sync_readiness(self, table_id: str, *, now: datetime) -> PlayTableRecord:
+        table = self.tables.get(table_id)
+        if table is None:
+            raise TableError("not_found")
+        if table.status not in {"preparing", "ready"}:
+            return table
+        participants = [
+            seat
+            for seat in self.seats.seats_for(table.id)
+            if seat.invite_status in {"invited", "accepted"}
+        ]
+        all_ready = bool(participants) and all(
+            seat.invite_status == "accepted" and seat.ready and seat.card_id is not None
+            for seat in participants
+        )
+        target = "ready" if all_ready else "preparing"
+        if table.status != target:
+            return self.tables.transition(table.id, target, now=now)
+        return table
 
     def update_config(
         self,
@@ -97,6 +290,16 @@ class TableService:
             now=now,
         )
         updated = self.tables.get(table.id)
+        if updated is None:
+            raise TableError("not_found")
+        if updated.host_plays:
+            self._ensure_host_seat(updated, now=now)
+        else:
+            host_seat = self.seats.get_by_player(updated.id, updated.host_account_id)
+            if host_seat is not None and host_seat.invite_status != "removed":
+                self.seats.remove(host_seat.id, now=now)
+        self.sync_readiness(updated.id, now=now)
+        updated = self.tables.get(updated.id)
         if updated is None:
             raise TableError("not_found")
         return updated
@@ -180,6 +383,41 @@ class TableService:
         if scenario is None:
             raise TableError("not_found")
         return scenario
+
+    def scenario_version_for_table(
+        self,
+        table: PlayTableRecord,
+    ) -> ScenarioVersionRecord:
+        version = self.library.scenarios.get_version(table.scenario_version_id)
+        if version is None:
+            raise TableError("not_found")
+        return version
+
+    def _require_capacity(self, table: PlayTableRecord) -> None:
+        version = self.scenario_version_for_table(table)
+        if version.max_players is None:
+            return
+        occupied = sum(
+            seat.invite_status in {"invited", "accepted"}
+            for seat in self.seats.seats_for(table.id)
+        )
+        if occupied >= version.max_players:
+            raise TableError("table_full")
+
+    def _ensure_host_seat(
+        self,
+        table: PlayTableRecord,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord | None:
+        if not table.host_plays:
+            return None
+        seat = self.seats.get_by_player(table.id, table.host_account_id)
+        if seat is None:
+            seat = self.seats.invite(table.id, table.host_account_id, now=now)
+        if seat.invite_status != "accepted":
+            seat = self.seats.set_invite_status(seat.id, "accepted", now=now)
+        return seat
 
     def _host_table(self, actor_account_id: str, table_id: str) -> PlayTableRecord:
         table = self.tables.get(table_id)
