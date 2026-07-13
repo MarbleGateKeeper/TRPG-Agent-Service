@@ -4,6 +4,9 @@ from pathlib import Path
 from trpg_service.storage import repositories
 
 EXPECTED_EXPORTS = {
+    "AccountStore",
+    "GroupWhitelistStore",
+    "WebSessionStore",
     "add_artifact",
     "add_build_workbench_token",
     "advance_run_current_artifact",
