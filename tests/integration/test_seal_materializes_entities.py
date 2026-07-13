@@ -286,6 +286,27 @@ def test_seal_does_not_bypass_revoked_creator_capability(tmp_path, monkeypatch):
     account = app.state.account_store.get_by_qq_user_id("76001")
     app.state.account_store.set_flags(account.id, can_create=False, now=NOW)
     _patch_seal_dependencies(monkeypatch)
+    readiness_calls = 0
+    bundle_tools_calls = 0
+
+    def counted_readiness(*args, **kwargs):
+        nonlocal readiness_calls
+        readiness_calls += 1
+        return {"ready": True, "blockers": [], "warnings": []}
+
+    def counted_bundle_tools(request):
+        nonlocal bundle_tools_calls
+        bundle_tools_calls += 1
+        return FakeBundleTools()
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._workbench_readiness",
+        counted_readiness,
+    )
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        counted_bundle_tools,
+    )
     safe_client = TestClient(app, raise_server_exceptions=False)
     safe_client.cookies.update(client.cookies)
 
@@ -296,4 +317,6 @@ def test_seal_does_not_bypass_revoked_creator_capability(tmp_path, monkeypatch):
 
     assert response.status_code == 403
     assert response.json() == {"detail": "creator_capability_required"}
+    assert readiness_calls == 0
+    assert bundle_tools_calls == 0
     assert app.state.scenario_store.list_all() == []

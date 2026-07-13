@@ -2455,6 +2455,14 @@ async def seal(request: Request):
                 "productType": product_type,
             },
         )
+    account = request.app.state.account_store.get_by_qq_user_id(context.owner_user_id)
+    if account is not None:
+        try:
+            request.app.state.library_service.require_creator(account.id)
+        except LibraryError as error:
+            if error.reason == "creator_capability_required":
+                raise HTTPException(status_code=403, detail=error.reason) from error
+            raise
     previous_runtime_context = _stamp_runtime_context_for_registration(context)
     try:
         settings = request.app.state.settings
