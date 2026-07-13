@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
@@ -164,7 +165,21 @@ class PublishGrantStore:
                 created_at=now,
             )
             session.add(record)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError:
+                session.rollback()
+                racing = session.scalar(
+                    select(PublishGrantRecord).where(
+                        PublishGrantRecord.subject_type == subject_type,
+                        PublishGrantRecord.subject_id == subject_id,
+                        PublishGrantRecord.grantee_type == grantee_type,
+                        PublishGrantRecord.grantee_id == grantee_id,
+                    )
+                )
+                if racing is None:
+                    raise
+                return _detach(session, racing)
             session.refresh(record)
             return _detach(session, record)
 
@@ -277,23 +292,29 @@ class ContentPackageStore:
         migration_notes: str | None,
         now: datetime,
     ) -> ContentPackageVersionRecord:
-        with session_scope(self.engine) as session:
-            current = session.scalar(
-                select(func.max(ContentPackageVersionRecord.version)).where(
-                    ContentPackageVersionRecord.package_id == package_id
-                )
-            )
-            record = ContentPackageVersionRecord(
-                package_id=package_id,
-                version=int(current or 0) + 1,
-                artifact_id=artifact_id,
-                migration_notes=migration_notes,
-                created_at=now,
-            )
-            session.add(record)
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
+        for attempt in range(2):
+            try:
+                with session_scope(self.engine) as session:
+                    current = session.scalar(
+                        select(func.max(ContentPackageVersionRecord.version)).where(
+                            ContentPackageVersionRecord.package_id == package_id
+                        )
+                    )
+                    record = ContentPackageVersionRecord(
+                        package_id=package_id,
+                        version=int(current or 0) + 1,
+                        artifact_id=artifact_id,
+                        migration_notes=migration_notes,
+                        created_at=now,
+                    )
+                    session.add(record)
+                    session.flush()
+                    session.refresh(record)
+                    return _detach(session, record)
+            except IntegrityError:
+                if attempt:
+                    raise
+        raise RuntimeError("unreachable")
 
     def get_version(self, version_id: str) -> ContentPackageVersionRecord | None:
         with session_scope(self.engine) as session:
@@ -406,27 +427,33 @@ class ScenarioStore:
         migration_notes: str | None,
         now: datetime,
     ) -> ScenarioVersionRecord:
-        with session_scope(self.engine) as session:
-            current = session.scalar(
-                select(func.max(ScenarioVersionRecord.version)).where(
-                    ScenarioVersionRecord.scenario_id == scenario_id
-                )
-            )
-            record = ScenarioVersionRecord(
-                scenario_id=scenario_id,
-                version=int(current or 0) + 1,
-                artifact_id=artifact_id,
-                rule_stack=list(rule_stack),
-                background_stack=list(background_stack),
-                min_players=min_players,
-                max_players=max_players,
-                migration_notes=migration_notes,
-                created_at=now,
-            )
-            session.add(record)
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
+        for attempt in range(2):
+            try:
+                with session_scope(self.engine) as session:
+                    current = session.scalar(
+                        select(func.max(ScenarioVersionRecord.version)).where(
+                            ScenarioVersionRecord.scenario_id == scenario_id
+                        )
+                    )
+                    record = ScenarioVersionRecord(
+                        scenario_id=scenario_id,
+                        version=int(current or 0) + 1,
+                        artifact_id=artifact_id,
+                        rule_stack=list(rule_stack),
+                        background_stack=list(background_stack),
+                        min_players=min_players,
+                        max_players=max_players,
+                        migration_notes=migration_notes,
+                        created_at=now,
+                    )
+                    session.add(record)
+                    session.flush()
+                    session.refresh(record)
+                    return _detach(session, record)
+            except IntegrityError:
+                if attempt:
+                    raise
+        raise RuntimeError("unreachable")
 
     def get_version(self, version_id: str) -> ScenarioVersionRecord | None:
         with session_scope(self.engine) as session:

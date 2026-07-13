@@ -55,6 +55,7 @@ class LibraryImportService:
         *,
         now: datetime,
     ) -> ImportedEntity:
+        self.library.require_creator(owner_account_id)
         manifest = read_artifact_manifest(source_path)
         if manifest is None:
             raise ArtifactPackageUnsupported(
@@ -72,7 +73,28 @@ class LibraryImportService:
                 source_type="platform-author-import",
             )
             artifact_id = artifact.id
-        name = str(manifest.get("title") or manifest.get("id") or domain_type)
+        try:
+            return self._materialize_entity(
+                owner_account_id,
+                manifest,
+                domain_type,
+                artifact_id,
+                now=now,
+            )
+        except Exception:
+            self._discard_artifact(artifact_id)
+            raise
+
+    def _materialize_entity(
+        self,
+        owner_account_id: str,
+        manifest: dict,
+        domain_type: str,
+        artifact_id: str,
+        *,
+        now: datetime,
+    ) -> ImportedEntity:
+        name = str(manifest.get("title") or manifest.get("id") or domain_type)[:200]
         if domain_type == "scenario":
             entity = self.library.create_scenario(
                 owner_account_id,
@@ -110,6 +132,20 @@ class LibraryImportService:
             now=now,
         )
         return ImportedEntity(artifact_id, package_kind, entity)
+
+    def _discard_artifact(self, artifact_id: str) -> None:
+        path: Path | None = None
+        with session_scope(self.engine) as session:
+            artifact = session.get(ArtifactRecord, artifact_id)
+            if artifact is None:
+                return
+            path = artifact_abs_path(artifact, self.artifact_root)
+            session.delete(artifact)
+        try:
+            if path is not None and path.is_file():
+                path.unlink()
+        except OSError:
+            pass
 
     def authorize_download(
         self,

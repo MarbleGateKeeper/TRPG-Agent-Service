@@ -108,3 +108,14 @@ def test_invalid_persisted_publish_level_is_not_visible():
         [],
         viewer_context(viewer, set()),
     ) is False
+
+
+def test_blank_qq_account_cannot_view_unowned_subjects():
+    intruder = _account("acct_blank", "")
+    for level in ("private", "targeted", "public"):
+        subject = _subject("acct_owner", level)
+        assert (
+            can_view_subject(subject, [], viewer_context(intruder)) is False
+        )
+    owned = _subject("acct_blank", "private")
+    assert can_view_subject(owned, [], viewer_context(intruder)) is True

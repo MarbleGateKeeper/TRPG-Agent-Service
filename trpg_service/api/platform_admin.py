@@ -23,7 +23,7 @@ class WhitelistGroupRequest(BaseModel):
 class CreateAccountRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    qq_user_id: str = Field(alias="qqUserId")
+    qq_user_id: str = Field(alias="qqUserId", min_length=1)
     is_admin: bool = Field(default=False, alias="isAdmin")
     can_create: bool = Field(default=True, alias="canCreate")
 

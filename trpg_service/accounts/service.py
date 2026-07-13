@@ -41,6 +41,8 @@ class AccountService:
         is_admin: bool = False,
         can_create: bool = True,
     ) -> ProvisionResult:
+        if not qq_user_id or not qq_user_id.strip():
+            raise AccountServiceError("invalid_qq_user_id")
         existing = self.accounts.get_by_qq_user_id(qq_user_id)
         if existing is not None:
             return ProvisionResult(existing, False, None)

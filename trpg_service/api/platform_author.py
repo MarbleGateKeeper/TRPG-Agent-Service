@@ -237,7 +237,9 @@ def _raise_library_http_error(error: LibraryError) -> None:
 
 
 def _safe_upload_path(filename: str, directory: Path) -> Path:
-    safe_name = Path(filename or "upload.bin").name.strip() or "upload.bin"
+    safe_name = Path(filename or "upload.bin").name.strip()
+    if safe_name in {"", ".", ".."}:
+        safe_name = "upload.bin"
     return directory / safe_name
 
 

@@ -29,6 +29,9 @@ _PACKAGE_KINDS = {"rule", "background"}
 _GRANTEE_TYPES = {"account", "group"}
 
 
+MAX_STACK_ITEMS = 64
+
+
 class LibraryError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -114,6 +117,7 @@ class LibraryService:
         migration_notes: str | None,
         now: datetime,
     ) -> ContentPackageVersionRecord:
+        self._require_creator(owner_account_id)
         self._owned_content_package(owner_account_id, package_id)
         return self.content_packages.publish_version(
             package_id,
@@ -158,6 +162,7 @@ class LibraryService:
         migration_notes: str | None,
         now: datetime,
     ) -> ScenarioVersionRecord:
+        self._require_creator(owner_account_id)
         self._owned_scenario(owner_account_id, scenario_id)
         self._validate_player_count(min_players, max_players)
         account = self._account(owner_account_id)
@@ -256,10 +261,18 @@ class LibraryService:
         openable: bool = False,
         source_table_id: str | None = None,
     ) -> CanonNodeRecord:
+        self._require_creator(owner_account_id)
         series = self._owned_series(owner_account_id, series_id)
         context = viewer_context(self._account(owner_account_id))
         self._validate_stack(anchored_stack, None, context)
         self._validate_overlay_stack(accumulated_overlays, context)
+        if parent_id is not None:
+            try:
+                self.canon_nodes.path_to_root(parent_id)
+            except ValueError as exc:
+                if str(exc) == "canon_depth_exceeded":
+                    raise LibraryError("canon_depth_exceeded") from exc
+                raise LibraryError("invalid_parent") from exc
         try:
             node = self.canon_nodes.create_node(
                 series_id=series_id,
@@ -457,6 +470,9 @@ class LibraryService:
             raise LibraryError("creator_capability_required")
         return account
 
+    def require_creator(self, account_id: str) -> AccountRecord:
+        return self._require_creator(account_id)
+
     def _owned_series(self, owner_account_id: str, series_id: str) -> SeriesRecord:
         record = self.series.get(series_id)
         if record is None or record.owner_account_id != owner_account_id:
@@ -497,6 +513,8 @@ class LibraryService:
         expected_kind: str | None,
         context: ViewerContext,
     ) -> None:
+        if len(version_ids) > MAX_STACK_ITEMS:
+            raise LibraryError("stack_too_large")
         for version_id in version_ids:
             version = self.content_packages.get_version(version_id)
             package = self.content_packages.get(version.package_id) if version is not None else None
@@ -513,6 +531,8 @@ class LibraryService:
         version_ids: list[str],
         context: ViewerContext,
     ) -> None:
+        if len(version_ids) > MAX_STACK_ITEMS:
+            raise LibraryError("stack_too_large")
         for version_id in version_ids:
             version = self.content_packages.get_version(version_id)
             package = self.content_packages.get(version.package_id) if version is not None else None

@@ -96,17 +96,30 @@ def get_scenario(scenario_id: str, request: Request, account: PlatformAccount):
     except LibraryError as error:
         _raise_library_http_error(error)
     versions = request.app.state.scenario_store.versions_for(record.id)
-    openable_nodes = []
+    openable_payload: list[dict] = []
     if record.series_id is not None:
+        series_visible = True
+        try:
+            request.app.state.library_service.get_visible_series(context, record.series_id)
+        except LibraryError:
+            series_visible = False
         openable_nodes = [
             node
             for node in request.app.state.canon_node_store.list_by_series(record.series_id)
             if node.openable
         ]
+        if series_visible:
+            openable_payload = [_canon_node_payload(node) for node in openable_nodes]
+        else:
+            # 剧本可见但系列不可见:只暴露开桌锚点引用,不暴露节点内容字段。
+            openable_payload = [
+                {"id": node.id, "title": node.title, "openable": True}
+                for node in openable_nodes
+            ]
     return {
         **_scenario_summary(request, record),
         "versions": [_scenario_version_payload(version) for version in versions],
-        "openableCanonNodes": [_canon_node_payload(node) for node in openable_nodes],
+        "openableCanonNodes": openable_payload,
     }
 
 

@@ -36,6 +36,8 @@ def can_view_subject(
         return False
     if subject.owner_account_id == account.id:
         return True
+    if not account.qq_user_id:
+        return False
     try:
         publish_level = PublishLevel(subject.publish_level)
     except ValueError:
