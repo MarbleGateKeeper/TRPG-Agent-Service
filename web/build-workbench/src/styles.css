@@ -272,6 +272,7 @@ button {
   display: grid;
   width: min(100%, 76rem);
   margin: 0 auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-4);
 }
 
@@ -330,6 +331,10 @@ button {
   padding: var(--sp-4);
 }
 
+.platform-import-card > * {
+  min-width: 0;
+}
+
 .platform-work-groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -357,6 +362,12 @@ button {
   background: var(--paper-inset);
   color: var(--ink);
   padding: 0 var(--sp-3);
+}
+
+.platform-field input[type="file"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .platform-inline-form {
