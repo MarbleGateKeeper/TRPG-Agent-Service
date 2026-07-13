@@ -682,3 +682,105 @@ class AchievementDefinitionRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+
+
+class PlayTableRecord(Base):
+    __tablename__ = "play_tables"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("tbl"))
+    group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scenario_version_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("scenario_versions.id"),
+        nullable=False,
+        index=True,
+    )
+    canon_node_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("canon_nodes.id"),
+        nullable=True,
+        index=True,
+    )
+    host_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    host_plays: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="preparing",
+        index=True,
+    )
+    deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    hard_deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    halfway_reminded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    final_reminded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    decision_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+    __table_args__ = (
+        Index(
+            "uq_active_play_table_per_group",
+            "group_id",
+            unique=True,
+            sqlite_where=status.in_(("active", "suspended")),
+        ),
+    )
+
+
+class PlayTableSeatRecord(Base):
+    __tablename__ = "play_table_seats"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pts"))
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    player_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    invite_status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="invited",
+    )
+    reachable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    card_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+    __table_args__ = (
+        Index(
+            "uq_play_table_seat_player",
+            "table_id",
+            "player_account_id",
+            unique=True,
+        ),
+    )

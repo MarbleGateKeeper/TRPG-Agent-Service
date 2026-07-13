@@ -229,6 +229,23 @@ def test_library_series_tables_created(tmp_path):
     } <= table_names
 
 
+def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_path):
+    engine = _engine(tmp_path)
+
+    with session_scope(engine) as session:
+        table_names = {
+            str(row[0])
+            for row in session.execute(
+                text(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                )
+            )
+        }
+
+    assert {"play_tables", "play_table_seats", "tables", "runs"} <= table_names
+
+
 def test_active_seat_binding_unique(tmp_path):
     engine = _engine(tmp_path)
     _seed_table_run(engine)

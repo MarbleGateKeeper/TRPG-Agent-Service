@@ -11,6 +11,8 @@ EXPECTED_EXPORTS = {
     "ContentPackageStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
+    "PlayTableSeatStore",
+    "PlayTableStore",
     "ScenarioStore",
     "SeriesStore",
     "WebSessionStore",

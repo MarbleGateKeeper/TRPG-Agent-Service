@@ -45,6 +45,7 @@ from trpg_service.storage.table_run_repository import (
     get_run_controls,
     get_table,
 )
+from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.storage.workbench_token_repository import (
     add_build_workbench_token,
     get_build_workbench_token_by_hash,
@@ -61,6 +62,8 @@ __all__ = [
     "ContentPackageStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
+    "PlayTableSeatStore",
+    "PlayTableStore",
     "ScenarioStore",
     "SeriesStore",
     "WebSessionStore",
