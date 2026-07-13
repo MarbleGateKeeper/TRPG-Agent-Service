@@ -232,6 +232,34 @@ class LibraryService:
         self.scenarios.set_publish_level(subject_id, normalized_level, now=now)
         return self._owned_scenario(owner_account_id, subject_id)
 
+    def set_series_evolution_profile(
+        self,
+        owner_account_id: str,
+        series_id: str,
+        profile: str,
+        *,
+        now: datetime,
+    ) -> SeriesRecord:
+        self._require_creator(owner_account_id)
+        self._validate_evolution_profile(profile)
+        self._owned_series(owner_account_id, series_id)
+        self.series.set_default_evolution_profile(series_id, profile, now=now)
+        return self._owned_series(owner_account_id, series_id)
+
+    def set_scenario_evolution_profile(
+        self,
+        owner_account_id: str,
+        scenario_id: str,
+        profile: str,
+        *,
+        now: datetime,
+    ) -> ScenarioRecord:
+        self._require_creator(owner_account_id)
+        self._validate_evolution_profile(profile)
+        self._owned_scenario(owner_account_id, scenario_id)
+        self.scenarios.set_evolution_profile(scenario_id, profile, now=now)
+        return self._owned_scenario(owner_account_id, scenario_id)
+
     def grant_subject(
         self,
         owner_account_id: str,

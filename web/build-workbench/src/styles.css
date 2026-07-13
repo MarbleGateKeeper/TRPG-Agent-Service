@@ -420,6 +420,92 @@ button {
   }
 }
 
+.platform-series-detail {
+  display: grid;
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.platform-detail-card,
+.platform-canon-tree,
+.platform-achievement-list,
+.platform-scenario-profiles {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+}
+
+.platform-detail-card {
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-4);
+}
+
+.platform-detail-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.platform-detail-header h1,
+.platform-detail-header p,
+.platform-scenario-profiles h2 {
+  margin: 0;
+}
+
+.platform-detail-header h1,
+.platform-scenario-profiles h2 {
+  font-family: var(--font-doc);
+}
+
+.platform-detail-header p {
+  color: var(--ink-soft);
+}
+
+.platform-canon-tree article,
+.platform-achievement-list article {
+  display: grid;
+  gap: var(--sp-2);
+  border-left: 3px solid var(--amber-wash);
+  background: var(--paper-inset);
+  padding: var(--sp-3);
+}
+
+.platform-canon-tree article > div:first-child,
+.platform-achievement-list article > div:first-child {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.platform-canon-tree article span,
+.platform-achievement-list article span {
+  color: var(--ink-soft);
+}
+
+.platform-achievement-list small {
+  width: fit-content;
+  border-radius: 999px;
+  background: var(--amber-wash);
+  color: var(--amber);
+  padding: var(--sp-1) var(--sp-2);
+}
+
+.platform-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+@media (max-width: 960px) {
+  .platform-series-detail {
+    grid-template-columns: 1fr;
+  }
+}
+
 .home-page {
   min-height: 100vh;
   background: var(--paper);

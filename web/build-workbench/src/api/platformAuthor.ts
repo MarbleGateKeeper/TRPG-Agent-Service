@@ -3,6 +3,7 @@ import { PlatformAuthError } from "./platformAuth";
 export type PublishLevel = "private" | "targeted" | "public";
 export type SubjectKind = "series" | "scenarios";
 export type ProductType = "scenario" | "background-package" | "rule-package";
+export type EvolutionProfile = "card" | "overlay" | "full";
 
 export type PublishGrant = {
   id: string;
@@ -54,6 +55,32 @@ export type AuthorWorks = {
   series: SeriesWork[];
   contentPackages: ContentPackageWork[];
   scenarios: ScenarioWork[];
+};
+
+export type CanonNode = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  summary: string | null;
+  stateDelta: Record<string, unknown>;
+  openable: boolean;
+  anchoredStack: string[];
+  accumulatedOverlays: string[];
+};
+
+export type CanonTree = {
+  seriesId: string;
+  mainlineNodeId: string | null;
+  nodes: CanonNode[];
+};
+
+export type AchievementDefinition = {
+  id: string;
+  scopeType: "series" | "scenario";
+  scopeId: string;
+  name: string;
+  conditionText: string;
+  hidden: boolean;
 };
 
 export type WorkbenchTarget = {
@@ -139,6 +166,72 @@ export async function openWorkbenchSession(target?: WorkbenchTarget): Promise<{ 
   return jsonRequest("/platform/api/author/workbench-sessions", "POST", target);
 }
 
+export async function canonTree(seriesId: string): Promise<CanonTree> {
+  return request<CanonTree>(`/platform/api/author/series/${encodeURIComponent(seriesId)}/canon-tree`);
+}
+
+export async function createCanonNode(
+  seriesId: string,
+  payload: { parentId: string | null; title: string; summary: string | null },
+): Promise<void> {
+  await jsonRequest(`/platform/api/author/series/${encodeURIComponent(seriesId)}/canon-nodes`, "POST", payload);
+}
+
+export async function setCanonOpenable(nodeId: string, openable: boolean): Promise<void> {
+  await jsonRequest(`/platform/api/author/canon-nodes/${encodeURIComponent(nodeId)}/openable`, "POST", { openable });
+}
+
+export async function setMainline(seriesId: string, nodeId: string): Promise<void> {
+  await jsonRequest(`/platform/api/author/series/${encodeURIComponent(seriesId)}/mainline`, "POST", { nodeId });
+}
+
+export async function deleteCanonNode(nodeId: string): Promise<void> {
+  await jsonRequest(`/platform/api/author/canon-nodes/${encodeURIComponent(nodeId)}`, "DELETE");
+}
+
+export async function achievements(
+  scopeType: "series" | "scenario",
+  scopeId: string,
+): Promise<AchievementDefinition[]> {
+  const query = new URLSearchParams({ scopeType, scopeId });
+  const result = await request<{ achievements: AchievementDefinition[] }>(
+    `/platform/api/author/achievements?${query.toString()}`,
+  );
+  return result.achievements;
+}
+
+export async function createAchievement(payload: {
+  scopeType: "series" | "scenario";
+  scopeId: string;
+  name: string;
+  conditionText: string;
+  hidden: boolean;
+}): Promise<void> {
+  await jsonRequest("/platform/api/author/achievements", "POST", payload);
+}
+
+export async function deleteAchievement(definitionId: string): Promise<void> {
+  await jsonRequest(`/platform/api/author/achievements/${encodeURIComponent(definitionId)}`, "DELETE");
+}
+
+export async function setSeriesEvolutionProfile(
+  seriesId: string,
+  evolutionProfile: EvolutionProfile,
+): Promise<void> {
+  await jsonRequest(`/platform/api/author/series/${encodeURIComponent(seriesId)}/evolution-profile`, "POST", {
+    evolutionProfile,
+  });
+}
+
+export async function setScenarioEvolutionProfile(
+  scenarioId: string,
+  evolutionProfile: EvolutionProfile,
+): Promise<void> {
+  await jsonRequest(`/platform/api/author/scenarios/${encodeURIComponent(scenarioId)}/evolution-profile`, "POST", {
+    evolutionProfile,
+  });
+}
+
 export const platformAuthor = {
   works,
   setPublishLevel,
@@ -146,4 +239,14 @@ export const platformAuthor = {
   revokeSubject,
   importPackage,
   openWorkbenchSession,
+  canonTree,
+  createCanonNode,
+  setCanonOpenable,
+  setMainline,
+  deleteCanonNode,
+  achievements,
+  createAchievement,
+  deleteAchievement,
+  setSeriesEvolutionProfile,
+  setScenarioEvolutionProfile,
 };

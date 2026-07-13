@@ -135,6 +135,14 @@ class OpenWorkbenchSessionRequest(BaseModel):
     entity_id: str = Field(alias="entityId", min_length=1)
 
 
+class EvolutionProfileRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    evolution_profile: Literal["card", "overlay", "full"] = Field(
+        alias="evolutionProfile"
+    )
+
+
 def _series_payload(record: SeriesRecord) -> dict:
     return {
         "id": record.id,
@@ -389,6 +397,44 @@ def set_publish_level(
     except LibraryError as error:
         _raise_library_http_error(error)
     return _series_payload(record) if subject_type == "series" else _scenario_payload(record)
+
+
+@router.post("/series/{series_id}/evolution-profile")
+def set_series_evolution_profile(
+    series_id: str,
+    payload: EvolutionProfileRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.set_series_evolution_profile(
+            account.id,
+            series_id,
+            payload.evolution_profile,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _series_payload(record)
+
+
+@router.post("/scenarios/{scenario_id}/evolution-profile")
+def set_scenario_evolution_profile(
+    scenario_id: str,
+    payload: EvolutionProfileRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.set_scenario_evolution_profile(
+            account.id,
+            scenario_id,
+            payload.evolution_profile,
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _scenario_payload(record)
 
 
 @router.post("/{subject_kind}/{subject_id}/grants")

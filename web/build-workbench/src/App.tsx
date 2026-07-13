@@ -7,6 +7,8 @@ import WorkspacePane from "./components/doc/WorkspacePane";
 import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
 import AccountPage from "./components/platform/AccountPage";
+import AchievementsPage from "./components/platform/AchievementsPage";
+import CanonTreePage from "./components/platform/CanonTreePage";
 import LoginPage from "./components/platform/LoginPage";
 import WorksPage from "./components/platform/WorksPage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
@@ -81,14 +83,23 @@ function PlatformRoute() {
     );
   }
   const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
+  const seriesMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)$/);
+  const seriesId = seriesMatch ? decodeURIComponent(seriesMatch[1]) : null;
   const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
+  const showSeries = auth.account.canCreate && seriesId !== null;
   return (
     <div className="platform-shell">
       <nav aria-label={copy.nav.label} className="platform-nav">
         <a href="/platform">{copy.nav.account}</a>
         {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
+        {showSeries ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
       </nav>
-      {showWorks ? (
+      {showSeries ? (
+        <div className="platform-series-detail">
+          <CanonTreePage seriesId={seriesId} onLoggedOut={loggedOut} />
+          <AchievementsPage seriesId={seriesId} onLoggedOut={loggedOut} />
+        </div>
+      ) : showWorks ? (
         <WorksPage onLoggedOut={loggedOut} />
       ) : (
         <AccountPage

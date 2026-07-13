@@ -118,6 +118,20 @@ class SeriesStore:
                 .values(publish_level=publish_level, updated_at=now)
             )
 
+    def set_default_evolution_profile(
+        self,
+        series_id: str,
+        profile: str,
+        *,
+        now: datetime,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(SeriesRecord)
+                .where(SeriesRecord.id == series_id)
+                .values(default_evolution_profile=profile, updated_at=now)
+            )
+
     def set_mainline_node(
         self,
         series_id: str,
@@ -413,6 +427,20 @@ class ScenarioStore:
                 update(ScenarioRecord)
                 .where(ScenarioRecord.id == scenario_id)
                 .values(publish_level=publish_level, updated_at=now)
+            )
+
+    def set_evolution_profile(
+        self,
+        scenario_id: str,
+        profile: str,
+        *,
+        now: datetime,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(ScenarioRecord)
+                .where(ScenarioRecord.id == scenario_id)
+                .values(evolution_profile=profile, updated_at=now)
             )
 
     def publish_version(
