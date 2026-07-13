@@ -77,6 +77,7 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
+from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
@@ -94,6 +95,8 @@ from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
+from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
+from trpg_service.tables.service import TableService
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +166,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.achievement_definition_store = AchievementDefinitionStore(app.state.engine)
     app.state.content_entry_store = ContentEntryStore(app.state.engine)
     app.state.content_entry_service = ContentEntryService(app.state.content_entry_store)
+    app.state.play_table_store = PlayTableStore(app.state.engine)
+    app.state.play_table_seat_store = PlayTableSeatStore(app.state.engine)
+    app.state.character_card_store = CharacterCardStore(app.state.engine)
+    app.state.card_snapshot_store = CardSnapshotStore(app.state.engine)
     app.state.library_service = LibraryService(
         accounts=app.state.account_store,
         series=app.state.series_store,
@@ -171,6 +178,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scenarios=app.state.scenario_store,
         canon_nodes=app.state.canon_node_store,
         achievements=app.state.achievement_definition_store,
+    )
+    app.state.table_service = TableService(
+        accounts=app.state.account_store,
+        account_service=app.state.account_service,
+        groups=app.state.group_whitelist_store,
+        library=app.state.library_service,
+        tables=app.state.play_table_store,
+        seats=app.state.play_table_seat_store,
     )
     app.state.library_import_service = LibraryImportService(
         engine=app.state.engine,
