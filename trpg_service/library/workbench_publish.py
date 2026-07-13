@@ -50,12 +50,14 @@ class WorkbenchSealMaterializer:
             return SealMaterialization(status="skipped", reason="invalid_draft")
         entity_id = draft.get("entityId")
         if not isinstance(entity_id, str) or not entity_id:
-            entity_id = self._create_entity(
-                account.id,
-                product_type,
-                name=_draft_name(draft, payload, product_type),
-                now=now,
-            )
+            entity_id = _target_entity_id(workspace, product_type)
+            if entity_id is None:
+                entity_id = self._create_entity(
+                    account.id,
+                    product_type,
+                    name=_draft_name(draft, payload, product_type),
+                    now=now,
+                )
         version_id = self._publish_version(
             account.id,
             product_type,
@@ -144,6 +146,17 @@ def _draft(workspace: dict, product_type: str, draft_id: str | None) -> dict | N
     if draft_id is not None:
         return next((draft for draft in candidates if draft.get("id") == draft_id), None)
     return candidates[-1] if candidates else None
+
+
+def _target_entity_id(workspace: dict, product_type: str) -> str | None:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return None
+    target = workbench.get("platformTarget")
+    if not isinstance(target, dict) or target.get("productType") != product_type:
+        return None
+    entity_id = target.get("entityId")
+    return entity_id if isinstance(entity_id, str) and entity_id else None
 
 
 def _draft_name(draft: dict, payload: dict, product_type: str) -> str:

@@ -228,6 +228,198 @@ button {
   opacity: 0.6;
 }
 
+.platform-shell {
+  min-height: 100vh;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--amber-wash) 55%, transparent), transparent 48%),
+    var(--paper);
+  padding: var(--sp-4);
+}
+
+.platform-nav {
+  display: flex;
+  width: min(100%, 76rem);
+  margin: 0 auto var(--sp-4);
+  gap: var(--sp-2);
+  border-bottom: var(--line-w) solid var(--line);
+  padding-bottom: var(--sp-3);
+}
+
+.platform-nav a {
+  border-radius: var(--r-s);
+  color: var(--ink-soft);
+  padding: var(--sp-2) var(--sp-3);
+  text-decoration: none;
+}
+
+.platform-nav a:hover,
+.platform-nav a:focus-visible {
+  background: var(--amber-wash);
+  color: var(--ink);
+}
+
+.platform-shell .platform-page {
+  min-height: auto;
+  background: transparent;
+  padding: 0;
+}
+
+.platform-shell .platform-card {
+  width: min(100%, 46rem);
+}
+
+.platform-workspace {
+  display: grid;
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  gap: var(--sp-4);
+}
+
+.platform-workspace-header,
+.platform-import-card,
+.platform-work-card,
+.platform-grants,
+.platform-versions {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.platform-workspace-header {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-4);
+}
+
+.platform-workspace-header p,
+.platform-workspace-header h1,
+.platform-workspace-header span,
+.platform-import-card h2,
+.platform-import-card p,
+.platform-work-card h3,
+.platform-work-card p,
+.platform-grants h4,
+.platform-grants p,
+.platform-versions h4 {
+  margin: 0;
+}
+
+.platform-workspace-header h1,
+.platform-work-groups h2,
+.platform-import-card h2 {
+  font-family: var(--font-doc);
+}
+
+.platform-workspace-header p,
+.platform-workspace-header span,
+.platform-work-card p,
+.platform-import-card p,
+.platform-grants p {
+  color: var(--ink-soft);
+}
+
+.platform-import-card {
+  grid-template-columns: minmax(14rem, 1fr) minmax(14rem, 1fr) auto;
+  align-items: end;
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  padding: var(--sp-4);
+}
+
+.platform-work-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.platform-work-groups > section {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+}
+
+.platform-work-card {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  padding: var(--sp-4);
+}
+
+.platform-field select,
+.platform-field input[type="file"] {
+  min-height: var(--control-h);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--paper-inset);
+  color: var(--ink);
+  padding: 0 var(--sp-3);
+}
+
+.platform-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-2);
+}
+
+.platform-field-grow {
+  flex: 1 1 10rem;
+}
+
+.platform-grants ul,
+.platform-versions ul {
+  display: grid;
+  margin: 0;
+  gap: var(--sp-2);
+  list-style: none;
+  padding: 0;
+}
+
+.platform-grants li,
+.platform-versions li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-2);
+}
+
+.platform-versions li > div {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.platform-versions li span {
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+}
+
+.platform-icon-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: var(--vermilion);
+  cursor: pointer;
+}
+
+@media (max-width: 960px) {
+  .platform-work-groups {
+    grid-template-columns: 1fr;
+  }
+
+  .platform-import-card,
+  .platform-workspace-header {
+    grid-template-columns: 1fr;
+  }
+}
+
 .home-page {
   min-height: 100vh;
   background: var(--paper);

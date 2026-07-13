@@ -364,6 +364,31 @@ class BuildWorkbenchSessionService:
             )
             session.flush()
 
+    def set_platform_target(
+        self,
+        stage_session_id: str,
+        target: dict[str, str] | None,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        timestamp = _aware_utc(now)
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            self._require_active_writable_workbench(stage_session, timestamp)
+            workspace = dict(stage_session.workspace or {})
+            workbench = dict(workspace.get("buildWorkbench") or {})
+            if target is None:
+                workbench.pop("platformTarget", None)
+            else:
+                workbench["platformTarget"] = dict(target)
+            workspace["buildWorkbench"] = workbench
+            workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
+            stage_session.workspace = workspace
+            stage_session.updated_at = timestamp
+            session.flush()
+
     def expire_inactive(self, now: datetime | None = None) -> int:
         timestamp = _aware_utc(now)
         expired_count = 0

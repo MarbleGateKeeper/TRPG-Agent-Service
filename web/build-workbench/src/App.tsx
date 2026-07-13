@@ -8,6 +8,7 @@ import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
 import AccountPage from "./components/platform/AccountPage";
 import LoginPage from "./components/platform/LoginPage";
+import WorksPage from "./components/platform/WorksPage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
@@ -79,12 +80,24 @@ function PlatformRoute() {
       />
     );
   }
+  const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
+  const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
   return (
-    <AccountPage
-      account={auth.account}
-      onAccountChange={(account) => setAuth({ status: "authenticated", account })}
-      onLoggedOut={() => setAuth({ status: "unauthenticated", account: null })}
-    />
+    <div className="platform-shell">
+      <nav aria-label={copy.nav.label} className="platform-nav">
+        <a href="/platform">{copy.nav.account}</a>
+        {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
+      </nav>
+      {showWorks ? (
+        <WorksPage onLoggedOut={loggedOut} />
+      ) : (
+        <AccountPage
+          account={auth.account}
+          onAccountChange={(account) => setAuth({ status: "authenticated", account })}
+          onLoggedOut={loggedOut}
+        />
+      )}
+    </div>
   );
 }
 

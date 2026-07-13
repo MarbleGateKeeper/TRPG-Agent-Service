@@ -1,0 +1,357 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
+
+import {
+  platformAuthor,
+  type AuthorWorks,
+  type EntityVersion,
+  type ProductType,
+  type PublishGrant,
+  type PublishLevel,
+  type SubjectKind,
+  type WorkbenchTarget,
+} from "../../api/platformAuthor";
+import { PlatformAuthError } from "../../api/platformAuth";
+import { workbenchCopy } from "../../copy";
+
+type WorksPageProps = {
+  onLoggedOut: () => void;
+};
+
+type GrantManagerProps = {
+  subjectKind: SubjectKind;
+  subjectId: string;
+  grants: PublishGrant[];
+  busy: boolean;
+  onGrant: (kind: SubjectKind, id: string, type: "account" | "group", value: string) => Promise<void>;
+  onRevoke: (kind: SubjectKind, id: string, grant: PublishGrant) => Promise<void>;
+};
+
+function GrantManager({
+  subjectKind,
+  subjectId,
+  grants,
+  busy,
+  onGrant,
+  onRevoke,
+}: GrantManagerProps) {
+  const copy = workbenchCopy.platform.works;
+  const [type, setType] = useState<"account" | "group">("account");
+  const [value, setValue] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const normalized = value.trim();
+    if (!normalized) {
+      return;
+    }
+    await onGrant(subjectKind, subjectId, type, normalized);
+    setValue("");
+  }
+
+  return (
+    <div className="platform-grants">
+      <h4>{copy.grantsTitle}</h4>
+      {grants.length ? (
+        <ul>
+          {grants.map((grant) => (
+            <li key={grant.id}>
+              <span>{copy.grantLabel(grant.granteeType, grant.granteeId)}</span>
+              <button
+                className="platform-icon-button"
+                disabled={busy}
+                onClick={() => void onRevoke(subjectKind, subjectId, grant)}
+                title={copy.revokeAction}
+                type="button"
+              >
+                <Trash2 aria-hidden="true" size={16} />
+                <span>{copy.revokeAction}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p>{copy.noGrants}</p>}
+      <form className="platform-inline-form" onSubmit={submit}>
+        <label className="platform-field">
+          <span>{copy.grantType}</span>
+          <select value={type} onChange={(event) => setType(event.target.value as "account" | "group")}>
+            <option value="account">{copy.accountGrant}</option>
+            <option value="group">{copy.groupGrant}</option>
+          </select>
+        </label>
+        <label className="platform-field platform-field-grow">
+          <span>{copy.grantId}</span>
+          <input value={value} onChange={(event) => setValue(event.target.value)} required />
+        </label>
+        <button className="platform-secondary-button" disabled={busy} type="submit">
+          <Plus aria-hidden="true" size={16} />
+          {copy.grantAction}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function VersionList({ versions }: { versions: EntityVersion[] }) {
+  const copy = workbenchCopy.platform.works;
+  if (!versions.length) {
+    return <p>{copy.noVersions}</p>;
+  }
+  return (
+    <div className="platform-versions">
+      <h4>{copy.versionsTitle}</h4>
+      <ul>
+        {versions.map((version) => (
+          <li key={version.id}>
+            <div>
+              <strong>{copy.versionLabel(version.version)}</strong>
+              <span>{version.migrationNotes || copy.noMigrationNotes}</span>
+            </div>
+            <a
+              className="platform-secondary-button"
+              href={`/platform/api/author/artifacts/by-version/${encodeURIComponent(version.id)}/download`}
+            >
+              <Download aria-hidden="true" size={16} />
+              {copy.downloadVersion}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export default function WorksPage({ onLoggedOut }: WorksPageProps) {
+  const copy = workbenchCopy.platform.works;
+  const [data, setData] = useState<AuthorWorks | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [imported, setImported] = useState(false);
+
+  function sessionLost(cause: unknown): boolean {
+    return cause instanceof PlatformAuthError && cause.status === 401;
+  }
+
+  async function load() {
+    try {
+      setData(await platformAuthor.works());
+      setError(false);
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError(true);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function run(operation: () => Promise<void>) {
+    setBusy(true);
+    setError(false);
+    try {
+      await operation();
+      await load();
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setPublishLevel(kind: SubjectKind, id: string, level: PublishLevel) {
+    await run(() => platformAuthor.setPublishLevel(kind, id, level));
+  }
+
+  async function grantSubject(
+    kind: SubjectKind,
+    id: string,
+    type: "account" | "group",
+    value: string,
+  ) {
+    await run(() => platformAuthor.grantSubject(kind, id, type, value));
+  }
+
+  async function revokeSubject(kind: SubjectKind, id: string, grant: PublishGrant) {
+    await run(() => platformAuthor.revokeSubject(kind, id, grant));
+  }
+
+  async function openWorkbenchSession(target?: WorkbenchTarget) {
+    setBusy(true);
+    try {
+      const opened = await platformAuthor.openWorkbenchSession(target);
+      window.location.href = opened.workbenchUrl;
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError(true);
+      setBusy(false);
+    }
+  }
+
+  async function importPackage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!importFile) {
+      return;
+    }
+    setImported(false);
+    await run(async () => {
+      await platformAuthor.importPackage(importFile);
+      setImportFile(null);
+      setImported(true);
+    });
+  }
+
+  function target(productType: ProductType, entityId: string): WorkbenchTarget {
+    return { productType, entityId };
+  }
+
+  if (!data && !error) {
+    return <section className="platform-workspace"><p>{copy.loading}</p></section>;
+  }
+
+  return (
+    <section className="platform-workspace" aria-labelledby="platform-works-title">
+      <header className="platform-workspace-header">
+        <span className="platform-icon" aria-hidden="true"><Library size={24} /></span>
+        <div>
+          <p>{workbenchCopy.platform.eyebrow}</p>
+          <h1 id="platform-works-title">{copy.title}</h1>
+          <span>{copy.body}</span>
+        </div>
+        <button
+          className="platform-primary-button"
+          disabled={busy}
+          onClick={() => void openWorkbenchSession()}
+          type="button"
+        >
+          <Rocket aria-hidden="true" size={17} />
+          {copy.openWorkbench}
+        </button>
+      </header>
+      {error ? <p className="platform-error" role="alert">{copy.loadFailed}</p> : null}
+      <form className="platform-import-card" onSubmit={importPackage}>
+        <div>
+          <h2>{copy.importTitle}</h2>
+          <p>{copy.importHint}</p>
+        </div>
+        <label className="platform-field platform-field-grow">
+          <span>{copy.chooseFile}</span>
+          <input
+            accept=".zip,application/zip"
+            onChange={(event) => setImportFile(event.target.files?.[0] ?? null)}
+            type="file"
+          />
+        </label>
+        <button className="platform-secondary-button" disabled={busy || !importFile} type="submit">
+          <FileUp aria-hidden="true" size={17} />
+          {busy ? copy.importing : copy.importAction}
+        </button>
+        {imported ? <p className="platform-success" role="status">{copy.importSuccess}</p> : null}
+      </form>
+      <div className="platform-work-groups">
+        <section>
+          <h2>{copy.seriesTitle}</h2>
+          {data?.series.length ? data.series.map((series) => (
+            <article className="platform-work-card" key={series.id}>
+              <header><h3>{series.name}</h3><p>{series.summary || copy.noSummary}</p></header>
+              <label className="platform-field">
+                <span>{copy.publishLevel}</span>
+                <select
+                  disabled={busy}
+                  onChange={(event) => void setPublishLevel("series", series.id, event.target.value as PublishLevel)}
+                  value={series.publishLevel}
+                >
+                  <option value="private">{copy.privateLevel}</option>
+                  <option value="targeted">{copy.targetedLevel}</option>
+                  <option value="public">{copy.publicLevel}</option>
+                </select>
+              </label>
+              <GrantManager
+                subjectId={series.id}
+                subjectKind="series"
+                grants={series.grants}
+                busy={busy}
+                onGrant={grantSubject}
+                onRevoke={revokeSubject}
+              />
+              <a className="platform-secondary-button" href={`/platform/series/${encodeURIComponent(series.id)}`}>
+                {copy.seriesDetails}
+              </a>
+            </article>
+          )) : <p>{copy.noSeries}</p>}
+        </section>
+        <section>
+          <h2>{copy.scenariosTitle}</h2>
+          {data?.scenarios.length ? data.scenarios.map((scenario) => (
+            <article className="platform-work-card" key={scenario.id}>
+              <header><h3>{scenario.name}</h3><p>{scenario.summary || copy.noSummary}</p></header>
+              <label className="platform-field">
+                <span>{copy.publishLevel}</span>
+                <select
+                  disabled={busy}
+                  onChange={(event) => void setPublishLevel("scenarios", scenario.id, event.target.value as PublishLevel)}
+                  value={scenario.publishLevel}
+                >
+                  <option value="private">{copy.privateLevel}</option>
+                  <option value="targeted">{copy.targetedLevel}</option>
+                  <option value="public">{copy.publicLevel}</option>
+                </select>
+              </label>
+              <VersionList versions={scenario.versions} />
+              <GrantManager
+                subjectId={scenario.id}
+                subjectKind="scenarios"
+                grants={scenario.grants}
+                busy={busy}
+                onGrant={grantSubject}
+                onRevoke={revokeSubject}
+              />
+              <button
+                className="platform-primary-button"
+                disabled={busy}
+                onClick={() => void openWorkbenchSession(target("scenario", scenario.id))}
+                type="button"
+              >
+                <Rocket aria-hidden="true" size={17} />
+                {copy.publishNew}
+              </button>
+            </article>
+          )) : <p>{copy.noScenarios}</p>}
+        </section>
+        <section>
+          <h2>{copy.packagesTitle}</h2>
+          {data?.contentPackages.length ? data.contentPackages.map((item) => (
+            <article className="platform-work-card" key={item.id}>
+              <header>
+                <h3>{item.name}</h3>
+                <p>{copy.packageKind(item.kind, item.overlay)}</p>
+                <p>{item.summary || copy.noSummary}</p>
+              </header>
+              <VersionList versions={item.versions} />
+              <button
+                className="platform-primary-button"
+                disabled={busy}
+                onClick={() => void openWorkbenchSession(target(item.kind === "rule" ? "rule-package" : "background-package", item.id))}
+                type="button"
+              >
+                <Rocket aria-hidden="true" size={17} />
+                {copy.publishNew}
+              </button>
+            </article>
+          )) : <p>{copy.noPackages}</p>}
+        </section>
+      </div>
+    </section>
+  );
+}

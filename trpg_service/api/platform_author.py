@@ -126,6 +126,15 @@ class CreateAchievementRequest(BaseModel):
     hidden: bool = False
 
 
+class OpenWorkbenchSessionRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    product_type: Literal["scenario", "background-package", "rule-package"] = Field(
+        alias="productType"
+    )
+    entity_id: str = Field(alias="entityId", min_length=1)
+
+
 def _series_payload(record: SeriesRecord) -> dict:
     return {
         "id": record.id,
@@ -433,22 +442,87 @@ def list_works(request: Request, account: PlatformAccount):
     except LibraryError as error:
         _raise_library_http_error(error)
     return {
-        "series": [_series_payload(record) for record in works.series],
-        "contentPackages": [
-            _content_package_payload(record) for record in works.content_packages
+        "series": [
+            {
+                **_series_payload(record),
+                "grants": [
+                    _grant_payload(grant)
+                    for grant in request.app.state.publish_grant_store.grants_for_subject(
+                        "series", record.id
+                    )
+                ],
+            }
+            for record in works.series
         ],
-        "scenarios": [_scenario_payload(record) for record in works.scenarios],
+        "contentPackages": [
+            {
+                **_content_package_payload(record),
+                "versions": [
+                    _content_package_version_payload(version)
+                    for version in request.app.state.content_package_store.versions_for(record.id)
+                ],
+            }
+            for record in works.content_packages
+        ],
+        "scenarios": [
+            {
+                **_scenario_payload(record),
+                "versions": [
+                    _scenario_version_payload(version)
+                    for version in request.app.state.scenario_store.versions_for(record.id)
+                ],
+                "grants": [
+                    _grant_payload(grant)
+                    for grant in request.app.state.publish_grant_store.grants_for_subject(
+                        "scenario", record.id
+                    )
+                ],
+            }
+            for record in works.scenarios
+        ],
     }
 
 
 @router.post("/workbench-sessions")
-def open_workbench_session(request: Request, account: PlatformAccount):
+def open_workbench_session(
+    request: Request,
+    account: PlatformAccount,
+    payload: OpenWorkbenchSessionRequest | None = None,
+):
     try:
         request.app.state.library_service.require_creator(account.id)
+        target = None
+        if payload is not None:
+            if payload.product_type == "scenario":
+                request.app.state.library_service.validate_scenario_publish(
+                    account.id,
+                    payload.entity_id,
+                    rule_stack=[],
+                    background_stack=[],
+                    min_players=None,
+                    max_players=None,
+                )
+            else:
+                request.app.state.library_service.validate_content_package_publish(
+                    account.id,
+                    payload.entity_id,
+                    expected_kind=(
+                        "rule" if payload.product_type == "rule-package" else "background"
+                    ),
+                )
+            target = {
+                "productType": payload.product_type,
+                "entityId": payload.entity_id,
+            }
         entry = request.app.state.build_workbench_session_service.ensure_workbench(
             group_id=f"platform:{account.id}",
             owner_user_id=account.qq_user_id,
             command_text="",
+            now=platform_now(request),
+        )
+        request.app.state.build_workbench_session_service.set_platform_target(
+            entry.stage_session_id,
+            target,
             now=platform_now(request),
         )
     except LibraryError as error:
