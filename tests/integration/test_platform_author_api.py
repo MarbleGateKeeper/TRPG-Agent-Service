@@ -3,6 +3,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 
@@ -258,3 +259,49 @@ def test_author_api_hides_other_authors_entities_on_every_write_surface(tmp_path
         "contentPackages": [],
         "scenarios": [],
     }
+
+
+def test_author_version_endpoints_reserve_artifact_links_for_import_flow(tmp_path):
+    app = _app(tmp_path)
+    password = _provision(app, "34001")
+    client = TestClient(app)
+    _login(client, "34001", password)
+    imported_source = write_v2_scenario_package(tmp_path / "incoming")
+    imported = client.post(
+        "/platform/api/author/import",
+        files={
+            "file": (
+                imported_source.name,
+                imported_source.read_bytes(),
+                "application/zip",
+            )
+        },
+    )
+    assert imported.status_code == 201
+    artifact_id = imported.json()["artifactId"]
+    package = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Row-native Rules"},
+    ).json()
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Row-native Scenario"},
+    ).json()
+
+    package_version = client.post(
+        f"/platform/api/author/content-packages/{package['id']}/versions",
+        json={"artifactId": artifact_id},
+    )
+    scenario_version = client.post(
+        f"/platform/api/author/scenarios/{scenario['id']}/versions",
+        json={
+            "ruleStack": [],
+            "backgroundStack": [],
+            "artifactId": artifact_id,
+        },
+    )
+
+    assert package_version.status_code == 400
+    assert package_version.json() == {"detail": "artifact_id_import_only"}
+    assert scenario_version.status_code == 400
+    assert scenario_version.json() == {"detail": "artifact_id_import_only"}

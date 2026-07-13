@@ -291,6 +291,8 @@ def publish_content_package_version(
     request: Request,
     account: PlatformAccount,
 ):
+    if payload.artifact_id is not None:
+        raise HTTPException(status_code=400, detail="artifact_id_import_only")
     try:
         record = request.app.state.library_service.publish_content_package_version(
             account.id,
@@ -331,6 +333,8 @@ def publish_scenario_version(
     request: Request,
     account: PlatformAccount,
 ):
+    if payload.artifact_id is not None:
+        raise HTTPException(status_code=400, detail="artifact_id_import_only")
     try:
         record = request.app.state.library_service.publish_scenario_version(
             account.id,
