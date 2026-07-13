@@ -76,12 +76,14 @@ def _raise_table_http_error(error: TableError) -> None:
 
 def _table_payload(request: Request, table: PlayTableRecord) -> dict:
     scenario = request.app.state.table_service._scenario_for_table(table)
+    version = request.app.state.table_service.scenario_version_for_table(table)
     return {
         "id": table.id,
         "groupId": table.group_id,
         "scenarioId": scenario.id,
         "scenarioName": scenario.name,
         "scenarioVersionId": table.scenario_version_id,
+        "ruleStack": version.rule_stack,
         "canonNodeId": table.canon_node_id,
         "hostAccountId": table.host_account_id,
         "hostPlays": table.host_plays,

@@ -324,7 +324,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
           <h2>{copy.scenariosTitle}</h2>
           {data?.scenarios.length ? data.scenarios.map((scenario) => (
             <article className="platform-work-card" key={scenario.id}>
-              <header><h3>{scenario.name}</h3><p>{scenario.summary || copy.noSummary}</p></header>
+              <header><h3>{scenario.name}</h3><p>{scenario.summary || copy.noSummary}</p><p>{copy.shareCode}: <code>{scenario.shareCode}</code></p></header>
               <label className="platform-field">
                 <span>{copy.publishLevel}</span>
                 <select

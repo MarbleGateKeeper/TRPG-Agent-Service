@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const tablesSource = readFileSync(new URL("./TablesPage.tsx", import.meta.url), "utf8");
+const consoleSource = readFileSync(new URL("./TableConsolePage.tsx", import.meta.url), "utf8");
+const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
+const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
+
+test("TablesPage covers invitations, minimal cards, assignment, and readiness", () => {
+  for (const operation of ["mine", "preparation", "respond", "createCard", "assignCard", "setReady"]) {
+    assert.match(tablesSource, new RegExp(`platformTables\\.${operation}`));
+  }
+  assert.match(tablesSource, /JSON\.parse/);
+  assert.match(tablesSource, /<TableConsolePage/);
+  assert.match(tablesSource, /disabled=\{busy/);
+  assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});
+
+test("TableConsolePage covers readiness, configuration, invitation, decisions, and start", () => {
+  for (const operation of ["console", "configure", "invite", "decide", "start"]) {
+    assert.match(consoleSource, new RegExp(`platformTables\\.${operation}`));
+  }
+  assert.match(consoleSource, /start_without_unready/);
+  assert.match(consoleSource, /disabled=\{busy/);
+  assert.doesNotMatch(consoleSource, HARDCODED_CJK);
+});
+
+test("table pages migrate 401 to logout and split non-401 reason copy", () => {
+  for (const source of [tablesSource, consoleSource]) {
+    assert.match(source, /PlatformAuthError/);
+    assert.match(source, /status === 401/);
+    assert.match(source, /onLoggedOut\(\)/);
+    assert.match(source, /failureCopy/);
+  }
+  assert.match(tablesSource, /card_version_mismatch/);
+  assert.match(consoleSource, /group_active_table_conflict/);
+});
+
+test("platform table API client covers every Phase 3a endpoint", () => {
+  for (const operation of [
+    "mine",
+    "preparation",
+    "respond",
+    "createCard",
+    "assignCard",
+    "setReady",
+    "console",
+    "configure",
+    "invite",
+    "decide",
+    "start",
+  ]) {
+    assert.match(apiSource, new RegExp(`function ${operation}`));
+  }
+  assert.match(apiSource, /credentials:\s*"include"/);
+  assert.match(apiSource, /PlatformAuthError/);
+  assert.doesNotMatch(apiSource, HARDCODED_CJK);
+});
+
+test("App routes table list and detail and exposes table navigation", () => {
+  assert.match(appSource, /platform\/tables/);
+  assert.match(appSource, /<TablesPage/);
+  assert.match(appSource, /copy\.nav\.tables/);
+  assert.doesNotMatch(appSource, HARDCODED_CJK);
+});
+
+test("table user-facing copy is centralized", () => {
+  assert.match(copySource, /tables:\s*\{/);
+  for (const key of [
+    "title",
+    "invitationsTitle",
+    "hostedTitle",
+    "createCard",
+    "assignCard",
+    "ready",
+    "consoleTitle",
+    "inviteAction",
+    "extendAction",
+    "startWithoutUnready",
+    "startAction",
+    "actionFailed",
+    "invalidJson",
+  ]) {
+    assert.match(copySource, new RegExp(`${key}:`));
+  }
+});

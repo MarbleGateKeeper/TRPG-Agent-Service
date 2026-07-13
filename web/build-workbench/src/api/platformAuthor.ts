@@ -42,6 +42,7 @@ export type ContentPackageWork = {
 
 export type ScenarioWork = {
   id: string;
+  shareCode: string;
   seriesId: string | null;
   name: string;
   summary: string | null;

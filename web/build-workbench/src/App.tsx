@@ -10,6 +10,7 @@ import AccountPage from "./components/platform/AccountPage";
 import AchievementsPage from "./components/platform/AchievementsPage";
 import CanonTreePage from "./components/platform/CanonTreePage";
 import LoginPage from "./components/platform/LoginPage";
+import TablesPage from "./components/platform/TablesPage";
 import WorksPage from "./components/platform/WorksPage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
@@ -30,6 +31,17 @@ function isPrivateWorkbenchRoute(pathname: string): boolean {
 
 function isPlatformRoute(pathname: string): boolean {
   return pathname === "/platform" || pathname.startsWith("/platform/");
+}
+
+function decodedPathSegment(match: RegExpMatchArray | null): string | null {
+  if (!match?.[1]) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -84,25 +96,23 @@ function PlatformRoute() {
   }
   const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
   const seriesMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)$/);
-  let decodedSeriesId: string | null = null;
-  if (seriesMatch) {
-    try {
-      decodedSeriesId = decodeURIComponent(seriesMatch[1]);
-    } catch {
-      decodedSeriesId = null;
-    }
-  }
-  const seriesId = decodedSeriesId;
+  const seriesId = decodedPathSegment(seriesMatch);
+  const tablesMatch = window.location.pathname.match(/^\/platform\/tables(?:\/([^/]+))?$/);
+  const tableId = decodedPathSegment(tablesMatch);
   const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
   const showSeries = auth.account.canCreate && seriesId !== null;
+  const showTables = tablesMatch !== null;
   return (
     <div className="platform-shell">
       <nav aria-label={copy.nav.label} className="platform-nav">
         <a href="/platform">{copy.nav.account}</a>
+        <a href="/platform/tables">{copy.nav.tables}</a>
         {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
         {showSeries ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
       </nav>
-      {showSeries ? (
+      {showTables ? (
+        <TablesPage tableId={tableId} onLoggedOut={loggedOut} />
+      ) : showSeries ? (
         <div className="platform-series-detail">
           <CanonTreePage seriesId={seriesId} onLoggedOut={loggedOut} />
           <AchievementsPage seriesId={seriesId} onLoggedOut={loggedOut} />

@@ -355,13 +355,64 @@ button {
 }
 
 .platform-field select,
-.platform-field input[type="file"] {
+.platform-field input[type="file"],
+.platform-field textarea {
   min-height: var(--control-h);
   border: var(--line-w) solid var(--line-strong);
   border-radius: var(--r-s);
   background: var(--paper-inset);
   color: var(--ink);
   padding: 0 var(--sp-3);
+}
+
+.platform-field textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: var(--sp-3);
+  font-family: var(--font-mono);
+}
+
+.platform-table-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.platform-table-card {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+  min-width: 0;
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  padding: var(--sp-4);
+}
+
+.platform-table-card h2,
+.platform-table-card p {
+  margin: 0;
+}
+
+.platform-table-card > a {
+  color: var(--ink);
+}
+
+.platform-table-list {
+  display: grid;
+  margin: 0;
+  gap: var(--sp-2);
+  list-style: none;
+  padding: 0;
+}
+
+.platform-table-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-2);
 }
 
 .platform-field input[type="file"] {
@@ -427,6 +478,10 @@ button {
 
   .platform-import-card,
   .platform-workspace-header {
+    grid-template-columns: 1fr;
+  }
+
+  .platform-table-grid {
     grid-template-columns: 1fr;
   }
 }

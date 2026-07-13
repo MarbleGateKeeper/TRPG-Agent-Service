@@ -192,6 +192,7 @@ def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
     assert preparation.status_code == 200
     assert preparation.json()["seat"]["inviteStatus"] == "accepted"
     assert preparation.json()["usableCards"] == []
+    assert preparation.json()["table"]["ruleStack"] == [setup["rule_v1"].id]
 
     player_card = player_client.post(
         f"/platform/api/tables/{table.id}/cards",
