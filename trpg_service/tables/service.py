@@ -40,6 +40,9 @@ class StartResult:
     snapshots: list[CardSnapshotRecord]
 
 
+TableDecisionResult = PlayTableRecord | StartResult
+
+
 @dataclass(frozen=True)
 class TableService:
     accounts: AccountStore
@@ -242,6 +245,48 @@ class TableService:
             raise TableError(str(exc)) from exc
         return StartResult(started, snapshots)
 
+    def decide(
+        self,
+        host_account_id: str,
+        table_id: str,
+        action: str,
+        *,
+        now: datetime,
+        deadline_at: datetime | None = None,
+    ) -> TableDecisionResult:
+        table = self._host_table(host_account_id, table_id)
+        if table.decision_requested_at is None or table.status != "preparing":
+            raise TableError("decision_not_requested")
+        if action == "extend":
+            if deadline_at is None:
+                raise TableError("deadline_required")
+            return self.update_config(
+                host_account_id,
+                table.id,
+                deadline_at=deadline_at,
+                now=now,
+            )
+        if action == "cancel":
+            return self.cancel(host_account_id, table.id, now=now)
+        if action != "start_without_unready":
+            raise TableError("invalid_decision")
+        for seat in self.seats.seats_for(table.id):
+            if seat.invite_status not in {"invited", "accepted"}:
+                continue
+            if seat.invite_status == "accepted" and seat.ready and seat.card_id is not None:
+                continue
+            if seat.player_account_id == table.host_account_id and table.host_plays:
+                self.update_config(
+                    host_account_id,
+                    table.id,
+                    host_plays=False,
+                    now=now,
+                )
+            else:
+                self.seats.remove(seat.id, now=now)
+        self.sync_readiness(table.id, now=now)
+        return self.start(host_account_id, table.id, now=now)
+
     def sync_readiness(self, table_id: str, *, now: datetime) -> PlayTableRecord:
         table = self.tables.get(table_id)
         if table is None:
@@ -289,6 +334,8 @@ class TableService:
             hard_deadline_at=effective_deadline + HARD_EXPIRY_WINDOW,
             now=now,
         )
+        if deadline_at is not None:
+            self.tables.reset_deadline_events(table.id, now=now)
         updated = self.tables.get(table.id)
         if updated is None:
             raise TableError("not_found")

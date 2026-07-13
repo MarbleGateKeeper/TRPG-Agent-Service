@@ -179,6 +179,7 @@ def _content_package_version_payload(record: ContentPackageVersionRecord) -> dic
 def _scenario_payload(record: ScenarioRecord) -> dict:
     return {
         "id": record.id,
+        "shareCode": record.share_code,
         "ownerAccountId": record.owner_account_id,
         "seriesId": record.series_id,
         "name": record.name,

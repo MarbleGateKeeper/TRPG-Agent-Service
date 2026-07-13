@@ -1,0 +1,377 @@
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from trpg_service.adapters.napcat.dispatcher import DispatchResult
+from trpg_service.config import Settings
+from trpg_service.main import create_app
+
+NOW = datetime(2035, 6, 1, tzinfo=UTC)
+
+
+@dataclass
+class FakeDispatcher:
+    actions: list[dict] = field(default_factory=list)
+
+    async def send_action(self, action: dict) -> DispatchResult:
+        self.actions.append(action)
+        return DispatchResult(True)
+
+
+def _app(tmp_path: Path):
+    app = create_app(
+        Settings(
+            _env_file=None,
+            model_provider="fake",
+            model_response_cache_enabled=False,
+            trpg_db_url=f"sqlite:///{tmp_path / 'platform-tables.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=tmp_path / "skill",
+            public_base_url="http://localhost:8000/",
+        )
+    )
+    app.state.platform_clock = lambda: NOW
+    app.state.group_whitelist_store.add("81001")
+    app.state.napcat_dispatcher = FakeDispatcher()
+    return app
+
+
+def _provision(app, qq: str):
+    result = app.state.account_service.provision(qq, now=NOW - timedelta(minutes=1))
+    return result.account, result.initial_password
+
+
+def _login(app, qq: str, password: str) -> TestClient:
+    client = TestClient(app)
+    response = client.post(
+        "/platform/api/auth/login",
+        json={"username": qq, "password": password},
+    )
+    assert response.status_code == 200
+    return client
+
+
+def _published_scenario(
+    app,
+    author_id: str,
+    *,
+    min_players: int = 2,
+    max_players: int = 4,
+):
+    series = app.state.library_service.create_series(
+        author_id,
+        name="Platform Chronicle",
+        now=NOW,
+    )
+    rules = app.state.library_service.create_content_package(
+        author_id,
+        name="Platform Rules",
+        kind="rule",
+        overlay=False,
+        series_id=series.id,
+        now=NOW,
+    )
+    rule_v1 = app.state.library_service.publish_content_package_version(
+        author_id,
+        rules.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    rule_v2 = app.state.library_service.publish_content_package_version(
+        author_id,
+        rules.id,
+        artifact_id=None,
+        migration_notes="Changed rules",
+        now=NOW,
+    )
+    scenario = app.state.library_service.create_scenario(
+        author_id,
+        name="Platform Crossing",
+        series_id=series.id,
+        now=NOW,
+    )
+    app.state.library_service.publish_scenario_version(
+        author_id,
+        scenario.id,
+        rule_stack=[rule_v1.id],
+        background_stack=[],
+        min_players=min_players,
+        max_players=max_players,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    root = app.state.library_service.create_canon_node(
+        author_id,
+        series.id,
+        parent_id=None,
+        title="Root",
+        anchored_stack=[],
+        accumulated_overlays=[],
+        openable=True,
+        now=NOW,
+    )
+    alternate = app.state.library_service.create_canon_node(
+        author_id,
+        series.id,
+        parent_id=root.id,
+        title="Alternate",
+        anchored_stack=[],
+        accumulated_overlays=[],
+        openable=True,
+        now=NOW + timedelta(minutes=1),
+    )
+    app.state.library_service.set_publish_level(
+        author_id,
+        "scenario",
+        scenario.id,
+        "public",
+        now=NOW,
+    )
+    return scenario, series, rule_v1, rule_v2, alternate
+
+
+def _setup(tmp_path: Path, *, min_players: int = 2):
+    app = _app(tmp_path)
+    author, _ = _provision(app, "82001")
+    host, host_password = _provision(app, "82002")
+    player, player_password = _provision(app, "82003")
+    outsider, outsider_password = _provision(app, "82004")
+    scenario, series, rule_v1, rule_v2, alternate = _published_scenario(
+        app,
+        author.id,
+        min_players=min_players,
+    )
+    table = app.state.table_service.open_table(
+        host.id,
+        "81001",
+        scenario.share_code,
+        now=NOW,
+    )
+    app.state.table_service.invite(host.id, table.id, player.qq_user_id, now=NOW)
+    return {
+        "app": app,
+        "host": host,
+        "player": player,
+        "outsider": outsider,
+        "host_client": _login(app, host.qq_user_id, host_password),
+        "player_client": _login(app, player.qq_user_id, player_password),
+        "outsider_client": _login(app, outsider.qq_user_id, outsider_password),
+        "scenario": scenario,
+        "series": series,
+        "rule_v1": rule_v1,
+        "rule_v2": rule_v2,
+        "alternate": alternate,
+        "table": table,
+    }
+
+
+def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    player = setup["player"]
+    host = setup["host"]
+    player_client = setup["player_client"]
+    host_client = setup["host_client"]
+
+    assert TestClient(app).get("/platform/api/tables/mine").status_code == 401
+    mine = player_client.get("/platform/api/tables/mine")
+    assert mine.status_code == 200
+    assert [item["id"] for item in mine.json()["invitations"]] == [table.id]
+
+    accepted = player_client.post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    )
+    assert accepted.status_code == 200
+    preparation = player_client.get(f"/platform/api/tables/{table.id}/preparation")
+    assert preparation.status_code == 200
+    assert preparation.json()["seat"]["inviteStatus"] == "accepted"
+    assert preparation.json()["usableCards"] == []
+
+    player_card = player_client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Player Hero",
+            "sheet": {"resolve": 3},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert player_card.status_code == 201
+    wrong = app.state.card_service.create_card(
+        player.id,
+        series_id=setup["series"].id,
+        name="Old Hero",
+        sheet={},
+        rule_version_ref=setup["rule_v2"].id,
+        now=NOW,
+    )
+    mismatch = player_client.post(
+        f"/platform/api/tables/{table.id}/assign-card",
+        json={"cardId": wrong.id},
+    )
+    assert mismatch.status_code == 400
+    assert mismatch.json() == {"detail": "card_version_mismatch"}
+    assert player_client.post(
+        f"/platform/api/tables/{table.id}/assign-card",
+        json={"cardId": player_card.json()["card"]["id"]},
+    ).status_code == 200
+    assert player_client.post(
+        f"/platform/api/tables/{table.id}/ready",
+        json={"ready": True},
+    ).status_code == 200
+
+    host_card = host_client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Host Hero",
+            "sheet": {"resolve": 4},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert host_card.status_code == 201
+    assert host_client.post(
+        f"/platform/api/tables/{table.id}/ready",
+        json={"ready": True},
+    ).status_code == 200
+
+    console = host_client.get(f"/platform/api/tables/{table.id}/console")
+    assert console.status_code == 200
+    assert {seat["qqUserId"] for seat in console.json()["seats"]} == {
+        host.qq_user_id,
+        player.qq_user_id,
+    }
+    assert all(seat["ready"] for seat in console.json()["seats"])
+    started = host_client.post(f"/platform/api/tables/{table.id}/start")
+    assert started.status_code == 200
+    assert started.json()["status"] == "active"
+    assert len(started.json()["snapshots"]) == 2
+    assert len(app.state.card_snapshot_store.list_for_table(table.id)) == 2
+
+    assert setup["outsider_client"].get(
+        f"/platform/api/tables/{table.id}/preparation"
+    ).status_code == 404
+    assert setup["player_client"].get(
+        f"/platform/api/tables/{table.id}/console"
+    ).status_code == 404
+
+
+def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    host_client = setup["host_client"]
+
+    configured = host_client.post(
+        f"/platform/api/tables/{table.id}/config",
+        json={
+            "deadlineAt": (NOW + timedelta(days=10)).isoformat(),
+            "canonNodeId": setup["alternate"].id,
+            "hostPlays": False,
+        },
+    )
+    assert configured.status_code == 200
+    assert configured.json()["hostPlays"] is False
+    assert configured.json()["canonNodeId"] == setup["alternate"].id
+    assert configured.json()["hardDeadlineAt"].startswith("2035-06-18")
+
+    invited = host_client.post(
+        f"/platform/api/tables/{table.id}/invite",
+        json={"qqUserId": "82005"},
+    )
+    assert invited.status_code == 201
+    assert invited.json()["reachable"] is True
+    provisioned = app.state.account_store.get_by_qq_user_id("82005")
+    assert provisioned is not None
+    private = app.state.napcat_dispatcher.actions[-1]
+    assert private["action"] == "send_private_msg"
+    assert "私线内容将在结团后公开" in private["params"]["message"]
+    assert "初始密码" in private["params"]["message"]
+
+    non_host = setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/invite",
+        json={"qqUserId": "82006"},
+    )
+    assert non_host.status_code == 404
+
+
+def test_deadline_decisions_extend_start_without_unready_and_cancel(tmp_path):
+    setup = _setup(tmp_path, min_players=1)
+    app = setup["app"]
+    host = setup["host"]
+    table = setup["table"]
+    host_client = setup["host_client"]
+
+    app.state.table_deadline_scheduler.tick(NOW + timedelta(days=7))
+    assert app.state.play_table_store.get(table.id).decision_requested_at is not None
+    extended = host_client.post(
+        f"/platform/api/tables/{table.id}/decide",
+        json={
+            "action": "extend",
+            "deadlineAt": (NOW + timedelta(days=10)).isoformat(),
+        },
+    )
+    assert extended.status_code == 200
+    refreshed = app.state.play_table_store.get(table.id)
+    assert refreshed.deadline_at == (NOW + timedelta(days=10)).replace(tzinfo=None)
+    assert refreshed.final_reminded_at is None
+    assert refreshed.decision_requested_at is None
+
+    start_table = app.state.table_service.open_table(
+        host.id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW,
+    )
+    app.state.table_service.invite(host.id, start_table.id, "82003", now=NOW)
+    host_card = app.state.card_service.create_card(
+        host.id,
+        series_id=setup["series"].id,
+        name="Host Hero",
+        sheet={},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+    app.state.card_service.assign_card(host.id, start_table.id, host_card.id, now=NOW)
+    app.state.card_service.set_ready(host.id, start_table.id, True, now=NOW)
+    app.state.table_deadline_scheduler.tick(NOW + timedelta(days=7))
+    forced = host_client.post(
+        f"/platform/api/tables/{start_table.id}/decide",
+        json={"action": "start_without_unready"},
+    )
+    assert forced.status_code == 200
+    assert forced.json()["status"] == "active"
+    player_seat = app.state.play_table_seat_store.get_by_player(
+        start_table.id,
+        setup["player"].id,
+    )
+    assert player_seat.invite_status == "removed"
+
+    cancel_table = app.state.table_service.open_table(
+        host.id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW,
+    )
+    app.state.table_deadline_scheduler.tick(NOW + timedelta(days=7))
+    cancelled = host_client.post(
+        f"/platform/api/tables/{cancel_table.id}/decide",
+        json={"action": "cancel"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+
+def test_scenario_payloads_expose_share_code_to_author_and_library(tmp_path):
+    setup = _setup(tmp_path)
+
+    works = setup["host_client"].get("/platform/api/library/scenarios")
+    assert works.status_code == 200
+    scenario = next(
+        item for item in works.json()["scenarios"] if item["id"] == setup["scenario"].id
+    )
+    assert scenario["shareCode"] == setup["scenario"].share_code

@@ -30,6 +30,7 @@ def _scenario_summary(request: Request, record: ScenarioRecord) -> dict:
     latest = request.app.state.scenario_store.latest_version(record.id)
     return {
         "id": record.id,
+        "shareCode": record.share_code,
         "name": record.name,
         "summary": record.summary,
         "seriesId": record.series_id,

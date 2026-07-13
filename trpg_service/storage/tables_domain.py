@@ -70,6 +70,19 @@ class PlayTableStore:
                 session.expunge(record)
             return records
 
+    def list_by_host(self, host_account_id: str) -> list[PlayTableRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(PlayTableRecord)
+                    .where(PlayTableRecord.host_account_id == host_account_id)
+                    .order_by(PlayTableRecord.created_at, PlayTableRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
     def list_by_status(self, *statuses: str) -> list[PlayTableRecord]:
         if not statuses:
             return []
@@ -158,6 +171,20 @@ class PlayTableStore:
             if not result.rowcount:
                 raise ValueError("table_not_found")
 
+    def reset_deadline_events(self, table_id: str, *, now: datetime) -> None:
+        with session_scope(self.engine) as session:
+            result = session.execute(
+                update(PlayTableRecord)
+                .where(PlayTableRecord.id == table_id)
+                .values(
+                    final_reminded_at=None,
+                    decision_requested_at=None,
+                    updated_at=now,
+                )
+            )
+            if not result.rowcount:
+                raise ValueError("table_not_found")
+
     def migrate_group(self, table_id: str, group_id: str, *, now: datetime) -> None:
         with session_scope(self.engine) as session:
             result = session.execute(
@@ -216,6 +243,19 @@ class PlayTableSeatStore:
                 session.scalars(
                     select(PlayTableSeatRecord)
                     .where(PlayTableSeatRecord.table_id == table_id)
+                    .order_by(PlayTableSeatRecord.created_at, PlayTableSeatRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def list_by_player(self, player_account_id: str) -> list[PlayTableSeatRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(PlayTableSeatRecord)
+                    .where(PlayTableSeatRecord.player_account_id == player_account_id)
                     .order_by(PlayTableSeatRecord.created_at, PlayTableSeatRecord.id)
                 )
             )
