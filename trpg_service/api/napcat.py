@@ -16,7 +16,10 @@ from trpg_service.floor.commands import (
     queue_text_for_pacing,
 )
 from trpg_service.floor.worker import _contains_at_bot
-from trpg_service.texts import NAPCAT_UNBOUND_PRIVATE_GUIDANCE
+from trpg_service.texts import (
+    NAPCAT_UNBOUND_PRIVATE_GUIDANCE,
+    account_provisioned_private_message,
+)
 
 router = APIRouter()
 
@@ -177,6 +180,22 @@ def _private_stage_context(runtime, user_id: str) -> tuple[str, str] | None:
     return context
 
 
+def _provision_group_account(websocket: WebSocket, normalized: NormalizedNapCatEvent):
+    if (
+        normalized.scope != "group"
+        or normalized.group_id is None
+        or normalized.user_id is None
+    ):
+        return None
+    whitelist = websocket.app.state.group_whitelist_store
+    if not whitelist.is_whitelisted(normalized.group_id):
+        return None
+    return websocket.app.state.account_service.provision(
+        normalized.user_id,
+        now=websocket.app.state.platform_clock(),
+    )
+
+
 @router.websocket("/ws/napcat")
 async def napcat_websocket(websocket: WebSocket) -> None:
     if not _authorized(websocket):
@@ -212,6 +231,25 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             text = normalized.text.strip()
             if not text:
                 continue
+            provisioned = await asyncio.to_thread(
+                _provision_group_account,
+                websocket,
+                normalized,
+            )
+            if provisioned is not None and provisioned.created:
+                await dispatcher.send_action(
+                    onebot_action(
+                        "send_private_msg",
+                        {
+                            "user_id": int(normalized.user_id),
+                            "message": account_provisioned_private_message(
+                                normalized.user_id,
+                                provisioned.initial_password,
+                                websocket.app.state.settings.public_base_url,
+                            ),
+                        },
+                    )
+                )
             if is_unknown_slash(text):
                 continue
             stage = _stage_for_event(runtime, normalized)

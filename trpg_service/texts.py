@@ -15,6 +15,13 @@ BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED = (
 BUILD_WORKBENCH_SEAL_NOTIFICATION_TEMPLATE = (
     "创世织机封包完成：{title}（{product_type}）。作者可在工作台下载。"
 )
+ACCOUNT_PROVISIONED_PRIVATE_TEMPLATE = (
+    "黑门账号已开通。\n"
+    "用户名：{qq_user_id}\n"
+    "初始密码：{password}\n"
+    "登录地址：{platform_url}\n"
+    "首次登录后请立即修改密码。"
+)
 PREPARE_SEAL_NOTIFICATION_TEMPLATE = "《{title}》已准备完成。发送 /enter world 即可开团。"
 BUILD_WORKBENCH_TOOL_STEP_LABELS = {
     "save_scenario_draft": "保存了剧本草稿",
@@ -74,6 +81,18 @@ def build_workbench_owner_link_message(owner_url: str) -> str:
     return (
         f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n"
         f"{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"
+    )
+
+
+def account_provisioned_private_message(
+    qq_user_id: str,
+    password: str,
+    base_url: str,
+) -> str:
+    return ACCOUNT_PROVISIONED_PRIVATE_TEMPLATE.format(
+        qq_user_id=qq_user_id,
+        password=password,
+        platform_url=f"{base_url.rstrip('/')}/platform",
     )
 
 
