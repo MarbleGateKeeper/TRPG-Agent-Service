@@ -33,7 +33,14 @@ class AccountService:
     accounts: AccountStore
     sessions: WebSessionStore
 
-    def provision(self, qq_user_id: str, *, now: datetime) -> ProvisionResult:
+    def provision(
+        self,
+        qq_user_id: str,
+        *,
+        now: datetime,
+        is_admin: bool = False,
+        can_create: bool = True,
+    ) -> ProvisionResult:
         existing = self.accounts.get_by_qq_user_id(qq_user_id)
         if existing is not None:
             return ProvisionResult(existing, False, None)
@@ -43,6 +50,8 @@ class AccountService:
             qq_user_id=qq_user_id,
             password_hash=hash_password(initial_password),
             now=now,
+            is_admin=is_admin,
+            can_create=can_create,
         )
         return ProvisionResult(account, True, initial_password)
 

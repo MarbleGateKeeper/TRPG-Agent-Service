@@ -140,6 +140,15 @@ class GroupWhitelistStore:
             )
             return bool(result.rowcount)
 
+    def get_by_group_id(self, group_id: str) -> WhitelistedGroupRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(WhitelistedGroupRecord).where(
+                    WhitelistedGroupRecord.group_id == group_id
+                )
+            )
+            return _detach(session, record)
+
     def is_whitelisted(self, group_id: str) -> bool:
         with session_scope(self.engine) as session:
             return (
