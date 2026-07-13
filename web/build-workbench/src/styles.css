@@ -54,6 +54,180 @@ button {
   line-height: 1.7;
 }
 
+.platform-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--amber-wash) 55%, transparent), transparent 48%),
+    var(--paper);
+  padding: var(--sp-5);
+}
+
+.platform-card {
+  display: grid;
+  width: min(100%, 32rem);
+  gap: var(--sp-4);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: clamp(var(--sp-4), 5vw, var(--sp-6));
+}
+
+.platform-icon {
+  display: inline-grid;
+  width: 3rem;
+  height: 3rem;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--amber-wash);
+  color: var(--amber);
+}
+
+.platform-card-header {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.platform-card-header p,
+.platform-card-header h1,
+.platform-card-header > span,
+.platform-form h2,
+.platform-notice,
+.platform-error,
+.platform-success {
+  margin: 0;
+}
+
+.platform-card-header p {
+  color: var(--ink-faint);
+  font-size: var(--fs-caption);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.platform-card-header h1 {
+  font-family: var(--font-doc);
+  font-size: var(--fs-page);
+}
+
+.platform-card-header > span {
+  color: var(--ink-soft);
+  line-height: 1.7;
+}
+
+.platform-badges,
+.platform-badges span,
+.platform-actions,
+.platform-primary-button,
+.platform-secondary-button {
+  display: flex;
+  align-items: center;
+}
+
+.platform-badges {
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.platform-badges span {
+  gap: var(--sp-1);
+  border: var(--line-w) solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  padding: var(--sp-1) var(--sp-2);
+}
+
+.platform-form,
+.platform-field {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.platform-form {
+  gap: var(--sp-3);
+}
+
+.platform-form h2 {
+  font-family: var(--font-doc);
+  font-size: var(--fs-panel);
+}
+
+.platform-field > span {
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+}
+
+.platform-field input {
+  min-height: var(--control-h);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--paper-inset);
+  color: var(--ink);
+  padding: 0 var(--sp-3);
+}
+
+.platform-field input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.platform-notice,
+.platform-error,
+.platform-success {
+  border-left: 3px solid currentColor;
+  background: var(--paper-inset);
+  line-height: 1.6;
+  padding: var(--sp-3);
+}
+
+.platform-notice {
+  color: var(--amber);
+}
+
+.platform-error {
+  color: var(--vermilion);
+}
+
+.platform-success {
+  color: var(--bamboo);
+}
+
+.platform-actions {
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.platform-primary-button,
+.platform-secondary-button {
+  min-height: var(--control-h);
+  justify-content: center;
+  gap: var(--sp-2);
+  border-radius: var(--r-s);
+  cursor: pointer;
+  padding: 0 var(--sp-3);
+}
+
+.platform-primary-button {
+  border: var(--line-w) solid var(--amber);
+  background: var(--amber);
+  color: var(--paper-raised);
+}
+
+.platform-secondary-button {
+  border: var(--line-w) solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+}
+
+.platform-primary-button:disabled,
+.platform-secondary-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .home-page {
   min-height: 100vh;
   background: var(--paper);

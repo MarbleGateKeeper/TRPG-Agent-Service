@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { platformAuth, type PlatformAccount } from "./api/platformAuth";
 import { archiveAndCreateWorkbench } from "./api/sessions.ts";
 import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
 import WorkspacePane from "./components/doc/WorkspacePane";
 import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
+import AccountPage from "./components/platform/AccountPage";
+import LoginPage from "./components/platform/LoginPage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
@@ -23,11 +26,61 @@ function isPrivateWorkbenchRoute(pathname: string): boolean {
 }
 
 export default function App() {
+  if (window.location.pathname.startsWith("/platform")) {
+    return <PlatformRoute />;
+  }
   if (!isPrivateWorkbenchRoute(window.location.pathname)) {
     return <HomePage />;
   }
 
   return <WorkbenchRoute />;
+}
+
+type PlatformAuthState =
+  | { status: "loading"; account: null }
+  | { status: "unauthenticated"; account: null }
+  | { status: "authenticated"; account: PlatformAccount };
+
+function PlatformRoute() {
+  const copy = workbenchCopy.platform;
+  const [auth, setAuth] = useState<PlatformAuthState>({ status: "loading", account: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    platformAuth.me().then(
+      (account) => {
+        if (!cancelled) {
+          setAuth({ status: "authenticated", account });
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setAuth({ status: "unauthenticated", account: null });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (auth.status === "loading") {
+    return <main className="screen-guard"><p>{copy.loading}</p></main>;
+  }
+  if (auth.account === null) {
+    return (
+      <LoginPage
+        onAuthenticated={(account) => setAuth({ status: "authenticated", account })}
+      />
+    );
+  }
+  return (
+    <AccountPage
+      account={auth.account}
+      onAccountChange={(account) => setAuth({ status: "authenticated", account })}
+      onLoggedOut={() => setAuth({ status: "unauthenticated", account: null })}
+    />
+  );
 }
 
 function WorkbenchRoute() {
