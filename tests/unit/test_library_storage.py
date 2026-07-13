@@ -9,6 +9,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.library import (
     ContentPackageStore,
     PublishGrantStore,
+    ScenarioStore,
     SeriesStore,
 )
 from trpg_service.storage.models import ArtifactRecord, PublishGrantRecord
@@ -310,3 +311,105 @@ def test_content_package_version_artifact_is_a_foreign_key(tmp_path):
             migration_notes=None,
             now=NOW,
         )
+
+
+def test_scenario_store_manages_series_and_standalone_scenarios(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'scenarios.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    series = SeriesStore(engine)
+    scenarios = ScenarioStore(engine)
+    owner = _account(accounts, "12001")
+    other = _account(accounts, "12002")
+    chronicle = series.create(
+        owner_account_id=owner.id,
+        name="Scenario Chronicle",
+        now=NOW,
+    )
+
+    series_scenario = scenarios.create(
+        owner_account_id=owner.id,
+        series_id=chronicle.id,
+        name="The Obsidian Gate",
+        summary="A gate opens.",
+        publish_level="targeted",
+        evolution_profile="full",
+        now=NOW,
+    )
+    standalone = scenarios.create(
+        owner_account_id=owner.id,
+        series_id=None,
+        name="One Night Only",
+        publish_level="public",
+        evolution_profile="card",
+        now=NOW,
+    )
+    scenarios.create(
+        owner_account_id=other.id,
+        series_id=None,
+        name="Other Scenario",
+        now=NOW,
+    )
+
+    assert series_scenario.id.startswith("scn2_")
+    assert scenarios.get(series_scenario.id).publish_level == "targeted"
+    assert scenarios.get(standalone.id).series_id is None
+    assert {record.id for record in scenarios.list_by_owner(owner.id)} == {
+        series_scenario.id,
+        standalone.id,
+    }
+    assert [record.id for record in scenarios.list_by_series(chronicle.id)] == [
+        series_scenario.id
+    ]
+
+
+def test_scenario_versions_preserve_ordered_stacks_and_player_contract(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'scenario-versions.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    scenarios = ScenarioStore(engine)
+    owner = _account(accounts, "12003")
+    scenario = scenarios.create(
+        owner_account_id=owner.id,
+        series_id=None,
+        name="Stacked Scenario",
+        now=NOW,
+    )
+    artifact = _artifact(engine, "art_scenario_v2")
+
+    first = scenarios.publish_version(
+        scenario.id,
+        rule_stack=["cpv_rule_1", "cpv_rule_2"],
+        background_stack=["cpv_background_1", "cpv_background_2"],
+        min_players=2,
+        max_players=5,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    second = scenarios.publish_version(
+        scenario.id,
+        rule_stack=["cpv_rule_2", "cpv_rule_1"],
+        background_stack=["cpv_background_2"],
+        min_players=3,
+        max_players=4,
+        artifact_id=artifact.id,
+        migration_notes="Use the revised opening.",
+        now=NOW + timedelta(hours=1),
+    )
+
+    assert first.id.startswith("scv_")
+    assert first.version == 1
+    assert first.rule_stack == ["cpv_rule_1", "cpv_rule_2"]
+    assert first.background_stack == ["cpv_background_1", "cpv_background_2"]
+    assert (first.min_players, first.max_players) == (2, 5)
+    assert second.version == 2
+    assert second.rule_stack == ["cpv_rule_2", "cpv_rule_1"]
+    assert second.artifact_id == artifact.id
+    assert second.migration_notes == "Use the revised opening."
+    assert scenarios.get_version(second.id).id == second.id
+    assert scenarios.latest_version(scenario.id).id == second.id
+    assert [record.id for record in scenarios.versions_for(scenario.id)] == [
+        first.id,
+        second.id,
+    ]

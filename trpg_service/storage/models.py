@@ -523,3 +523,63 @@ class ContentPackageVersionRecord(Base):
     )
     migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ScenarioRecord(Base):
+    __tablename__ = "scenarios"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("scn2"))
+    owner_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    series_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("series.id"),
+        nullable=True,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    publish_level: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    evolution_profile: Mapped[str] = mapped_column(String(16), nullable=False, default="card")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
+class ScenarioVersionRecord(Base):
+    __tablename__ = "scenario_versions"
+    __table_args__ = (
+        Index(
+            "uq_scenario_version",
+            "scenario_id",
+            "version",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("scv"))
+    scenario_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("scenarios.id"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=True,
+    )
+    rule_stack: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    background_stack: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    min_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

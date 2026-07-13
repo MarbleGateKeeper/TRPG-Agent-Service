@@ -9,6 +9,8 @@ from trpg_service.storage.models import (
     ContentPackageRecord,
     ContentPackageVersionRecord,
     PublishGrantRecord,
+    ScenarioRecord,
+    ScenarioVersionRecord,
     SeriesRecord,
 )
 
@@ -300,6 +302,122 @@ class ContentPackageStore:
                     select(ContentPackageRecord)
                     .where(predicate)
                     .order_by(ContentPackageRecord.name, ContentPackageRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+
+@dataclass(frozen=True)
+class ScenarioStore:
+    engine: Engine
+
+    def create(
+        self,
+        *,
+        owner_account_id: str,
+        series_id: str | None,
+        name: str,
+        now: datetime,
+        summary: str | None = None,
+        publish_level: str = "private",
+        evolution_profile: str = "card",
+    ) -> ScenarioRecord:
+        record = ScenarioRecord(
+            owner_account_id=owner_account_id,
+            series_id=series_id,
+            name=name,
+            summary=summary,
+            publish_level=publish_level,
+            evolution_profile=evolution_profile,
+            created_at=now,
+            updated_at=now,
+        )
+        with session_scope(self.engine) as session:
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get(self, scenario_id: str) -> ScenarioRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(ScenarioRecord, scenario_id))
+
+    def list_by_owner(self, owner_account_id: str) -> list[ScenarioRecord]:
+        return self._list(ScenarioRecord.owner_account_id == owner_account_id)
+
+    def list_by_series(self, series_id: str) -> list[ScenarioRecord]:
+        return self._list(ScenarioRecord.series_id == series_id)
+
+    def publish_version(
+        self,
+        scenario_id: str,
+        *,
+        rule_stack: list[str],
+        background_stack: list[str],
+        min_players: int | None,
+        max_players: int | None,
+        artifact_id: str | None,
+        migration_notes: str | None,
+        now: datetime,
+    ) -> ScenarioVersionRecord:
+        with session_scope(self.engine) as session:
+            current = session.scalar(
+                select(func.max(ScenarioVersionRecord.version)).where(
+                    ScenarioVersionRecord.scenario_id == scenario_id
+                )
+            )
+            record = ScenarioVersionRecord(
+                scenario_id=scenario_id,
+                version=int(current or 0) + 1,
+                artifact_id=artifact_id,
+                rule_stack=list(rule_stack),
+                background_stack=list(background_stack),
+                min_players=min_players,
+                max_players=max_players,
+                migration_notes=migration_notes,
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get_version(self, version_id: str) -> ScenarioVersionRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(ScenarioVersionRecord, version_id))
+
+    def latest_version(self, scenario_id: str) -> ScenarioVersionRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(ScenarioVersionRecord)
+                .where(ScenarioVersionRecord.scenario_id == scenario_id)
+                .order_by(ScenarioVersionRecord.version.desc())
+                .limit(1)
+            )
+            return _detach(session, record)
+
+    def versions_for(self, scenario_id: str) -> list[ScenarioVersionRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(ScenarioVersionRecord)
+                    .where(ScenarioVersionRecord.scenario_id == scenario_id)
+                    .order_by(ScenarioVersionRecord.version)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def _list(self, predicate) -> list[ScenarioRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(ScenarioRecord)
+                    .where(predicate)
+                    .order_by(ScenarioRecord.name, ScenarioRecord.id)
                 )
             )
             for record in records:

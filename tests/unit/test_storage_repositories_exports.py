@@ -8,6 +8,7 @@ EXPECTED_EXPORTS = {
     "ContentPackageStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
+    "ScenarioStore",
     "SeriesStore",
     "WebSessionStore",
     "add_artifact",
