@@ -97,6 +97,7 @@ from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.tables.cards import CardService
+from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
 
 logger = logging.getLogger(__name__)
@@ -121,9 +122,20 @@ async def _lifespan(app: FastAPI):
                 settings.trpg_artifact_root,
             )
         )
+    deadline_task = None
+    deadline_scheduler = getattr(app.state, "table_deadline_scheduler", None)
+    if deadline_scheduler is not None:
+        deadline_scheduler.startup_scan(app.state.platform_clock())
+        deadline_task = asyncio.create_task(deadline_scheduler.run_forever())
     try:
         yield
     finally:
+        if deadline_task is not None:
+            deadline_task.cancel()
+            try:
+                await deadline_task
+            except asyncio.CancelledError:
+                pass
         if stop_task is not None:
             stop_task.cancel()
             try:
@@ -193,6 +205,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.card_service = CardService(
         cards=app.state.character_card_store,
         table_service=app.state.table_service,
+    )
+    app.state.outbox = SqliteOutbox(app.state.engine)
+    app.state.table_deadline_scheduler = TableDeadlineScheduler(
+        tables=app.state.play_table_store,
+        seats=app.state.play_table_seat_store,
+        notifier=OutboxTableNotifier(
+            accounts=app.state.account_store,
+            outbox=app.state.outbox,
+        ),
+        clock=lambda: app.state.platform_clock(),
     )
     app.state.library_import_service = LibraryImportService(
         engine=app.state.engine,
@@ -350,7 +372,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,
-        outbox=SqliteOutbox(app.state.engine),
+        outbox=app.state.outbox,
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
         artifact_path_resolver=DatabaseArtifactPathResolver(
             app.state.engine,

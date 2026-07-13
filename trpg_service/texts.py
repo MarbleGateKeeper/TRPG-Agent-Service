@@ -82,6 +82,16 @@ NAPCAT_UNBOUND_PRIVATE_GUIDANCE = (
 RUN_WITHHELD_PUBLIC_NOTICE = (
     "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
 )
+TABLE_HALFWAY_REMINDER_TEMPLATE = "桌 {table_id} 的筹备时间已过一半，请尽快完成选卡并就绪。"
+TABLE_FINAL_REMINDER_TEMPLATE = "桌 {table_id} 距离筹备截止只剩 24 小时，请尽快完成选卡并就绪。"
+TABLE_DECISION_PRIVATE_TEMPLATE = (
+    "桌 {table_id} 已到筹备时限且仍未全员就绪。请在桌控制台选择："
+    "延长筹备、踢除未就绪者并开团，或取消桌。"
+)
+TABLE_DECISION_GROUP_TEMPLATE = (
+    "桌 {table_id} 已到筹备时限，请发起者处理：延长、踢除未就绪者并开团，或取消。"
+)
+TABLE_HARD_CANCEL_TEMPLATE = "桌 {table_id} 在裁决期内无人处理，现已自动取消并归档。"
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
@@ -135,3 +145,23 @@ def build_workbench_tool_step_label(tool: str) -> str:
 
 def build_workbench_model_round_label(round_no: int) -> str:
     return f"第 {round_no} 轮思考"
+
+
+def table_halfway_reminder(table_id: str) -> str:
+    return TABLE_HALFWAY_REMINDER_TEMPLATE.format(table_id=table_id)
+
+
+def table_final_reminder(table_id: str) -> str:
+    return TABLE_FINAL_REMINDER_TEMPLATE.format(table_id=table_id)
+
+
+def table_decision_private_message(table_id: str) -> str:
+    return TABLE_DECISION_PRIVATE_TEMPLATE.format(table_id=table_id)
+
+
+def table_decision_group_message(table_id: str) -> str:
+    return TABLE_DECISION_GROUP_TEMPLATE.format(table_id=table_id)
+
+
+def table_hard_cancel_message(table_id: str) -> str:
+    return TABLE_HARD_CANCEL_TEMPLATE.format(table_id=table_id)
