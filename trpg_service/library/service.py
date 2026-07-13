@@ -296,6 +296,26 @@ class LibraryService:
             )
         ]
 
+    def get_visible_series(self, context: ViewerContext, series_id: str) -> SeriesRecord:
+        record = self.series.get(series_id)
+        if record is None or not can_view_subject(
+            record,
+            self.grants.grants_for_subject("series", series_id),
+            context,
+        ):
+            raise LibraryError("not_found")
+        return record
+
+    def get_visible_scenario(self, context: ViewerContext, scenario_id: str) -> ScenarioRecord:
+        record = self.scenarios.get(scenario_id)
+        if record is None or not can_view_subject(
+            record,
+            self.grants.grants_for_subject("scenario", scenario_id),
+            context,
+        ):
+            raise LibraryError("not_found")
+        return record
+
     def _account(self, account_id: str) -> AccountRecord:
         account = self.accounts.get_by_id(account_id)
         if account is None:
