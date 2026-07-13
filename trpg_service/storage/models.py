@@ -583,3 +583,34 @@ class ScenarioVersionRecord(Base):
     max_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
     migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CanonNodeRecord(Base):
+    __tablename__ = "canon_nodes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cnn"))
+    series_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("series.id"),
+        nullable=False,
+        index=True,
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("canon_nodes.id"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state_delta: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    openable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_table_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    anchored_stack: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    accumulated_overlays: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )

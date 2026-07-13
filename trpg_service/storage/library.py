@@ -6,6 +6,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
+    CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
     PublishGrantRecord,
@@ -423,3 +424,103 @@ class ScenarioStore:
             for record in records:
                 session.expunge(record)
             return records
+
+
+@dataclass(frozen=True)
+class CanonNodeStore:
+    engine: Engine
+
+    def create_node(
+        self,
+        *,
+        series_id: str,
+        parent_id: str | None,
+        title: str,
+        now: datetime,
+        summary: str | None = None,
+        state_delta: dict | None = None,
+        openable: bool = False,
+        source_table_id: str | None = None,
+        anchored_stack: list[str] | None = None,
+        accumulated_overlays: list[str] | None = None,
+    ) -> CanonNodeRecord:
+        with session_scope(self.engine) as session:
+            if parent_id is not None:
+                parent = session.get(CanonNodeRecord, parent_id)
+                if parent is None or parent.series_id != series_id:
+                    raise ValueError("invalid_parent")
+            record = CanonNodeRecord(
+                series_id=series_id,
+                parent_id=parent_id,
+                title=title,
+                summary=summary,
+                state_delta=dict(state_delta or {}),
+                openable=openable,
+                source_table_id=source_table_id,
+                anchored_stack=list(anchored_stack or []),
+                accumulated_overlays=list(accumulated_overlays or []),
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get(self, node_id: str) -> CanonNodeRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(CanonNodeRecord, node_id))
+
+    def children_of(self, node_id: str) -> list[CanonNodeRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(CanonNodeRecord)
+                    .where(CanonNodeRecord.parent_id == node_id)
+                    .order_by(CanonNodeRecord.created_at, CanonNodeRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def list_by_series(self, series_id: str) -> list[CanonNodeRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(CanonNodeRecord)
+                    .where(CanonNodeRecord.series_id == series_id)
+                    .order_by(CanonNodeRecord.created_at, CanonNodeRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def set_openable(self, node_id: str, openable: bool, *, now: datetime) -> None:
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(CanonNodeRecord)
+                .where(CanonNodeRecord.id == node_id)
+                .values(openable=openable, updated_at=now)
+            )
+
+    def path_to_root(self, node_id: str) -> list[CanonNodeRecord]:
+        with session_scope(self.engine) as session:
+            path: list[CanonNodeRecord] = []
+            seen: set[str] = set()
+            current_id: str | None = node_id
+            for _ in range(100):
+                if current_id is None:
+                    for record in path:
+                        session.expunge(record)
+                    return path
+                if current_id in seen:
+                    raise ValueError("canon_cycle")
+                seen.add(current_id)
+                record = session.get(CanonNodeRecord, current_id)
+                if record is None:
+                    raise ValueError("canon_node_not_found")
+                path.append(record)
+                current_id = record.parent_id
+            raise ValueError("canon_depth_exceeded")

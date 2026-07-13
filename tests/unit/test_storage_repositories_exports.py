@@ -5,6 +5,7 @@ from trpg_service.storage import repositories
 
 EXPECTED_EXPORTS = {
     "AccountStore",
+    "CanonNodeStore",
     "ContentPackageStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
