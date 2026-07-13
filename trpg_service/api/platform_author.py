@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from trpg_service.api.multipart import parse_multipart_request
@@ -244,6 +244,11 @@ def _safe_upload_path(filename: str, directory: Path) -> Path:
     return directory / safe_name
 
 
+def _secure_workbench_cookie(request: Request) -> bool:
+    public_base_url = getattr(request.app.state.settings, "public_base_url", "")
+    return isinstance(public_base_url, str) and public_base_url.casefold().startswith("https://")
+
+
 @router.post("/series", status_code=status.HTTP_201_CREATED)
 def create_series(
     payload: CreateSeriesRequest,
@@ -434,6 +439,34 @@ def list_works(request: Request, account: PlatformAccount):
         ],
         "scenarios": [_scenario_payload(record) for record in works.scenarios],
     }
+
+
+@router.post("/workbench-sessions")
+def open_workbench_session(request: Request, account: PlatformAccount):
+    try:
+        request.app.state.library_service.require_creator(account.id)
+        entry = request.app.state.build_workbench_session_service.ensure_workbench(
+            group_id=f"platform:{account.id}",
+            owner_user_id=account.qq_user_id,
+            command_text="",
+            now=platform_now(request),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    response = JSONResponse(
+        {
+            "stageSessionId": entry.stage_session_id,
+            "workbenchUrl": f"/build-workbench/{entry.stage_session_id}",
+        }
+    )
+    response.set_cookie(
+        "build_workbench_owner_token",
+        entry.owner_token.token,
+        httponly=True,
+        samesite="lax",
+        secure=_secure_workbench_cookie(request),
+    )
+    return response
 
 
 @router.post("/import", status_code=status.HTTP_201_CREATED)
