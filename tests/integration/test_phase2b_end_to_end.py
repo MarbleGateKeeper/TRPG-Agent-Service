@@ -401,7 +401,11 @@ def test_phase2b_complete_platform_workbench_row_native_and_import_chain(
     assert imported_binary.binding.document_key == "$"
     assert imported_binary.entry.payload_kind == "blob"
     assert imported_binary.entry.payload_blob == UNKNOWN_BINARY
-    assert imported_binary.entry.content_hash == sha256(UNKNOWN_BINARY).hexdigest()
+    # content_hash 带 payload_kind 域前缀,防止 text/json/blob 同字节跨型碰撞。
+    assert (
+        imported_binary.entry.content_hash
+        == sha256(b"blob\x00" + UNKNOWN_BINARY).hexdigest()
+    )
 
     # 12. The original imported artifact remains exactly downloadable by its artifact id.
     original_download = author.get(

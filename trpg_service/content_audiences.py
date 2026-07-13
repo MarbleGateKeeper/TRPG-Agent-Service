@@ -29,6 +29,12 @@ def member_audiences_from_entries(
 
     result = []
     for audience in audiences:
+        if audience.startswith("seat:"):
+            bound_seat = audience.split(":", 1)[1]
+            if not bound_seat:
+                raise ValueError("seat_audience_requires_identity")
+            result.append(MemberAudience("seat", seat_id=bound_seat))
+            continue
         try:
             member_audience = CONTENT_AUDIENCE_MAP[audience]
         except KeyError as exc:
@@ -51,6 +57,8 @@ def entry_audiences_from_members(audiences: Iterable[MemberAudience]) -> list[st
             entry_audience = MEMBER_AUDIENCE_MAP[audience.audience]
         except KeyError as exc:
             raise ValueError("invalid_member_audience") from exc
+        if entry_audience == "seat" and audience.seat_id:
+            entry_audience = f"seat:{audience.seat_id}"
         if entry_audience not in result:
             result.append(entry_audience)
     return result

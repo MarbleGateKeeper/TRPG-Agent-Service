@@ -23,7 +23,7 @@ type GrantManagerProps = {
   subjectId: string;
   grants: PublishGrant[];
   busy: boolean;
-  onGrant: (kind: SubjectKind, id: string, type: "account" | "group", value: string) => Promise<void>;
+  onGrant: (kind: SubjectKind, id: string, type: "account" | "group", value: string) => Promise<boolean>;
   onRevoke: (kind: SubjectKind, id: string, grant: PublishGrant) => Promise<void>;
 };
 
@@ -45,8 +45,9 @@ function GrantManager({
     if (!normalized) {
       return;
     }
-    await onGrant(subjectKind, subjectId, type, normalized);
-    setValue("");
+    if (await onGrant(subjectKind, subjectId, type, normalized)) {
+      setValue("");
+    }
   }
 
   return (
@@ -125,24 +126,41 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   const copy = workbenchCopy.platform.works;
   const [data, setData] = useState<AuthorWorks | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [importInputKey, setImportInputKey] = useState(0);
   const [imported, setImported] = useState(false);
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
   }
 
+  function failureCopy(cause: unknown): string {
+    if (cause instanceof PlatformAuthError) {
+      if (cause.message === "upload_too_large") {
+        return copy.importTooLarge;
+      }
+      if (
+        cause.message === "unsupported_artifact_type"
+        || cause.message === "unsupported_domain_type"
+        || cause.message === "invalid_content_entry_mapping"
+      ) {
+        return copy.importInvalid;
+      }
+    }
+    return copy.actionFailed;
+  }
+
   async function load() {
     try {
       setData(await platformAuthor.works());
-      setError(false);
+      setError(null);
     } catch (cause) {
       if (sessionLost(cause)) {
         onLoggedOut();
         return;
       }
-      setError(true);
+      setError(copy.loadFailed);
     }
   }
 
@@ -150,18 +168,21 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     void load();
   }, []);
 
-  async function run(operation: () => Promise<void>) {
+  async function run(operation: () => Promise<void>): Promise<boolean> {
     setBusy(true);
-    setError(false);
+    setError(null);
+    setImported(false);
     try {
       await operation();
       await load();
+      return true;
     } catch (cause) {
       if (sessionLost(cause)) {
         onLoggedOut();
-        return;
+        return false;
       }
-      setError(true);
+      setError(failureCopy(cause));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -176,8 +197,8 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     id: string,
     type: "account" | "group",
     value: string,
-  ) {
-    await run(() => platformAuthor.grantSubject(kind, id, type, value));
+  ): Promise<boolean> {
+    return run(() => platformAuthor.grantSubject(kind, id, type, value));
   }
 
   async function revokeSubject(kind: SubjectKind, id: string, grant: PublishGrant) {
@@ -194,7 +215,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
         onLoggedOut();
         return;
       }
-      setError(true);
+      setError(copy.actionFailed);
       setBusy(false);
     }
   }
@@ -204,10 +225,10 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     if (!importFile) {
       return;
     }
-    setImported(false);
     await run(async () => {
       await platformAuthor.importPackage(importFile);
       setImportFile(null);
+      setImportInputKey((current) => current + 1);
       setImported(true);
     });
   }
@@ -218,6 +239,13 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
 
   if (!data && !error) {
     return <section className="platform-workspace"><p>{copy.loading}</p></section>;
+  }
+  if (!data) {
+    return (
+      <section className="platform-workspace">
+        <p className="platform-error" role="alert">{error}</p>
+      </section>
+    );
   }
 
   return (
@@ -239,7 +267,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
           {copy.openWorkbench}
         </button>
       </header>
-      {error ? <p className="platform-error" role="alert">{copy.loadFailed}</p> : null}
+      {error ? <p className="platform-error" role="alert">{error}</p> : null}
       <form className="platform-import-card" onSubmit={importPackage}>
         <div>
           <h2>{copy.importTitle}</h2>
@@ -249,6 +277,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
           <span>{copy.chooseFile}</span>
           <input
             accept=".zip,application/zip"
+            key={importInputKey}
             onChange={(event) => setImportFile(event.target.files?.[0] ?? null)}
             type="file"
           />

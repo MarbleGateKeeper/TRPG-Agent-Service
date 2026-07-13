@@ -320,3 +320,44 @@ def test_seal_does_not_bypass_revoked_creator_capability(tmp_path, monkeypatch):
     assert readiness_calls == 0
     assert bundle_tools_calls == 0
     assert app.state.scenario_store.list_all() == []
+
+
+def test_materialization_failure_degrades_to_failed_status_without_breaking_seal(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    client, stage_session_id = _platform_client(app, "75001")
+    draft_id = _install_draft(
+        app,
+        stage_session_id,
+        "scenario",
+        {"meta": {"title": "断链之城"}},
+    )
+    _patch_seal_dependencies(monkeypatch)
+
+    class ExplodingMaterializer:
+        def materialize(self, **kwargs):
+            raise RuntimeError("boom")
+
+    app.state.workbench_seal_materializer = ExplodingMaterializer()
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": draft_id},
+    )
+
+    # 旧 seal 已成功提交,行式物化失败必须降级为 failed 而不是打断 seal,
+    # 否则会话停在可重试态、每次重试都产一份孤儿 artifact。
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rowNative"] == {
+        "status": "failed",
+        "entityId": None,
+        "versionId": None,
+        "reason": "materialization_error",
+    }
+    assert body["scenarioBundle"]["artifactId"].startswith("art_legacy_")
+    session_payload = client.get("/build-workbench/api/session").json()
+    assert session_payload["session"]["status"] == "sealed"
+    assert app.state.scenario_store.list_all() == []

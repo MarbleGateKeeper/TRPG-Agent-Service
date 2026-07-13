@@ -104,6 +104,9 @@ export const workbenchCopy = {
       body: "管理系列、剧本与内容包，并从既有作品继续创作新版本。",
       loading: "正在读取作品库...",
       loadFailed: "作品库暂时无法读取，请稍后重试。",
+      actionFailed: "操作没有成功，请检查输入后重试。",
+      importTooLarge: "包文件超过 25MB 上限，无法导入。",
+      importInvalid: "这个文件不是可导入的 Artifact Package v2 包。",
       seriesTitle: "我的系列",
       scenariosTitle: "我的剧本",
       packagesTitle: "我的内容包",
@@ -134,7 +137,7 @@ export const workbenchCopy = {
       grantLabel: (type: "account" | "group", value: string) =>
         `${type === "account" ? "账号" : "群"} ${value}`,
       importTitle: "导入 Artifact Package v2",
-      importHint: "导入后会保留原件，并把正文解析为可编辑的内容条目。",
+      importHint: "导入后会保留原件，并把正文解析为可编辑的内容条目。单个包上限 25MB。",
       chooseFile: "选择包文件",
       importAction: "导入",
       importing: "正在导入...",

@@ -84,7 +84,15 @@ function PlatformRoute() {
   }
   const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
   const seriesMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)$/);
-  const seriesId = seriesMatch ? decodeURIComponent(seriesMatch[1]) : null;
+  let decodedSeriesId: string | null = null;
+  if (seriesMatch) {
+    try {
+      decodedSeriesId = decodeURIComponent(seriesMatch[1]);
+    } catch {
+      decodedSeriesId = null;
+    }
+  }
+  const seriesId = decodedSeriesId;
   const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
   const showSeries = auth.account.canCreate && seriesId !== null;
   return (

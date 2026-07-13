@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
 
 from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
@@ -24,6 +24,7 @@ from trpg_service.storage.models import (
     ContentPackageVersionRecord,
     ScenarioRecord,
     ScenarioVersionRecord,
+    VersionContentEntryRecord,
 )
 
 _SUPPORTED_DOMAINS = {"scenario", "rule-package", "background-package"}
@@ -116,52 +117,92 @@ class LibraryImportService:
         now: datetime,
     ) -> ImportedEntity:
         name = str(manifest.get("title") or manifest.get("id") or domain_type)[:200]
-        if domain_type == "scenario":
-            entity = self.library.create_scenario(
-                owner_account_id,
-                name=name,
-                series_id=None,
-                evolution_profile="card",
-                now=now,
-            )
-            version = self.library.publish_scenario_version(
-                owner_account_id,
-                entity.id,
-                rule_stack=[],
-                background_stack=[],
-                min_players=None,
-                max_players=None,
-                artifact_id=artifact_id,
-                migration_notes=None,
-                now=now,
-            )
-            self._persist_content_entries(version.id, imported_entries)
-            return ImportedEntity(artifact_id, "scenario", entity)
+        is_scenario = domain_type == "scenario"
         package_kind = "rule" if domain_type == "rule-package" else "background"
-        entity = self.library.create_content_package(
-            owner_account_id,
-            name=name,
-            kind=package_kind,
-            overlay=False,
-            series_id=None,
-            now=now,
+        entity = None
+        version = None
+        try:
+            if is_scenario:
+                entity = self.library.create_scenario(
+                    owner_account_id,
+                    name=name,
+                    series_id=None,
+                    evolution_profile="card",
+                    now=now,
+                )
+                version = self.library.publish_scenario_version(
+                    owner_account_id,
+                    entity.id,
+                    rule_stack=[],
+                    background_stack=[],
+                    min_players=None,
+                    max_players=None,
+                    artifact_id=artifact_id,
+                    migration_notes=None,
+                    now=now,
+                )
+            else:
+                entity = self.library.create_content_package(
+                    owner_account_id,
+                    name=name,
+                    kind=package_kind,
+                    overlay=False,
+                    series_id=None,
+                    now=now,
+                )
+                version = self.library.publish_content_package_version(
+                    owner_account_id,
+                    entity.id,
+                    artifact_id=artifact_id,
+                    migration_notes=None,
+                    now=now,
+                )
+            self._persist_content_entries(version.id, imported_entries)
+        except Exception:
+            self._discard_materialized(
+                is_scenario=is_scenario,
+                entity_id=entity.id if entity is not None else None,
+                version_id=version.id if version is not None else None,
+            )
+            raise
+        return ImportedEntity(
+            artifact_id,
+            "scenario" if is_scenario else package_kind,
+            entity,
         )
-        version = self.library.publish_content_package_version(
-            owner_account_id,
-            entity.id,
-            artifact_id=artifact_id,
-            migration_notes=None,
-            now=now,
-        )
-        self._persist_content_entries(version.id, imported_entries)
-        return ImportedEntity(artifact_id, package_kind, entity)
+
+    def _discard_materialized(
+        self,
+        *,
+        is_scenario: bool,
+        entity_id: str | None,
+        version_id: str | None,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            if version_id is not None:
+                session.execute(
+                    delete(VersionContentEntryRecord).where(
+                        VersionContentEntryRecord.version_ref == version_id
+                    )
+                )
+                version_model = (
+                    ScenarioVersionRecord if is_scenario else ContentPackageVersionRecord
+                )
+                session.execute(
+                    delete(version_model).where(version_model.id == version_id)
+                )
+            if entity_id is not None:
+                entity_model = ScenarioRecord if is_scenario else ContentPackageRecord
+                session.execute(
+                    delete(entity_model).where(entity_model.id == entity_id)
+                )
 
     def _read_content_entries(self, source_path: Path) -> list[ImportedContentEntry]:
         reader = ArtifactPackageReader(source_path)
         reader.validate_metadata()
         audience = AudienceContext(roles=frozenset({"service"}))
         entries = []
-        seen_row_keys = set()
+        used_keys: set[tuple[str, str]] = set()
         for member in reader.all_members():
             result = reader.read_member(member.id, audience)
             if member.media_type == "application/json" or member.media_type.endswith("+json"):
@@ -183,14 +224,18 @@ class LibraryImportService:
                     or not document_key
                     or not isinstance(position, int)
                     or position < 0
-                    or (document, document_key) in seen_row_keys
+                    or (document, document_key) in used_keys
                 ):
                     raise LibraryImportError("invalid_content_entry_mapping")
-                seen_row_keys.add((document, document_key))
             else:
                 document = _legacy_document(member.role, member.path, member.id)
                 document_key = "$"
                 position = 0
+                if (document, document_key) in used_keys:
+                    # 两个同 role 的 legacy 成员会撞 (document, "$") 唯一索引;
+                    # 用成员 id 唯一化文档名而不是 500(member id 全包唯一)。
+                    document = f"{document}~{member.id}"
+            used_keys.add((document, document_key))
             entries.append(
                 ImportedContentEntry(
                     document=document,

@@ -48,8 +48,9 @@ class ContentEntryService:
         position: int,
     ) -> None:
         payload_kind, payload_values, content_bytes = _normalize_payload(payload)
+        hash_input = payload_kind.encode("ascii") + b"\x00" + content_bytes
         entry = self.entries.ensure_entry(
-            content_hash=sha256(content_bytes).hexdigest(),
+            content_hash=sha256(hash_input).hexdigest(),
             payload_kind=payload_kind,
             search_text=_extract_search_text(payload, document_key=document_key),
             **payload_values,

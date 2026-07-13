@@ -60,7 +60,17 @@ test("works copy is centralized", () => {
     "importAction",
     "grantAction",
     "revokeAction",
+    "actionFailed",
+    "importTooLarge",
+    "importInvalid",
   ]) {
     assert.match(copySource, new RegExp(`${key}:`));
   }
+});
+
+test("WorksPage guards double submits and distinguishes failure copy", () => {
+  assert.match(worksSource, /disabled=\{busy/);
+  assert.match(worksSource, /failureCopy/);
+  assert.match(worksSource, /upload_too_large/);
+  assert.match(worksSource, /\{error\}/);
 });

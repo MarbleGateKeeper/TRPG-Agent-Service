@@ -49,6 +49,9 @@ class ContentEntryStore:
                         )
                     )
                     if existing is not None:
+                        if existing.search_text is None and search_text is not None:
+                            existing.search_text = search_text
+                            session.flush()
                         return self._detach(session, existing)
                     record = ContentEntryRecord(
                         content_hash=content_hash,
@@ -77,7 +80,12 @@ class ContentEntryStore:
         audience: list[str],
         position: int,
     ) -> VersionContentEntryRecord:
-        if any(value not in ENTRY_AUDIENCES for value in audience):
+        if not audience:
+            raise ValueError("empty_content_entry_audience")
+        if any(
+            value not in ENTRY_AUDIENCES and not (value.startswith("seat:") and value[5:])
+            for value in audience
+        ):
             raise ValueError("invalid_content_entry_audience")
         record = VersionContentEntryRecord(
             version_ref=version_ref,

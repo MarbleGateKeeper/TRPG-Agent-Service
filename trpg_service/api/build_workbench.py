@@ -2511,6 +2511,9 @@ async def seal(request: Request):
         if isinstance(sealed_payload, dict)
         else _text(payload.get("draftId"))
     )
+    # 旧 bundle seal 已成功提交;行式物化失败不再打断 seal,
+    # 否则会话停在可重试状态、每次重试都产一份孤儿 artifact(验收 M2)。
+    # 降级为 status=failed + 审计事件,由作品库/审计面暴露。
     try:
         outcome = request.app.state.workbench_seal_materializer.materialize(
             owner_user_id=context.owner_user_id,
@@ -2519,28 +2522,37 @@ async def seal(request: Request):
             draft_id=draft_id,
             now=request.app.state.platform_clock(),
         )
+        row_native = {
+            "status": outcome.status,
+            "entityId": outcome.entity_id,
+            "versionId": outcome.version_id,
+            "reason": outcome.reason,
+        }
     except LibraryError as error:
-        status_code = 400
-        if error.reason == "creator_capability_required":
-            status_code = 403
-        elif error.reason == "not_found":
-            status_code = 404
-        raise HTTPException(status_code=status_code, detail=error.reason) from error
-    result["rowNative"] = {
-        "status": outcome.status,
-        "entityId": outcome.entity_id,
-        "versionId": outcome.version_id,
-        "reason": outcome.reason,
-    }
-    if outcome.status == "skipped":
+        row_native = {
+            "status": "failed",
+            "entityId": None,
+            "versionId": None,
+            "reason": error.reason,
+        }
+    except Exception:
+        logger.exception("row-native materialization failed after seal")
+        row_native = {
+            "status": "failed",
+            "entityId": None,
+            "versionId": None,
+            "reason": "materialization_error",
+        }
+    result["rowNative"] = row_native
+    if row_native["status"] in {"skipped", "failed"}:
         _append_workbench_event(
             request.app.state.engine,
             context.stage_session_id,
             "workbench-audit",
             {
-                "event": "row-native-materialization-skipped",
+                "event": f"row-native-materialization-{row_native['status']}",
                 "productType": product_type,
-                "reason": outcome.reason,
+                "reason": row_native["reason"],
             },
         )
     artifact_ids = sealed_artifact_ids(result)
