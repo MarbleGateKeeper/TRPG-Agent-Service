@@ -30,7 +30,9 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.match(tablesSource, /cause\.detail/);
   assert.match(tablesSource, /setFitnessIssues/);
   assert.match(tablesSource, /card_unfit[\s\S]*setReloadToken/);
-  assert.match(tablesSource, /fitnessIssues\.length === 0/);
+  assert.doesNotMatch(tablesSource, /fitnessIssues\.length === 0/);
+  assert.match(tablesSource, /nextPreparation\?\.seat\.fitnessBlocked/);
+  assert.match(tablesSource, /setFitnessIssues\(nextPreparation\?\.seat\.fitnessBlocked/);
   assert.match(worksSource, /versionSpectrum/);
   assert.match(authorApiSource, /versionSpectrum/);
 });

@@ -91,6 +91,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       ]);
       setMine(nextMine);
       setPreparation(nextPreparation);
+      setFitnessIssues(nextPreparation?.seat.fitnessBlocked ? nextPreparation.seat.fitnessIssues ?? [] : []);
       setSelectedCard(nextPreparation?.seat.cardId ?? nextPreparation?.usableCards[0]?.id ?? "");
       setSelectedNode(nextPreparation?.workingCopy?.sourceNodeId ?? nextPreparation?.usableNodes[0]?.id ?? "");
       setWorkingDraft(nextPreparation?.workingCopy ? JSON.stringify(nextPreparation.workingCopy.sheet, null, 2) : "{}");
@@ -106,7 +107,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       }
       if (tableId && !nextPreparation && !nextMine.hostedTables.some((item) => item.id === tableId)) {
         setError(copy.errors.notFound);
-      } else if (fitnessIssues.length === 0) {
+      } else if (nextPreparation?.seat.fitnessBlocked) {
+        setError(copy.errors.cardUnfit);
+      } else {
         setError(null);
       }
     } catch (cause) {
