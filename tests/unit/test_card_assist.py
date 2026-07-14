@@ -489,7 +489,7 @@ async def test_rule_sheet_history_and_total_request_context_are_bounded(tmp_path
     assert sum(len(message["content"]) for message in request.messages) == 122_000
 
 
-async def test_request_prefers_draft_then_falls_back_to_assigned_card(tmp_path):
+async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     draft = {"source": "draft"}
     provider = SequentialProvider(
         responses_by_purpose={
@@ -519,6 +519,7 @@ async def test_request_prefers_draft_then_falls_back_to_assigned_card(tmp_path):
         now=NOW,
     )
     game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
 
     await service.send(game.host_id, table.id, "Review it.", now=NOW)
     await service.send(game.host_id, table.id, "Save a draft.", now=NOW)
@@ -529,6 +530,11 @@ async def test_request_prefers_draft_then_falls_back_to_assigned_card(tmp_path):
     assert '"source": "assigned"' in first_system
     assert '"source": "draft"' in third_system
     assert '"source": "assigned"' not in third_system
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.card_draft is None
+    assert seat.working_sheet == {"source": "draft"}
+    assert seat.ready is False
+    assert game.cards.get(card.id).sheet == {"source": "assigned"}
 
 
 @pytest.mark.parametrize(

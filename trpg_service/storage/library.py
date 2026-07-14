@@ -102,9 +102,7 @@ class SeriesStore:
     def list_all(self) -> list[SeriesRecord]:
         with session_scope(self.engine) as session:
             records = list(
-                session.scalars(
-                    select(SeriesRecord).order_by(SeriesRecord.name, SeriesRecord.id)
-                )
+                session.scalars(select(SeriesRecord).order_by(SeriesRecord.name, SeriesRecord.id))
             )
             for record in records:
                 session.expunge(record)
@@ -311,6 +309,8 @@ class ContentPackageStore:
         artifact_id: str | None,
         migration_notes: str | None,
         now: datetime,
+        major_upgrade: bool = False,
+        preserve_previous: bool = False,
     ) -> ContentPackageVersionRecord:
         for attempt in range(2):
             try:
@@ -325,6 +325,8 @@ class ContentPackageStore:
                         version=int(current or 0) + 1,
                         artifact_id=artifact_id,
                         migration_notes=migration_notes,
+                        major_upgrade=major_upgrade,
+                        preserve_previous=preserve_previous,
                         created_at=now,
                     )
                     session.add(record)
@@ -477,6 +479,8 @@ class ScenarioStore:
         artifact_id: str | None,
         migration_notes: str | None,
         now: datetime,
+        major_upgrade: bool = False,
+        preserve_previous: bool = False,
     ) -> ScenarioVersionRecord:
         for attempt in range(2):
             try:
@@ -495,6 +499,8 @@ class ScenarioStore:
                         min_players=min_players,
                         max_players=max_players,
                         migration_notes=migration_notes,
+                        major_upgrade=major_upgrade,
+                        preserve_previous=preserve_previous,
                         created_at=now,
                     )
                     session.add(record)
@@ -629,15 +635,11 @@ class CanonNodeStore:
     def delete_leaf(self, node_id: str) -> bool:
         with session_scope(self.engine) as session:
             child_id = session.scalar(
-                select(CanonNodeRecord.id)
-                .where(CanonNodeRecord.parent_id == node_id)
-                .limit(1)
+                select(CanonNodeRecord.id).where(CanonNodeRecord.parent_id == node_id).limit(1)
             )
             if child_id is not None:
                 raise ValueError("canon_node_has_children")
-            result = session.execute(
-                delete(CanonNodeRecord).where(CanonNodeRecord.id == node_id)
-            )
+            result = session.execute(delete(CanonNodeRecord).where(CanonNodeRecord.id == node_id))
             return bool(result.rowcount)
 
     def path_to_root(self, node_id: str) -> list[CanonNodeRecord]:

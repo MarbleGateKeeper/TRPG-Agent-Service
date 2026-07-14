@@ -532,6 +532,8 @@ class ContentPackageVersionRecord(Base):
         nullable=True,
     )
     migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    major_upgrade: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    preserve_previous: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -593,6 +595,8 @@ class ScenarioVersionRecord(Base):
     min_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
     migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    major_upgrade: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    preserve_previous: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

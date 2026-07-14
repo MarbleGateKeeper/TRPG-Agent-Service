@@ -116,11 +116,7 @@ class TableService:
         if not self.groups.is_whitelisted(table.group_id):
             raise TableError("group_not_whitelisted")
         account = self.account_service.get_account(normalized_qq)
-        existing = (
-            self.seats.get_by_player(table.id, account.id)
-            if account is not None
-            else None
-        )
+        existing = self.seats.get_by_player(table.id, account.id) if account is not None else None
         if account is not None and account.status != "active":
             raise TableError("account_not_active")
         if existing is not None and existing.invite_status in {"invited", "accepted"}:
@@ -236,19 +232,13 @@ class TableService:
             raise TableError("table_not_ready")
         version = self.scenario_version_for_table(table)
         seats = self.seats.seats_for(table.id)
-        participants = [
-            seat for seat in seats if seat.invite_status in {"invited", "accepted"}
-        ]
+        participants = [seat for seat in seats if seat.invite_status in {"invited", "accepted"}]
         pending = [
-            seat.player_account_id
-            for seat in participants
-            if seat.invite_status == "invited"
+            seat.player_account_id for seat in participants if seat.invite_status == "invited"
         ]
         accepted = [seat for seat in participants if seat.invite_status == "accepted"]
         unready = [
-            seat.player_account_id
-            for seat in accepted
-            if not seat.ready or seat.card_id is None
+            seat.player_account_id for seat in accepted if not seat.ready or seat.card_id is None
         ]
         player_count = len(accepted)
         below_minimum = version.min_players is not None and player_count < version.min_players
@@ -263,8 +253,7 @@ class TableService:
                 },
             )
         if any(
-            candidate.id != table.id
-            and candidate.status in {"active", "suspended"}
+            candidate.id != table.id and candidate.status in {"active", "suspended"}
             for candidate in self.tables.list_by_group(table.group_id)
         ):
             raise TableError("group_active_table_conflict")
@@ -281,7 +270,11 @@ class TableService:
                 self.snapshots.create(
                     card_id=card.id,
                     table_id=table.id,
-                    sheet=card.sheet,
+                    sheet=(
+                        seat.working_sheet
+                        if seat.source_node_id is not None and seat.working_sheet is not None
+                        else card.sheet
+                    ),
                     now=now,
                 )
             )
@@ -472,9 +465,7 @@ class TableService:
         if series is None:
             raise TableError("scenario_not_openable")
         openable = [
-            node
-            for node in self.library.canon_nodes.list_by_series(series.id)
-            if node.openable
+            node for node in self.library.canon_nodes.list_by_series(series.id) if node.openable
         ]
         if not openable:
             raise TableError("no_openable_node")
@@ -522,8 +513,7 @@ class TableService:
         if version.max_players is None:
             return
         occupied = sum(
-            seat.invite_status in {"invited", "accepted"}
-            for seat in self.seats.seats_for(table.id)
+            seat.invite_status in {"invited", "accepted"} for seat in self.seats.seats_for(table.id)
         )
         if occupied >= version.max_players:
             raise TableError("table_full")

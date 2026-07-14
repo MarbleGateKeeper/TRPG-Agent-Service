@@ -8,9 +8,8 @@ from sqlalchemy import event, update
 from sqlalchemy.exc import IntegrityError
 
 from tests.unit.test_table_invites_cards import _game
-from trpg_service.storage.cards import CardSnapshotStore
+from trpg_service.storage.cards import CardNodeStore, CardSnapshotStore
 from trpg_service.storage.models import CharacterCardRecord
-from trpg_service.storage.tables_domain import PlayTableSeatStore
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError
 
@@ -82,6 +81,8 @@ def test_migration_chain_lists_all_later_same_package_versions_in_order(tmp_path
         rule_version_ref=game.rule_v1_id,
         now=NOW,
     )
+    root = CardNodeStore(game.cards.engine).tree_for_card(card.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
 
     chain = game.cards_service.migration_chain(
         game.host_id,
@@ -99,17 +100,18 @@ def test_migration_chain_lists_all_later_same_package_versions_in_order(tmp_path
     }
 
 
-@pytest.mark.parametrize("current_version", ["alternate", None])
-def test_migration_chain_marks_cross_package_or_unversioned_cards(tmp_path, current_version):
+def test_migration_chain_marks_cross_package_working_copies(tmp_path):
     game, table, _, rule_v3, alternate_v1 = _upgrade_game(tmp_path)
     card = game.cards_service.create_card(
         game.host_id,
         series_id=game.series_id,
         name="Host Hero",
         sheet={},
-        rule_version_ref=alternate_v1.id if current_version == "alternate" else None,
+        rule_version_ref=alternate_v1.id,
         now=NOW,
     )
+    root = CardNodeStore(game.cards.engine).tree_for_card(card.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
 
     chain = game.cards_service.migration_chain(
         game.host_id,
@@ -138,6 +140,8 @@ def test_migration_chain_rejects_target_outside_pinned_rule_stack(tmp_path):
         migration_notes="Published after this table was pinned.",
         now=NOW + timedelta(minutes=4),
     )
+    root = CardNodeStore(game.cards.engine).tree_for_card(card.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
 
     with pytest.raises(TableError, match="card_upgrade_target_invalid"):
         game.cards_service.migration_chain(
@@ -158,6 +162,16 @@ def test_migration_chain_rejects_missing_or_foreign_cards(tmp_path):
         rule_version_ref=game.rule_v1_id,
         now=NOW,
     )
+    own_card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Own Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = CardNodeStore(game.cards.engine).tree_for_card(own_card.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
 
     for card_id in ("card_missing", foreign_card.id):
         with pytest.raises(TableError, match="card_not_usable"):
@@ -177,7 +191,7 @@ class RecordingValidator:
         self.calls.append((deepcopy(sheet), target_version_id))
 
 
-def test_upgrade_card_validates_updates_in_place_and_withdraws_readiness(tmp_path):
+def test_upgrade_card_compatibility_wrapper_adapts_working_copy_only(tmp_path):
     game, table, _, rule_v3, _ = _upgrade_game(tmp_path)
     source_sheet = {"stats": {"resolve": 4}}
     lineage_root = game.cards_service.create_card(
@@ -230,15 +244,19 @@ def test_upgrade_card_validates_updates_in_place_and_withdraws_readiness(tmp_pat
             rule_v3.id,
         )
     ]
-    assert upgraded.id == card.id
-    assert upgraded.name == card.name
-    assert upgraded.series_id == card.series_id
-    assert upgraded.forked_from == card.forked_from
-    assert upgraded.rule_version_ref == rule_v3.id
-    assert upgraded.sheet == {
+    assert upgraded.id == game.seats.get_by_player(table.id, game.host_id).id
+    assert upgraded.card_id == card.id
+    assert upgraded.working_rule_version_ref == rule_v3.id
+    assert upgraded.working_sheet == {
         "stats": {"resolve": 5},
         "talents": ["Watchful"],
     }
+    stored_card = game.cards.get(card.id)
+    assert stored_card.name == card.name
+    assert stored_card.series_id == card.series_id
+    assert stored_card.forked_from == card.forked_from
+    assert stored_card.rule_version_ref == game.rule_v1_id
+    assert stored_card.sheet == source_sheet
     assert game.snapshots.get(snapshot.id).sheet == source_sheet
     seat = game.seats.get_by_player(table.id, game.host_id)
     assert seat is not None and seat.ready is False
@@ -257,6 +275,7 @@ def test_upgrade_card_rejects_invalid_sheet_without_changing_card(tmp_path):
     )
     validator = RecordingValidator()
     service = CardService(game.cards, game.tables_service, validator)
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
 
     with pytest.raises(TableError, match="invalid_card_sheet"):
         service.upgrade_card(
@@ -380,19 +399,23 @@ def test_upgrade_card_and_start_cannot_commit_active_with_unready_seat(
     game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
     game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
 
-    card_write_paused = Event()
-    release_card_write = Event()
+    working_copy_write_paused = Event()
+    release_working_copy_write = Event()
     start_reached_write = Event()
     start_finished = Event()
 
-    def pause_card_write() -> int:
-        card_write_paused.set()
-        if not release_card_write.wait(timeout=5):
+    def pause_working_copy_write() -> int:
+        working_copy_write_paused.set()
+        if not release_working_copy_write.wait(timeout=5):
             raise RuntimeError("timed out waiting to release card write")
         return 0
 
     def register_pause_function(dbapi_connection, connection_record) -> None:
-        dbapi_connection.create_function("pause_card_upgrade", 0, pause_card_write)
+        dbapi_connection.create_function(
+            "pause_card_upgrade",
+            0,
+            pause_working_copy_write,
+        )
 
     event.listen(game.cards.engine, "connect", register_pause_function)
     game.cards.engine.dispose()
@@ -400,7 +423,7 @@ def test_upgrade_card_and_start_cannot_commit_active_with_unready_seat(
         connection.exec_driver_sql(
             """
             CREATE TRIGGER pause_card_upgrade_write
-            AFTER UPDATE OF sheet ON character_cards
+            AFTER UPDATE OF working_sheet ON play_table_seats
             BEGIN
                 SELECT pause_card_upgrade();
             END
@@ -414,18 +437,6 @@ def test_upgrade_card_and_start_cannot_commit_active_with_unready_seat(
         return original_delete_for_table(store, table_id)
 
     monkeypatch.setattr(CardSnapshotStore, "delete_for_table", signal_start_write)
-    original_set_ready = PlayTableSeatStore.set_ready
-
-    def let_start_finish_before_legacy_ready_write(store, seat_id, ready, *, now):
-        if ready is False and not start_finished.wait(timeout=5):
-            raise RuntimeError("timed out waiting for concurrent start")
-        return original_set_ready(store, seat_id, ready, now=now)
-
-    monkeypatch.setattr(
-        PlayTableSeatStore,
-        "set_ready",
-        let_start_finish_before_legacy_ready_write,
-    )
 
     def start_table():
         try:
@@ -443,10 +454,10 @@ def test_upgrade_card_and_start_cannot_commit_active_with_unready_seat(
             rule_v3.id,
             now=NOW,
         )
-        assert card_write_paused.wait(timeout=5)
+        assert working_copy_write_paused.wait(timeout=5)
         start_future = executor.submit(start_table)
         assert start_reached_write.wait(timeout=5)
-        release_card_write.set()
+        release_working_copy_write.set()
         upgrade_error = start_error = None
         try:
             upgrade_future.result(timeout=5)

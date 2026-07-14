@@ -2,8 +2,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from trpg_service.storage.cards import CharacterCardStore
-from trpg_service.storage.models import CharacterCardRecord
+from trpg_service.storage.cards import CardNodeStore, CharacterCardStore
+from trpg_service.storage.models import (
+    CardNodeRecord,
+    CharacterCardRecord,
+    PlayTableSeatRecord,
+)
 from trpg_service.tables.service import TableError, TableService
 
 
@@ -12,10 +16,22 @@ class CardSheetValidator(Protocol):
 
 
 @dataclass(frozen=True)
+class UsableCardNode:
+    card: CharacterCardRecord
+    node: CardNodeRecord
+    needs_adaptation: bool
+
+
+@dataclass(frozen=True)
 class CardService:
     cards: CharacterCardStore
     table_service: TableService
     validator: CardSheetValidator | None = None
+    nodes: CardNodeStore | None = None
+
+    def __post_init__(self) -> None:
+        if self.nodes is None:
+            object.__setattr__(self, "nodes", CardNodeStore(self.cards.engine))
 
     def create_card(
         self,
@@ -75,6 +91,258 @@ class CardService:
             now=now,
         )
 
+    def usable_nodes(
+        self,
+        player_account_id: str,
+        table_id: str,
+    ) -> list[UsableCardNode]:
+        table = self.table_service.tables.get(table_id)
+        if table is None:
+            raise TableError("not_found")
+        scenario = self.table_service._scenario_for_table(table)
+        version = self.table_service.scenario_version_for_table(table)
+        usable = []
+        for card in self.cards.list_for_owner_series(player_account_id, scenario.series_id):
+            if card.retired:
+                continue
+            for node in self.node_store.tree_for_card(card.id):
+                compatible, needs_adaptation = self._node_rule_compatibility(
+                    node,
+                    version.rule_stack,
+                )
+                if compatible:
+                    usable.append(
+                        UsableCardNode(
+                            card=card,
+                            node=node,
+                            needs_adaptation=needs_adaptation,
+                        )
+                    )
+        return usable
+
+    def usable_cards(
+        self,
+        player_account_id: str,
+        table_id: str,
+    ) -> list[CharacterCardRecord]:
+        table = self.table_service.tables.get(table_id)
+        if table is None:
+            raise TableError("not_found")
+        scenario = self.table_service._scenario_for_table(table)
+        version = self.table_service.scenario_version_for_table(table)
+        return [
+            card
+            for card in self.cards.list_for_owner_series(
+                player_account_id,
+                scenario.series_id,
+            )
+            if not card.retired and self._rule_matches(card, version.rule_stack)
+        ]
+
+    def enter_with_node(
+        self,
+        player_account_id: str,
+        table_id: str,
+        node_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table, seat = self._accepted_seat(player_account_id, table_id)
+        node = self.node_store.get(node_id)
+        card = self.cards.get(node.card_id) if node is not None else None
+        if card is None or card.owner_account_id != player_account_id or card.retired:
+            raise TableError("card_not_usable")
+        scenario = self.table_service._scenario_for_table(table)
+        if card.series_id != scenario.series_id:
+            raise TableError("card_not_usable")
+        version = self.table_service.scenario_version_for_table(table)
+        compatible, _ = self._node_rule_compatibility(node, version.rule_stack)
+        if not compatible:
+            raise TableError("card_not_usable")
+        try:
+            return self.node_store.enter_working_copy(
+                seat_id=seat.id,
+                table_id=table.id,
+                player_account_id=player_account_id,
+                node_id=node.id,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+
+    def update_working_copy(
+        self,
+        player_account_id: str,
+        table_id: str,
+        sheet: dict,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table, seat = self._accepted_seat(player_account_id, table_id)
+        if not isinstance(sheet, dict):
+            raise TableError("invalid_card_sheet")
+        if seat.source_node_id is None or seat.working_sheet is None:
+            raise TableError("seat_working_copy_not_set")
+        try:
+            return self.node_store.update_seat_working_copy(
+                seat_id=seat.id,
+                table_id=table.id,
+                player_account_id=player_account_id,
+                sheet=sheet,
+                rule_version_ref=seat.working_rule_version_ref,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+
+    def migration_chain(
+        self,
+        player_account_id: str,
+        table_id: str,
+        card_id: str,
+        target_version_id: str,
+    ) -> dict[str, object]:
+        _, seat, _, current, target = self._adaptation_context(
+            player_account_id,
+            table_id,
+            target_version_id,
+        )
+        if seat.card_id != card_id:
+            raise TableError("card_not_usable")
+        if current.package_id != target.package_id:
+            return {"crossPackage": True, "steps": []}
+        steps = [
+            {
+                "version": version.version,
+                "migrationNotes": version.migration_notes,
+            }
+            for version in self.table_service.library.content_packages.versions_for(
+                target.package_id
+            )
+            if current.version < version.version <= target.version
+        ]
+        return {"crossPackage": False, "steps": steps}
+
+    def adapt_working_copy(
+        self,
+        player_account_id: str,
+        table_id: str,
+        sheet: dict,
+        target_version_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table, seat, _, current, target = self._adaptation_context(
+            player_account_id,
+            table_id,
+            target_version_id,
+        )
+        if not isinstance(sheet, dict):
+            raise TableError("invalid_card_sheet")
+        if current.package_id != target.package_id:
+            raise TableError("card_adaptation_package_mismatch")
+        if self.validator is not None:
+            self.validator.validate(sheet, target_version_id)
+        try:
+            return self.node_store.adapt_seat_working_copy(
+                seat_id=seat.id,
+                table_id=table.id,
+                player_account_id=player_account_id,
+                sheet=sheet,
+                target_version_ref=target.id,
+                create_major_fork=target.major_upgrade and target.preserve_previous,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+
+    def upgrade_card(
+        self,
+        player_account_id: str,
+        table_id: str,
+        card_id: str,
+        sheet: dict,
+        target_version_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        _, seat = self._accepted_seat(player_account_id, table_id)
+        if seat.card_id != card_id:
+            raise TableError("card_not_usable")
+        return self.adapt_working_copy(
+            player_account_id,
+            table_id,
+            sheet,
+            target_version_id,
+            now=now,
+        )
+
+    def settle_card_node(
+        self,
+        seat: PlayTableSeatRecord,
+        kind: str,
+        experience: list,
+        *,
+        now: datetime,
+    ) -> CardNodeRecord:
+        try:
+            return self.node_store.settle_seat(
+                seat_id=seat.id,
+                kind=kind,
+                experience=experience,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+
+    def assign_card(
+        self,
+        player_account_id: str,
+        table_id: str,
+        card_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table, _ = self._accepted_seat(player_account_id, table_id)
+        card = self.cards.get(card_id)
+        if card is None or card.owner_account_id != player_account_id or card.retired:
+            raise TableError("card_not_usable")
+        scenario = self.table_service._scenario_for_table(table)
+        if card.series_id != scenario.series_id:
+            raise TableError("card_not_usable")
+        version = self.table_service.scenario_version_for_table(table)
+        if not self._rule_matches(card, version.rule_stack):
+            raise TableError("card_version_mismatch")
+        root = next(
+            (node for node in self.node_store.tree_for_card(card.id) if node.parent_id is None),
+            None,
+        )
+        if root is None:
+            raise TableError("card_not_usable")
+        return self.enter_with_node(
+            player_account_id,
+            table_id,
+            root.id,
+            now=now,
+        )
+
+    def set_ready(
+        self,
+        player_account_id: str,
+        table_id: str,
+        ready: bool,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table, seat = self._accepted_seat(player_account_id, table_id)
+        if ready and (
+            seat.card_id is None or seat.source_node_id is None or seat.working_sheet is None
+        ):
+            raise TableError("card_required")
+        updated = self.table_service.seats.set_ready(seat.id, ready, now=now)
+        self.table_service.sync_readiness(table.id, now=now)
+        return updated
+
     def _validate_card_values(
         self,
         player_account_id: str,
@@ -105,127 +373,11 @@ class CardService:
                 raise TableError("invalid_rule_version")
         return normalized_name
 
-    def usable_cards(
+    def _accepted_seat(
         self,
         player_account_id: str,
         table_id: str,
-    ) -> list[CharacterCardRecord]:
-        table = self.table_service.tables.get(table_id)
-        if table is None:
-            raise TableError("not_found")
-        scenario = self.table_service._scenario_for_table(table)
-        version = self.table_service.scenario_version_for_table(table)
-        return [
-            card
-            for card in self.cards.list_for_owner_series(
-                player_account_id,
-                scenario.series_id,
-            )
-            if not card.retired and self._rule_matches(card, version.rule_stack)
-        ]
-
-    def migration_chain(
-        self,
-        player_account_id: str,
-        table_id: str,
-        card_id: str,
-        target_version_id: str,
-    ) -> dict[str, object]:
-        _, _, card, target = self._upgrade_context(
-            player_account_id,
-            table_id,
-            card_id,
-            target_version_id,
-        )
-        current = (
-            self.table_service.library.content_packages.get_version(card.rule_version_ref)
-            if card.rule_version_ref is not None
-            else None
-        )
-        if current is None or current.package_id != target.package_id:
-            return {"crossPackage": True, "steps": []}
-        steps = [
-            {
-                "version": version.version,
-                "migrationNotes": version.migration_notes,
-            }
-            for version in self.table_service.library.content_packages.versions_for(
-                target.package_id
-            )
-            if current.version < version.version <= target.version
-        ]
-        return {"crossPackage": False, "steps": steps}
-
-    def upgrade_card(
-        self,
-        player_account_id: str,
-        table_id: str,
-        card_id: str,
-        sheet: dict,
-        target_version_id: str,
-        *,
-        now: datetime,
-    ) -> CharacterCardRecord:
-        _, _, card, _ = self._upgrade_context(
-            player_account_id,
-            table_id,
-            card_id,
-            target_version_id,
-        )
-        if not isinstance(sheet, dict):
-            raise TableError("invalid_card_sheet")
-        if self.validator is not None:
-            self.validator.validate(sheet, target_version_id)
-        try:
-            return self.cards.upgrade_for_table(
-                card.id,
-                sheet,
-                target_version_id,
-                player_account_id=player_account_id,
-                table_id=table_id,
-                now=now,
-            )
-        except ValueError as exc:
-            raise TableError(str(exc)) from exc
-
-    def assign_card(
-        self,
-        player_account_id: str,
-        table_id: str,
-        card_id: str,
-        *,
-        now: datetime,
     ):
-        table, seat = self._accepted_seat(player_account_id, table_id)
-        card = self.cards.get(card_id)
-        if card is None or card.owner_account_id != player_account_id or card.retired:
-            raise TableError("card_not_usable")
-        scenario = self.table_service._scenario_for_table(table)
-        if card.series_id != scenario.series_id:
-            raise TableError("card_not_usable")
-        version = self.table_service.scenario_version_for_table(table)
-        if not self._rule_matches(card, version.rule_stack):
-            raise TableError("card_version_mismatch")
-        assigned = self.table_service.seats.assign_card(seat.id, card.id, now=now)
-        self.table_service.sync_readiness(table.id, now=now)
-        return assigned
-
-    def set_ready(
-        self,
-        player_account_id: str,
-        table_id: str,
-        ready: bool,
-        *,
-        now: datetime,
-    ):
-        table, seat = self._accepted_seat(player_account_id, table_id)
-        if ready and seat.card_id is None:
-            raise TableError("card_required")
-        updated = self.table_service.seats.set_ready(seat.id, ready, now=now)
-        self.table_service.sync_readiness(table.id, now=now)
-        return updated
-
-    def _accepted_seat(self, player_account_id: str, table_id: str):
         table = self.table_service.tables.get(table_id)
         seat = self.table_service.seats.get_by_player(table_id, player_account_id)
         if table is None or seat is None:
@@ -236,16 +388,22 @@ class CardService:
             raise TableError("invite_not_accepted")
         return table, seat
 
-    def _upgrade_context(
+    def _adaptation_context(
         self,
         player_account_id: str,
         table_id: str,
-        card_id: str,
         target_version_id: str,
     ):
         table, seat = self._accepted_seat(player_account_id, table_id)
-        card = self.cards.get(card_id)
-        if card is None or card.owner_account_id != player_account_id or card.retired:
+        card = self.cards.get(seat.card_id or "")
+        if (
+            card is None
+            or card.owner_account_id != player_account_id
+            or card.retired
+            or seat.source_node_id is None
+            or seat.working_sheet is None
+            or seat.working_rule_version_ref is None
+        ):
             raise TableError("card_not_usable")
         scenario = self.table_service._scenario_for_table(table)
         if card.series_id != scenario.series_id:
@@ -254,7 +412,39 @@ class CardService:
         target = self.table_service.library.content_packages.get_version(target_version_id)
         if target_version_id not in scenario_version.rule_stack or target is None:
             raise TableError("card_upgrade_target_invalid")
-        return table, seat, card, target
+        current = self.table_service.library.content_packages.get_version(
+            seat.working_rule_version_ref
+        )
+        if current is None:
+            raise TableError("card_adaptation_package_mismatch")
+        return table, seat, card, current, target
+
+    def _node_rule_compatibility(
+        self,
+        node: CardNodeRecord,
+        rule_stack: list[str],
+    ) -> tuple[bool, bool]:
+        if not rule_stack:
+            return node.rule_version_ref is None, False
+        if node.rule_version_ref is None:
+            return False, False
+        source = self.table_service.library.content_packages.get_version(node.rule_version_ref)
+        if source is None:
+            return False, False
+        target_versions = [
+            self.table_service.library.content_packages.get_version(version_id)
+            for version_id in rule_stack
+        ]
+        package_in_stack = any(
+            target is not None and target.package_id == source.package_id
+            for target in target_versions
+        )
+        return package_in_stack, package_in_stack and node.rule_version_ref not in rule_stack
+
+    @property
+    def node_store(self) -> CardNodeStore:
+        assert self.nodes is not None
+        return self.nodes
 
     @staticmethod
     def _rule_matches(card: CharacterCardRecord, rule_stack: list[str]) -> bool:

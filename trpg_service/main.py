@@ -80,6 +80,7 @@ from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, Web
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.cards import (
     CardAssistMessageStore,
+    CardNodeStore,
     CardSnapshotStore,
     CharacterCardStore,
 )
@@ -197,6 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.play_table_store = PlayTableStore(app.state.engine)
     app.state.play_table_seat_store = PlayTableSeatStore(app.state.engine)
     app.state.character_card_store = CharacterCardStore(app.state.engine)
+    app.state.card_node_store = CardNodeStore(app.state.engine)
     app.state.card_snapshot_store = CardSnapshotStore(app.state.engine)
     app.state.card_assist_message_store = CardAssistMessageStore(app.state.engine)
     app.state.library_service = LibraryService(
@@ -221,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.card_service = CardService(
         cards=app.state.character_card_store,
         table_service=app.state.table_service,
+        nodes=app.state.card_node_store,
     )
     app.state.outbox = SqliteOutbox(app.state.engine)
     app.state.table_deadline_scheduler = TableDeadlineScheduler(

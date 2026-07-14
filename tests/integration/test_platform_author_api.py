@@ -90,7 +90,11 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     )
     rule_v2 = client.post(
         f"/platform/api/author/content-packages/{rule_id}/versions",
-        json={"migrationNotes": "Resolve replaces luck."},
+        json={
+            "migrationNotes": "Resolve replaces luck.",
+            "majorUpgrade": True,
+            "preservePrevious": True,
+        },
     )
     background_v1 = client.post(
         f"/platform/api/author/content-packages/{background_id}/versions",
@@ -103,6 +107,10 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     )
     assert (rule_v1.json()["version"], rule_v2.json()["version"]) == (1, 2)
     assert rule_v2.json()["migrationNotes"] == "Resolve replaces luck."
+    assert rule_v1.json()["majorUpgrade"] is False
+    assert rule_v1.json()["preservePrevious"] is False
+    assert rule_v2.json()["majorUpgrade"] is True
+    assert rule_v2.json()["preservePrevious"] is True
 
     scenario_response = client.post(
         "/platform/api/author/scenarios",
@@ -123,6 +131,8 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
             "minPlayers": 2,
             "maxPlayers": 5,
             "migrationNotes": "Opening release.",
+            "majorUpgrade": True,
+            "preservePrevious": False,
         },
     )
     assert scenario_version.status_code == 201
@@ -130,6 +140,8 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     assert scenario_version.json()["backgroundStack"] == [background_v1.json()["id"]]
     assert scenario_version.json()["minPlayers"] == 2
     assert scenario_version.json()["maxPlayers"] == 5
+    assert scenario_version.json()["majorUpgrade"] is True
+    assert scenario_version.json()["preservePrevious"] is False
 
     invalid_stack = client.post(
         f"/platform/api/author/scenarios/{scenario['id']}/versions",
@@ -158,9 +170,7 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     assert grant.status_code == 200
     assert duplicate.json()["id"] == grant.json()["id"]
 
-    revoke = client.delete(
-        f"/platform/api/author/scenarios/{scenario['id']}/grants/account/31002"
-    )
+    revoke = client.delete(f"/platform/api/author/scenarios/{scenario['id']}/grants/account/31002")
     assert revoke.status_code == 200
     assert revoke.json() == {"removed": True}
 

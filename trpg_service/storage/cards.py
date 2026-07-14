@@ -2,7 +2,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
@@ -25,6 +25,7 @@ CARD_NODE_KINDS = {
     "died",
     "major-fork",
 }
+TERMINAL_CARD_NODE_KINDS = {"settled", "aborted", "departed", "died"}
 
 
 def _detach(session, record):
@@ -81,79 +82,6 @@ class CharacterCardStore:
     def get(self, card_id: str) -> CharacterCardRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(CharacterCardRecord, card_id))
-
-    def update_sheet(
-        self,
-        card_id: str,
-        sheet: dict,
-        rule_version_ref: str | None,
-        now: datetime,
-    ) -> CharacterCardRecord:
-        with session_scope(self.engine) as session:
-            record = session.get(CharacterCardRecord, card_id)
-            if record is None:
-                raise ValueError("card_not_found")
-            record.sheet = deepcopy(sheet)
-            record.rule_version_ref = rule_version_ref
-            record.updated_at = now
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
-
-    def upgrade_for_table(
-        self,
-        card_id: str,
-        sheet: dict,
-        rule_version_ref: str,
-        *,
-        player_account_id: str,
-        table_id: str,
-        now: datetime,
-    ) -> CharacterCardRecord:
-        with session_scope(self.engine) as session:
-            ready_table = PlayTableRecord.status == "ready"
-            table_result = session.execute(
-                update(PlayTableRecord)
-                .where(
-                    PlayTableRecord.id == table_id,
-                    PlayTableRecord.status.in_(("preparing", "ready")),
-                )
-                .values(
-                    status=case(
-                        (ready_table, "preparing"),
-                        else_=PlayTableRecord.status,
-                    ),
-                    updated_at=case(
-                        (ready_table, now),
-                        else_=PlayTableRecord.updated_at,
-                    ),
-                )
-            )
-            if not table_result.rowcount:
-                if session.get(PlayTableRecord, table_id) is None:
-                    raise ValueError("not_found")
-                raise ValueError("table_not_preparing")
-            seat = session.scalar(
-                select(PlayTableSeatRecord).where(
-                    PlayTableSeatRecord.table_id == table_id,
-                    PlayTableSeatRecord.player_account_id == player_account_id,
-                )
-            )
-            if seat is None:
-                raise ValueError("not_found")
-            if seat.invite_status != "accepted":
-                raise ValueError("invite_not_accepted")
-            record = session.get(CharacterCardRecord, card_id)
-            if record is None or record.owner_account_id != player_account_id or record.retired:
-                raise ValueError("card_not_usable")
-            record.sheet = deepcopy(sheet)
-            record.rule_version_ref = rule_version_ref
-            record.updated_at = now
-            seat.ready = False
-            seat.updated_at = now
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
 
     def list_by_owner(self, owner_account_id: str) -> list[CharacterCardRecord]:
         return self._list(CharacterCardRecord.owner_account_id == owner_account_id)
@@ -289,6 +217,215 @@ class CardNodeStore:
                 session.expunge(record)
             return records
 
+    def enter_working_copy(
+        self,
+        *,
+        seat_id: str,
+        table_id: str,
+        player_account_id: str,
+        node_id: str,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=seat_id,
+                table_id=table_id,
+                player_account_id=player_account_id,
+            )
+            node = session.get(CardNodeRecord, node_id)
+            card = session.get(CharacterCardRecord, node.card_id) if node is not None else None
+            if card is None or card.owner_account_id != player_account_id or card.retired:
+                raise ValueError("card_not_usable")
+            seat.card_id = card.id
+            seat.source_node_id = node.id
+            seat.working_sheet = deepcopy(node.sheet)
+            seat.working_rule_version_ref = node.rule_version_ref
+            _withdraw_ready(table, seat, now=now)
+            session.flush()
+            session.refresh(seat)
+            return _detach(session, seat)
+
+    def update_seat_working_copy(
+        self,
+        *,
+        seat_id: str,
+        table_id: str,
+        player_account_id: str,
+        sheet: dict,
+        rule_version_ref: str | None,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=seat_id,
+                table_id=table_id,
+                player_account_id=player_account_id,
+            )
+            if seat.source_node_id is None or seat.working_sheet is None:
+                raise ValueError("seat_working_copy_not_set")
+            seat.working_sheet = deepcopy(sheet)
+            seat.working_rule_version_ref = rule_version_ref
+            _withdraw_ready(table, seat, now=now)
+            session.flush()
+            session.refresh(seat)
+            return _detach(session, seat)
+
+    def adapt_seat_working_copy(
+        self,
+        *,
+        seat_id: str,
+        table_id: str,
+        player_account_id: str,
+        sheet: dict,
+        target_version_ref: str,
+        create_major_fork: bool,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=seat_id,
+                table_id=table_id,
+                player_account_id=player_account_id,
+            )
+            if seat.card_id is None or seat.source_node_id is None or seat.working_sheet is None:
+                raise ValueError("seat_working_copy_not_set")
+            source = session.get(CardNodeRecord, seat.source_node_id)
+            if source is None or source.card_id != seat.card_id:
+                raise ValueError("seat_source_node_not_found")
+            if create_major_fork and not _is_current_major_fork(
+                source,
+                table_id=table_id,
+                target_version_ref=target_version_ref,
+            ):
+                source = CardNodeRecord(
+                    card_id=seat.card_id,
+                    parent_id=source.id,
+                    sheet=deepcopy(sheet),
+                    rule_version_ref=target_version_ref,
+                    kind="major-fork",
+                    source_table_id=table_id,
+                    experience=[],
+                    created_at=now,
+                )
+                session.add(source)
+                session.flush()
+            seat.source_node_id = source.id
+            seat.working_sheet = deepcopy(sheet)
+            seat.working_rule_version_ref = target_version_ref
+            _withdraw_ready(table, seat, now=now)
+            session.flush()
+            session.refresh(seat)
+            return _detach(session, seat)
+
+    def settle_seat(
+        self,
+        *,
+        seat_id: str,
+        kind: str,
+        experience: list,
+        now: datetime,
+    ) -> CardNodeRecord:
+        if kind not in TERMINAL_CARD_NODE_KINDS:
+            raise ValueError("invalid_card_node_kind")
+        if not isinstance(experience, list):
+            raise ValueError("invalid_card_experience")
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            seat = session.get(PlayTableSeatRecord, seat_id)
+            if (
+                seat is None
+                or seat.card_id is None
+                or seat.source_node_id is None
+                or seat.working_sheet is None
+            ):
+                raise ValueError("seat_working_copy_not_set")
+            existing = session.scalar(
+                select(CardNodeRecord)
+                .where(
+                    CardNodeRecord.card_id == seat.card_id,
+                    CardNodeRecord.parent_id == seat.source_node_id,
+                    CardNodeRecord.source_table_id == seat.table_id,
+                    CardNodeRecord.kind.in_(TERMINAL_CARD_NODE_KINDS),
+                )
+                .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+                .limit(1)
+            )
+            if existing is not None:
+                if (
+                    existing.kind == kind
+                    and existing.sheet == seat.working_sheet
+                    and existing.rule_version_ref == seat.working_rule_version_ref
+                    and existing.experience == experience
+                ):
+                    return _detach(session, existing)
+                raise ValueError("card_node_already_settled")
+            record = CardNodeRecord(
+                card_id=seat.card_id,
+                parent_id=seat.source_node_id,
+                sheet=deepcopy(seat.working_sheet),
+                rule_version_ref=seat.working_rule_version_ref,
+                kind=kind,
+                source_table_id=seat.table_id,
+                experience=deepcopy(experience),
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+
+def _preparing_seat(
+    session,
+    *,
+    seat_id: str,
+    table_id: str,
+    player_account_id: str,
+) -> tuple[PlayTableRecord, PlayTableSeatRecord]:
+    table = session.get(PlayTableRecord, table_id)
+    if table is None:
+        raise ValueError("not_found")
+    if table.status not in {"preparing", "ready"}:
+        raise ValueError("table_not_preparing")
+    seat = session.get(PlayTableSeatRecord, seat_id)
+    if seat is None or seat.table_id != table_id or seat.player_account_id != player_account_id:
+        raise ValueError("not_found")
+    if seat.invite_status != "accepted":
+        raise ValueError("invite_not_accepted")
+    return table, seat
+
+
+def _withdraw_ready(
+    table: PlayTableRecord,
+    seat: PlayTableSeatRecord,
+    *,
+    now: datetime,
+) -> None:
+    if table.status == "ready":
+        table.status = "preparing"
+        table.updated_at = now
+    seat.ready = False
+    seat.updated_at = now
+
+
+def _is_current_major_fork(
+    source: CardNodeRecord,
+    *,
+    table_id: str,
+    target_version_ref: str,
+) -> bool:
+    return (
+        source.kind == "major-fork"
+        and source.source_table_id == table_id
+        and source.rule_version_ref == target_version_ref
+    )
+
 
 @dataclass(frozen=True)
 class CardAssistMessageStore:
@@ -418,7 +555,14 @@ class CardAssistMessageStore:
             )
             session.add_all((user_message, assistant_message))
             if card_draft is not None:
-                seat.card_draft = deepcopy(card_draft)
+                if seat.source_node_id is not None and seat.working_sheet is not None:
+                    seat.working_sheet = deepcopy(card_draft)
+                    if table.status == "ready":
+                        table.status = "preparing"
+                        table.updated_at = assistant_created_at
+                    seat.ready = False
+                else:
+                    seat.card_draft = deepcopy(card_draft)
                 seat.updated_at = assistant_created_at
             session.flush()
             session.refresh(user_message)

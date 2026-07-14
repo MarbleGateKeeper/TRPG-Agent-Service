@@ -1,0 +1,637 @@
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tests.unit.test_table_invites_cards import _game
+from trpg_service.storage.cards import CardNodeStore
+from trpg_service.tables.service import TableError
+
+NOW = datetime(2044, 6, 7, tzinfo=UTC)
+
+
+def _open_table(game, *, rule_stack: list[str] | None = None):
+    scenario = game.library.scenarios.get_by_share_code(game.scenario_code)
+    assert scenario is not None
+    if rule_stack is not None:
+        game.library.publish_scenario_version(
+            game.author_id,
+            scenario.id,
+            rule_stack=rule_stack,
+            background_stack=[],
+            min_players=1,
+            max_players=3,
+            artifact_id=None,
+            migration_notes=None,
+            now=NOW,
+        )
+    return game.tables_service.open_table(
+        game.host_id,
+        "group-1",
+        game.scenario_code,
+        now=NOW + timedelta(minutes=1),
+    )
+
+
+def _root(nodes: CardNodeStore, card_id: str):
+    roots = [node for node in nodes.tree_for_card(card_id) if node.parent_id is None]
+    assert len(roots) == 1
+    return roots[0]
+
+
+def test_usable_nodes_include_non_leaves_and_same_package_version_mismatches(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Branching Hero",
+        sheet={"resolve": 4},
+        rule_version_ref=game.rule_v2_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    child = nodes.create_child(
+        card_id=card.id,
+        parent_id=root.id,
+        sheet={"resolve": 5},
+        rule_version_ref=game.rule_v2_id,
+        kind="settled",
+        source_table_id=table.id,
+        experience=[{"summary": "Returned once."}],
+        now=NOW + timedelta(seconds=1),
+    )
+    foreign_package = game.library.create_content_package(
+        game.author_id,
+        name="Foreign Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    foreign_version = game.library.publish_content_package_version(
+        game.author_id,
+        foreign_package.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Foreign Hero",
+        sheet={},
+        rule_version_ref=foreign_version.id,
+        now=NOW,
+    )
+    exact_card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Current Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    exact_root = _root(nodes, exact_card.id)
+
+    usable = game.cards_service.usable_nodes(game.host_id, table.id)
+
+    assert {item.node.id for item in usable} == {root.id, child.id, exact_root.id}
+    assert {item.node.id: (item.card.id, item.needs_adaptation) for item in usable} == {
+        root.id: (card.id, True),
+        child.id: (card.id, True),
+        exact_root.id: (exact_card.id, False),
+    }
+
+
+def test_enter_with_node_uses_a_deep_copied_working_copy_without_adding_nodes(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Returning Hero",
+        sheet={"stats": {"resolve": 4}, "notes": ["root"]},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    child = nodes.create_child(
+        card_id=card.id,
+        parent_id=root.id,
+        sheet={"stats": {"resolve": 6}, "notes": ["settled"]},
+        rule_version_ref=game.rule_v1_id,
+        kind="settled",
+        source_table_id=table.id,
+        experience=[],
+        now=NOW + timedelta(seconds=1),
+    )
+    before = [node.id for node in nodes.tree_for_card(card.id)]
+
+    entered = game.cards_service.enter_with_node(
+        game.host_id,
+        table.id,
+        child.id,
+        now=NOW + timedelta(minutes=2),
+    )
+    entered.working_sheet["stats"]["resolve"] = 99
+
+    stored = game.seats.get(entered.id)
+    assert stored.card_id == card.id
+    assert stored.source_node_id == child.id
+    assert stored.working_sheet == {"stats": {"resolve": 6}, "notes": ["settled"]}
+    assert stored.working_rule_version_ref == game.rule_v1_id
+    assert stored.ready is False
+    assert nodes.get(child.id).sheet == {"stats": {"resolve": 6}, "notes": ["settled"]}
+    assert [node.id for node in nodes.tree_for_card(card.id)] == before
+
+
+@pytest.mark.parametrize("case", ["missing", "foreign-owner", "foreign-series", "foreign-rule"])
+def test_enter_with_node_rejects_nodes_outside_player_table_contract(tmp_path, case):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    owner_id = game.player_id if case == "foreign-owner" else game.host_id
+    series_id = None if case == "foreign-series" else game.series_id
+    rule_version_ref = game.rule_v1_id
+    if case == "foreign-rule":
+        package = game.library.create_content_package(
+            game.author_id,
+            name="Outside Stack",
+            kind="rule",
+            overlay=False,
+            series_id=game.series_id,
+            now=NOW,
+        )
+        rule_version_ref = game.library.publish_content_package_version(
+            game.author_id,
+            package.id,
+            artifact_id=None,
+            migration_notes=None,
+            now=NOW,
+        ).id
+    card = game.cards_service.create_card(
+        owner_id,
+        series_id=series_id,
+        name="Candidate",
+        sheet={},
+        rule_version_ref=rule_version_ref,
+        now=NOW,
+    )
+    node_id = "cnd_missing" if case == "missing" else _root(nodes, card.id).id
+
+    with pytest.raises(TableError, match="card_not_usable"):
+        game.cards_service.enter_with_node(
+            game.host_id,
+            table.id,
+            node_id,
+            now=NOW,
+        )
+
+
+def test_preparation_edit_changes_only_working_copy_and_withdraws_ready(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    original_sheet = {"stats": {"resolve": 4}}
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Prepared Hero",
+        sheet=original_sheet,
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    replacement = {"stats": {"resolve": 5}, "talents": ["Watchful"]}
+
+    updated = game.cards_service.update_working_copy(
+        game.host_id,
+        table.id,
+        replacement,
+        now=NOW + timedelta(minutes=1),
+    )
+    replacement["stats"]["resolve"] = 99
+
+    assert updated.working_sheet == {"stats": {"resolve": 5}, "talents": ["Watchful"]}
+    assert updated.ready is False
+    assert game.tables.get(table.id).status == "preparing"
+    assert game.cards.get(card.id).sheet == original_sheet
+    assert nodes.get(root.id).sheet == original_sheet
+    assert len(nodes.tree_for_card(card.id)) == 1
+
+
+def test_adaptation_uses_same_package_migration_chain_and_keeps_memorials_immutable(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game, rule_stack=[game.rule_v2_id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Old Hero",
+        sheet={"luck": 4},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    chain = game.cards_service.migration_chain(
+        game.host_id,
+        table.id,
+        card.id,
+        game.rule_v2_id,
+    )
+    adapted_sheet = {"resolve": 4}
+    adapted = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        adapted_sheet,
+        game.rule_v2_id,
+        now=NOW + timedelta(minutes=2),
+    )
+    adapted_sheet["resolve"] = 99
+
+    assert chain == {
+        "crossPackage": False,
+        "steps": [{"version": 2, "migrationNotes": "Changed rules"}],
+    }
+    assert adapted.source_node_id == root.id
+    assert adapted.working_sheet == {"resolve": 4}
+    assert adapted.working_rule_version_ref == game.rule_v2_id
+    assert game.cards.get(card.id).sheet == {"luck": 4}
+    assert game.cards.get(card.id).rule_version_ref == game.rule_v1_id
+    assert nodes.get(root.id).sheet == {"luck": 4}
+    assert len(nodes.tree_for_card(card.id)) == 1
+
+
+def test_adaptation_rejects_cross_package_and_unpinned_targets(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    package = game.library.create_content_package(
+        game.author_id,
+        name="Alternate Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate = game.library.publish_content_package_version(
+        game.author_id,
+        package.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[game.rule_v1_id, alternate.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.enter_with_node(
+        game.host_id,
+        table.id,
+        _root(nodes, card.id).id,
+        now=NOW,
+    )
+    unpinned = game.library.publish_content_package_version(
+        game.author_id,
+        package.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    with pytest.raises(TableError, match="card_adaptation_package_mismatch"):
+        game.cards_service.adapt_working_copy(
+            game.host_id,
+            table.id,
+            {},
+            alternate.id,
+            now=NOW,
+        )
+    with pytest.raises(TableError, match="card_upgrade_target_invalid"):
+        game.cards_service.adapt_working_copy(
+            game.host_id,
+            table.id,
+            {},
+            unpinned.id,
+            now=NOW,
+        )
+
+
+def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes="A structural rewrite.",
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Parallel Hero",
+        sheet={"edition": "old"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    first = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "new"},
+        target.id,
+        now=NOW + timedelta(minutes=2),
+    )
+    second = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "new"},
+        target.id,
+        now=NOW + timedelta(minutes=3),
+    )
+
+    tree = nodes.tree_for_card(card.id)
+    forks = [node for node in tree if node.kind == "major-fork"]
+    assert len(forks) == 1
+    assert forks[0].parent_id == root.id
+    assert forks[0].source_table_id == table.id
+    assert forks[0].sheet == {"edition": "new"}
+    assert forks[0].rule_version_ref == target.id
+    assert first.source_node_id == forks[0].id
+    assert second.source_node_id == forks[0].id
+    assert nodes.get(root.id).sheet == {"edition": "old"}
+
+
+def test_concurrent_major_upgrade_confirmation_does_not_duplicate_forks(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes=None,
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Concurrent Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(
+                lambda _: game.cards_service.adapt_working_copy(
+                    game.host_id,
+                    table.id,
+                    {"edition": "new"},
+                    target.id,
+                    now=NOW + timedelta(minutes=2),
+                ),
+                range(2),
+            )
+        )
+
+    forks = [node for node in nodes.tree_for_card(card.id) if node.kind == "major-fork"]
+    assert len(forks) == 1
+    assert {seat.source_node_id for seat in results} == {forks[0].id}
+
+
+@pytest.mark.parametrize(
+    ("major_upgrade", "preserve_previous"),
+    [(False, False), (True, False), (False, True)],
+)
+def test_adaptation_without_both_major_flags_does_not_create_a_fork(
+    tmp_path,
+    major_upgrade,
+    preserve_previous,
+):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes=None,
+        major_upgrade=major_upgrade,
+        preserve_previous=preserve_previous,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Ordinary Upgrade Hero",
+        sheet={"edition": "old"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    adapted = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "new"},
+        target.id,
+        now=NOW + timedelta(minutes=2),
+    )
+
+    assert adapted.source_node_id == root.id
+    assert [node.id for node in nodes.tree_for_card(card.id)] == [root.id]
+
+
+@pytest.mark.parametrize("kind", ["settled", "aborted", "departed", "died"])
+def test_settle_card_node_creates_one_terminal_child_and_is_idempotent(tmp_path, kind):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Memorial Hero",
+        sheet={"resolve": 4},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    seat = game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    game.cards_service.update_working_copy(
+        game.host_id,
+        table.id,
+        {"resolve": 6},
+        now=NOW + timedelta(minutes=1),
+    )
+    experience = [{"summary": "Closed the gate."}]
+
+    first = game.cards_service.settle_card_node(
+        seat,
+        kind,
+        experience,
+        now=NOW + timedelta(minutes=2),
+    )
+    second = game.cards_service.settle_card_node(
+        seat,
+        kind,
+        deepcopy(experience),
+        now=NOW + timedelta(minutes=3),
+    )
+    experience[0]["summary"] = "mutated"
+
+    assert second.id == first.id
+    assert first.parent_id == root.id
+    assert first.kind == kind
+    assert first.source_table_id == table.id
+    assert first.sheet == {"resolve": 6}
+    assert first.rule_version_ref == game.rule_v1_id
+    assert first.experience == [{"summary": "Closed the gate."}]
+    assert len(nodes.children_of(root.id)) == 1
+    with pytest.raises(TableError, match="card_node_already_settled"):
+        game.cards_service.settle_card_node(
+            seat,
+            "settled" if kind != "settled" else "died",
+            [],
+            now=NOW + timedelta(minutes=4),
+        )
+
+
+def test_settle_card_node_rejects_non_terminal_kinds(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Unsettled Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    seat = game.cards_service.enter_with_node(
+        game.host_id,
+        table.id,
+        _root(nodes, card.id).id,
+        now=NOW,
+    )
+
+    with pytest.raises(TableError, match="invalid_card_node_kind"):
+        game.cards_service.settle_card_node(seat, "major-fork", [], now=NOW)
+
+    assert len(nodes.tree_for_card(card.id)) == 1
+
+
+def test_cancelling_preparation_does_not_create_a_memorial_node(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Cancelled Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    game.tables_service.cancel(game.host_id, table.id, now=NOW)
+
+    assert [node.id for node in nodes.tree_for_card(card.id)] == [root.id]
+
+
+def test_cross_series_fork_creates_a_new_tree_without_mutating_source_tree(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    nodes = CardNodeStore(game.cards.engine)
+    source = game.cards_service.create_card(
+        game.host_id,
+        series_id=None,
+        name="Source Hero",
+        sheet={"origin": "source"},
+        rule_version_ref=None,
+        now=NOW,
+    )
+    source_root = _root(nodes, source.id)
+    source_tree_before = [node.id for node in nodes.tree_for_card(source.id)]
+
+    fork = game.cards_service.fork_card(
+        game.host_id,
+        source.id,
+        series_id=game.series_id,
+        rule_version_ref=game.rule_v1_id,
+        name="Forked Hero",
+        sheet={"origin": "fork"},
+        now=NOW + timedelta(minutes=1),
+    )
+
+    fork_tree = nodes.tree_for_card(fork.id)
+    assert fork.forked_from == source.id
+    assert len(fork_tree) == 1
+    assert fork_tree[0].parent_id is None
+    assert fork_tree[0].kind == "created"
+    assert fork_tree[0].sheet == {"origin": "fork"}
+    assert [node.id for node in nodes.tree_for_card(source.id)] == source_tree_before
+    assert nodes.get(source_root.id).sheet == {"origin": "source"}
+
+
+def test_start_snapshot_uses_exact_working_copy_without_mutating_memorials(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Snapshot Hero",
+        sheet={"resolve": 4},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    game.cards_service.update_working_copy(
+        game.host_id,
+        table.id,
+        {"resolve": 7, "prepared": True},
+        now=NOW + timedelta(minutes=1),
+    )
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+
+    started = game.tables_service.start(game.host_id, table.id, now=NOW)
+
+    assert len(started.snapshots) == 1
+    assert started.snapshots[0].sheet == {"resolve": 7, "prepared": True}
+    assert game.cards.get(card.id).sheet == {"resolve": 4}
+    assert nodes.get(root.id).sheet == {"resolve": 4}
+    assert len(nodes.tree_for_card(card.id)) == 1

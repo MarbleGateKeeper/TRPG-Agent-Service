@@ -54,6 +54,8 @@ class PublishContentPackageVersionRequest(BaseModel):
 
     artifact_id: str | None = Field(default=None, alias="artifactId")
     migration_notes: str | None = Field(default=None, alias="migrationNotes")
+    major_upgrade: bool = Field(default=False, alias="majorUpgrade")
+    preserve_previous: bool = Field(default=False, alias="preservePrevious")
 
 
 class CreateScenarioRequest(BaseModel):
@@ -77,6 +79,8 @@ class PublishScenarioVersionRequest(BaseModel):
     max_players: int | None = Field(default=None, alias="maxPlayers")
     artifact_id: str | None = Field(default=None, alias="artifactId")
     migration_notes: str | None = Field(default=None, alias="migrationNotes")
+    major_upgrade: bool = Field(default=False, alias="majorUpgrade")
+    preserve_previous: bool = Field(default=False, alias="preservePrevious")
 
 
 class PublishLevelRequest(BaseModel):
@@ -138,9 +142,7 @@ class OpenWorkbenchSessionRequest(BaseModel):
 class EvolutionProfileRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    evolution_profile: Literal["card", "overlay", "full"] = Field(
-        alias="evolutionProfile"
-    )
+    evolution_profile: Literal["card", "overlay", "full"] = Field(alias="evolutionProfile")
 
 
 def _series_payload(record: SeriesRecord) -> dict:
@@ -173,6 +175,8 @@ def _content_package_version_payload(record: ContentPackageVersionRecord) -> dic
         "version": record.version,
         "artifactId": record.artifact_id,
         "migrationNotes": record.migration_notes,
+        "majorUpgrade": record.major_upgrade,
+        "preservePrevious": record.preserve_previous,
     }
 
 
@@ -200,6 +204,8 @@ def _scenario_version_payload(record: ScenarioVersionRecord) -> dict:
         "minPlayers": record.min_players,
         "maxPlayers": record.max_players,
         "migrationNotes": record.migration_notes,
+        "majorUpgrade": record.major_upgrade,
+        "preservePrevious": record.preserve_previous,
     }
 
 
@@ -325,6 +331,8 @@ def publish_content_package_version(
             package_id,
             artifact_id=payload.artifact_id,
             migration_notes=payload.migration_notes,
+            major_upgrade=payload.major_upgrade,
+            preserve_previous=payload.preserve_previous,
             now=platform_now(request),
         )
     except LibraryError as error:
@@ -371,6 +379,8 @@ def publish_scenario_version(
             max_players=payload.max_players,
             artifact_id=payload.artifact_id,
             migration_notes=payload.migration_notes,
+            major_upgrade=payload.major_upgrade,
+            preserve_previous=payload.preserve_previous,
             now=platform_now(request),
         )
     except LibraryError as error:

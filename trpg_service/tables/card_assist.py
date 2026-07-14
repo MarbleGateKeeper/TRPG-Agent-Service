@@ -135,7 +135,7 @@ class CardAssistService:
         return CardAssistReply(
             message=assistant_message,
             text=assistant_message.text,
-            card_draft=deepcopy(stored_seat.card_draft),
+            card_draft=deepcopy(_seat_card_sheet(stored_seat)),
         )
 
     def history(
@@ -146,7 +146,7 @@ class CardAssistService:
         _, seat = self._available_seat(player_account_id, table_id)
         return CardAssistHistory(
             messages=self.messages.list_for_seat(seat.id),
-            card_draft=deepcopy(seat.card_draft),
+            card_draft=deepcopy(_seat_card_sheet(seat)),
         )
 
     def _available_seat(
@@ -195,7 +195,7 @@ class CardAssistService:
     ) -> str:
         version = self.table_service.scenario_version_for_table(table)
         scenario = self.table_service._scenario_for_table(table)
-        current_sheet = seat.card_draft
+        current_sheet = _seat_card_sheet(seat)
         if current_sheet is None and seat.card_id and self.table_service.cards is not None:
             card = self.table_service.cards.get(seat.card_id)
             current_sheet = card.sheet if card is not None else None
@@ -258,6 +258,12 @@ class CardAssistService:
                 summary.append_json(entry.payload_json)
             has_entry = True
         return summary.value
+
+
+def _seat_card_sheet(seat: PlayTableSeatRecord) -> dict | None:
+    if seat.source_node_id is not None and seat.working_sheet is not None:
+        return seat.working_sheet
+    return seat.card_draft
 
 
 def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:

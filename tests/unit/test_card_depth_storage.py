@@ -217,7 +217,7 @@ def test_card_assist_messages_reject_a_missing_seat_with_stable_error(tmp_path):
         )
 
 
-def test_update_sheet_replaces_card_data_without_mutating_existing_snapshot(tmp_path):
+def test_card_identity_has_no_direct_sheet_mutator_and_snapshot_stays_immutable(tmp_path):
     storage = _storage(tmp_path)
     cards = storage["cards"]
     snapshots = storage["snapshots"]
@@ -229,28 +229,9 @@ def test_update_sheet_replaces_card_data_without_mutating_existing_snapshot(tmp_
         sheet=card.sheet,
         now=NOW + timedelta(minutes=2),
     )
-    replacement = {"stats": {"resolve": 5}, "tags": ["watchful", "occultist"]}
-    update_time = NOW + timedelta(minutes=3)
-
-    updated = cards.update_sheet(
-        card.id,
-        replacement,
-        storage["rule_v2"].id,
-        update_time,
-    )
-    replacement["stats"]["resolve"] = 99
-    replacement["tags"].append("mutated")
-
-    assert updated.sheet == {
-        "stats": {"resolve": 5},
-        "tags": ["watchful", "occultist"],
-    }
-    assert updated.rule_version_ref == storage["rule_v2"].id
-    assert updated.updated_at == update_time.replace(tzinfo=None)
-    assert cards.get(card.id).sheet == {
-        "stats": {"resolve": 5},
-        "tags": ["watchful", "occultist"],
-    }
+    assert not hasattr(cards, "update_sheet")
+    assert not hasattr(cards, "upgrade_for_table")
+    assert cards.get(card.id).sheet == {"stats": {"resolve": 3}, "tags": ["watchful"]}
     assert snapshots.get(snapshot.id).sheet == {
         "stats": {"resolve": 3},
         "tags": ["watchful"],

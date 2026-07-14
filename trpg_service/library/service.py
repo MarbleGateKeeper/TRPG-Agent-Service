@@ -116,6 +116,8 @@ class LibraryService:
         artifact_id: str | None,
         migration_notes: str | None,
         now: datetime,
+        major_upgrade: bool = False,
+        preserve_previous: bool = False,
     ) -> ContentPackageVersionRecord:
         self.validate_content_package_publish(owner_account_id, package_id)
         return self.content_packages.publish_version(
@@ -123,6 +125,8 @@ class LibraryService:
             artifact_id=artifact_id,
             migration_notes=migration_notes,
             now=now,
+            major_upgrade=major_upgrade,
+            preserve_previous=preserve_previous,
         )
 
     def create_scenario(
@@ -160,6 +164,8 @@ class LibraryService:
         artifact_id: str | None,
         migration_notes: str | None,
         now: datetime,
+        major_upgrade: bool = False,
+        preserve_previous: bool = False,
     ) -> ScenarioVersionRecord:
         self.validate_scenario_publish(
             owner_account_id,
@@ -178,6 +184,8 @@ class LibraryService:
             artifact_id=artifact_id,
             migration_notes=migration_notes,
             now=now,
+            major_upgrade=major_upgrade,
+            preserve_previous=preserve_previous,
         )
 
     def validate_content_package_publish(
