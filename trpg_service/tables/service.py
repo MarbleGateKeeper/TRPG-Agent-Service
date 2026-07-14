@@ -191,6 +191,39 @@ class TableService:
         self.sync_readiness(table.id, now=now)
         return removed
 
+    def set_safety_notes(
+        self,
+        player_account_id: str,
+        table_id: str,
+        text: str | None,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        table = self.tables.get(table_id)
+        seat = self.seats.get_by_player(table_id, player_account_id)
+        if table is None or seat is None:
+            raise TableError("not_found")
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_preparing")
+        if seat.invite_status != "accepted":
+            raise TableError("invite_not_accepted")
+        return self.seats.set_safety_notes(seat.id, text, now=now)
+
+    def merged_safety_view(
+        self,
+        host_account_id: str,
+        table_id: str,
+    ) -> list[str]:
+        table = self._host_table(host_account_id, table_id)
+        entries = {
+            normalized
+            for seat in self.seats.seats_for(table.id)
+            if seat.invite_status == "accepted" and seat.safety_notes is not None
+            for line in seat.safety_notes.splitlines()
+            if (normalized := line.strip())
+        }
+        return sorted(entries)
+
     def start(
         self,
         host_account_id: str,
