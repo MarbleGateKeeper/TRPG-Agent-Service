@@ -261,6 +261,68 @@ def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
     ).status_code == 404
 
 
+def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    host = setup["host"]
+    seat = app.state.play_table_seat_store.get_by_player(table.id, host.id)
+    other_table = app.state.table_service.open_table(
+        host.id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW,
+    )
+    other_seat = app.state.play_table_seat_store.get_by_player(other_table.id, host.id)
+
+    response = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/override-fitness",
+        json={"seatId": seat.id},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == seat.id
+    assert (
+        setup["player_client"]
+        .post(
+            f"/platform/api/tables/{table.id}/override-fitness",
+            json={"seatId": seat.id},
+        )
+        .status_code
+        == 404
+    )
+    assert (
+        setup["outsider_client"]
+        .post(
+            f"/platform/api/tables/{table.id}/override-fitness",
+            json={"seatId": seat.id},
+        )
+        .status_code
+        == 404
+    )
+    assert (
+        setup["host_client"]
+        .post(
+            f"/platform/api/tables/{table.id}/override-fitness",
+            json={"seatId": other_seat.id},
+        )
+        .status_code
+        == 404
+    )
+    assert (
+        setup["host_client"]
+        .post(
+            "/platform/api/tables/missing/override-fitness",
+            json={"seatId": seat.id},
+        )
+        .status_code
+        == 404
+    )
+    [audit] = app.state.play_table_audit_store.list_for_table(table.id)
+    assert audit.kind == "card_fitness_overridden"
+    assert audit.seat_id == seat.id
+
+
 def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
     setup = _setup(tmp_path)
     app = setup["app"]

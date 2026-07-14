@@ -45,6 +45,12 @@ class ReadyRequest(BaseModel):
     ready: bool
 
 
+class FitnessOverrideRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    seat_id: str = Field(alias="seatId", min_length=1)
+
+
 class ConfigRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -273,6 +279,26 @@ def ready(table_id: str, payload: ReadyRequest, request: Request, account: Platf
             account.id,
             table_id,
             payload.ready,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return _seat_payload(request, seat)
+
+
+@router.post("/{table_id}/override-fitness")
+def override_fitness(
+    table_id: str,
+    payload: FitnessOverrideRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    _host_table(request, table_id, account.id)
+    try:
+        seat = request.app.state.card_assist_service.override_fitness(
+            account.id,
+            table_id,
+            payload.seat_id,
             now=platform_now(request),
         )
     except TableError as error:

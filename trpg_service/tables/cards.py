@@ -26,6 +26,17 @@ class CardMechanicsValidatorProtocol(Protocol):
     ) -> None: ...
 
 
+class CardFitnessCheckerProtocol(Protocol):
+    def validate_fitness(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str,
+        now: datetime,
+    ) -> None: ...
+
+
 @dataclass(frozen=True)
 class UsableCardNode:
     card: CharacterCardRecord
@@ -39,6 +50,7 @@ class CardService:
     table_service: TableService
     validator: CardMechanicsValidatorProtocol | None = None
     nodes: CardNodeStore | None = None
+    fitness_checker: CardFitnessCheckerProtocol | None = None
 
     def __post_init__(self) -> None:
         if self.nodes is None:
@@ -371,8 +383,15 @@ class CardService:
                 validate=(
                     self.validator.validate if ready and self.validator is not None else None
                 ),
+                check_fitness=(
+                    self.fitness_checker.validate_fitness
+                    if ready and self.fitness_checker is not None
+                    else None
+                ),
                 now=now,
             )
+        except TableError:
+            raise
         except ValueError as exc:
             raise TableError(str(exc)) from exc
         return updated

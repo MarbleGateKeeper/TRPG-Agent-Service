@@ -19,7 +19,9 @@ from trpg_service.storage.models import (
     ContentPackageVersionRecord,
     ScenarioRecord,
 )
+from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.tables.card_assist import CardAssistService
+from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2042, 2, 3, 4, 5, tzinfo=UTC)
@@ -43,6 +45,7 @@ def _service(tmp_path, provider=None):
         table_service=game.tables_service,
         messages=messages,
         content_entries=content_entries,
+        audits=PlayTableAuditStore(game.cards.engine),
     )
     return game, table, provider, messages, content_entries, service
 
@@ -121,6 +124,276 @@ async def test_send_rejects_blank_user_message_before_provider(tmp_path, text):
 
     assert provider.requests == []
     assert messages.list_for_seat(seat.id) == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_fit", "expected_issues"),
+    [
+        ({"fit": True, "issues": []}, True, []),
+        (
+            {"fit": False, "issues": ["Future technology conflicts with the setting."]},
+            False,
+            ["Future technology conflicts with the setting."],
+        ),
+    ],
+)
+def test_check_fitness_uses_only_working_copy_and_public_pinned_scenario_content(
+    tmp_path,
+    payload,
+    expected_fit,
+    expected_issues,
+):
+    provider = SequentialProvider(responses_by_purpose={"card-assist": [json.dumps(payload)]})
+    game, table, _, messages, entries, service = _service(tmp_path, provider)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Fitness Hero",
+        sheet={"background": "WORKING_COPY_CANARY"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        {"hardConstraints": ["PUBLIC_GATE_CANARY"]},
+        audience="public",
+        position=0,
+        document_key="hardConstraints",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        {"playerSetup": ["PLAYER_SETUP_CANARY"]},
+        audience="public",
+        position=1,
+        document_key="playerSetup",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "GM_PRIVATE_CANARY",
+        audience="gm",
+        position=2,
+        document_key="secret",
+    )
+    scenario = game.library.scenarios.get_by_share_code(game.scenario_code)
+    newer_version = game.library.publish_scenario_version(
+        game.author_id,
+        scenario.id,
+        rule_stack=[game.rule_v1_id],
+        background_stack=[],
+        min_players=1,
+        max_players=3,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW + timedelta(seconds=1),
+    )
+    _bind_entry(
+        entries,
+        newer_version.id,
+        "LATEST_VERSION_CANARY",
+        audience="public",
+        position=0,
+        document_key="latestOnly",
+    )
+
+    result = service.check_fitness(game.seats.get_by_player(table.id, game.host_id))
+
+    assert result.fit is expected_fit
+    assert result.issues == expected_issues
+    [request] = provider.requests
+    assert request.purpose == "card-assist"
+    assert request.response_format == {"type": "json_object"}
+    assert request.tools == []
+    serialized_messages = json.dumps(request.messages)
+    assert "WORKING_COPY_CANARY" in serialized_messages
+    assert "PUBLIC_GATE_CANARY" in serialized_messages
+    assert "PLAYER_SETUP_CANARY" in serialized_messages
+    assert "GM_PRIVATE_CANARY" not in serialized_messages
+    assert "LATEST_VERSION_CANARY" not in serialized_messages
+    assert table.scenario_version_id in request.metadata.values()
+    assert messages.list_for_seat(game.seats.get_by_player(table.id, game.host_id).id) == []
+
+
+def test_ready_runs_fitness_and_continues_when_card_fits(tmp_path):
+    provider = SequentialProvider(
+        responses_by_purpose={"card-assist": [json.dumps({"fit": True, "issues": []})]}
+    )
+    game, table, _, _, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Fitting Hero",
+        sheet={"background": "A local courier."},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    seat = cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert seat.ready is True
+    assert game.tables.get(table.id).status == "ready"
+    assert len(provider.requests) == 1
+
+
+def test_ready_blocks_unfit_card_with_issues_and_rolls_back_state(tmp_path):
+    issues = ["Future technology conflicts with the setting."]
+    provider = SequentialProvider(
+        responses_by_purpose={"card-assist": [json.dumps({"fit": False, "issues": issues})]}
+    )
+    game, table, _, _, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Unfit Hero",
+        sheet={"background": "A starship engineer."},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    with pytest.raises(TableError, match="card_unfit") as blocked:
+        cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert blocked.value.details == {"issues": issues}
+    assert game.seats.get_by_player(table.id, game.host_id).ready is False
+    assert game.tables.get(table.id).status == "preparing"
+    assert len(provider.requests) == 1
+    assert PlayTableAuditStore(game.cards.engine).list_for_table(table.id) == []
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_reason"),
+    [
+        (FailingProvider(RuntimeError("PROVIDER_EXCEPTION_CANARY")), "provider_failure"),
+        (
+            SequentialProvider(responses_by_purpose={"card-assist": ["MODEL_OUTPUT_CANARY"]}),
+            "response_invalid",
+        ),
+    ],
+)
+def test_ready_fails_open_and_persists_sanitized_fitness_failure_audit(
+    tmp_path,
+    provider,
+    expected_reason,
+):
+    game, table, _, messages, entries, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Fail Open Hero",
+        sheet={"background": "WORKING_SHEET_CANARY"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "SCENARIO_PROMPT_CANARY",
+        audience="public",
+        position=0,
+        document_key="playerSetup",
+    )
+
+    seat = cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert seat.ready is True
+    assert game.tables.get(table.id).status == "ready"
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_fitness_check_failed"
+    assert audit.seat_id == seat.id
+    assert audit.payload == {
+        "reason": expected_reason,
+        "workingRevision": seat.working_revision,
+    }
+    encoded = json.dumps(audit.payload)
+    assert "PROVIDER_EXCEPTION_CANARY" not in encoded
+    assert "MODEL_OUTPUT_CANARY" not in encoded
+    assert "WORKING_SHEET_CANARY" not in encoded
+    assert "SCENARIO_PROMPT_CANARY" not in encoded
+    assert messages.list_for_seat(seat.id) == []
+
+
+def test_host_fitness_override_is_durable_for_only_the_current_working_revision(tmp_path):
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                json.dumps(
+                    {
+                        "fit": False,
+                        "issues": ["MODEL_ISSUE_CANARY"],
+                    }
+                )
+            ]
+        }
+    )
+    game, table, _, _, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Overridden Hero",
+        sheet={"background": "The original version."},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    assigned = cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    overridden = fitness.override_fitness(
+        game.host_id,
+        table.id,
+        assigned.id,
+        now=NOW,
+    )
+    ready = cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert overridden.id == assigned.id
+    assert ready.ready is True
+    assert provider.requests == []
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_fitness_overridden"
+    assert audit.payload == {
+        "reason": "host_override",
+        "workingRevision": assigned.working_revision,
+    }
+    assert "MODEL_ISSUE_CANARY" not in json.dumps(audit.payload)
+
+    cards.set_ready(game.host_id, table.id, False, now=NOW)
+    cards.update_working_copy(
+        game.host_id,
+        table.id,
+        {"background": "A changed version."},
+        now=NOW,
+    )
+
+    with pytest.raises(TableError, match="card_unfit"):
+        cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert len(provider.requests) == 1
+    assert game.seats.get(assigned.id).ready is False
 
 
 async def test_send_rejects_user_message_over_eight_thousand_characters(tmp_path):
@@ -758,6 +1031,7 @@ async def test_delayed_response_rejects_ordinary_adaptation_without_messages(tmp
         table_service=game.tables_service,
         messages=messages,
         content_entries=ContentEntryStore(game.cards.engine),
+        audits=PlayTableAuditStore(game.cards.engine),
     )
     card = game.cards_service.create_card(
         game.host_id,

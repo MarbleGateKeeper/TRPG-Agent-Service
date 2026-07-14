@@ -1,9 +1,13 @@
+import asyncio
 import json
 import logging
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+
+from sqlalchemy import text as sql_text
+from sqlalchemy.orm import Session
 
 from trpg_service.ai.providers.base import (
     ModelProvider,
@@ -16,11 +20,13 @@ from trpg_service.storage.cards import (
     CardAssistMessageStore,
 )
 from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardAssistMessageRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
 )
+from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.tables.service import TableError, TableService
 from trpg_service.texts import CARD_ASSIST_DRAFT_SAVED
 
@@ -70,11 +76,143 @@ class CardAssistHistory:
 
 
 @dataclass(frozen=True)
+class CardFitnessResult:
+    fit: bool
+    issues: list[str]
+
+
+class _CardFitnessFailure(ValueError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
 class CardAssistService:
     provider: ModelProvider
     table_service: TableService
     messages: CardAssistMessageStore
     content_entries: ContentEntryStore
+    audits: PlayTableAuditStore
+
+    def override_fitness(
+        self,
+        host_account_id: str,
+        table_id: str,
+        seat_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.audits.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table = session.get(PlayTableRecord, table_id)
+            if table is None or table.host_account_id != host_account_id:
+                raise TableError("not_found")
+            if table.status not in {"preparing", "ready"}:
+                raise TableError("table_not_preparing")
+            seat = session.get(PlayTableSeatRecord, seat_id)
+            if seat is None or seat.table_id != table.id:
+                raise TableError("not_found")
+            self.audits.append(
+                session,
+                table_id=table.id,
+                seat_id=seat.id,
+                kind="card_fitness_overridden",
+                payload={
+                    "reason": "host_override",
+                    "workingRevision": seat.working_revision,
+                },
+                now=now,
+            )
+            session.refresh(seat)
+            session.expunge(seat)
+            return seat
+
+    def check_fitness(
+        self,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str | None = None,
+    ) -> CardFitnessResult:
+        table = self.table_service.tables.get(seat.table_id)
+        if table is None or seat.working_sheet is None:
+            raise TableError("not_found")
+        pinned_version_id = scenario_version_id or table.scenario_version_id
+        request = ModelRequest(
+            purpose="card-assist",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Judge whether the character working copy complies with the "
+                        "player-visible scenario gates. Return exactly one JSON object "
+                        "with fit as a boolean and issues as an array of strings."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Player-visible scenario content:\n"
+                        f"{self._public_content(pinned_version_id)}\n"
+                        "Seat working copy:\n"
+                        f"{_bounded_json(seat.working_sheet, CARD_ASSIST_CURRENT_SHEET_MAX_CHARS)}"
+                    ),
+                },
+            ],
+            metadata={
+                "cacheEnabled": False,
+                "tableId": table.id,
+                "seatId": seat.id,
+                "scenarioVersionId": pinned_version_id,
+            },
+            response_format={"type": "json_object"},
+        )
+        try:
+            response = asyncio.run(self.provider.complete(request))
+        except Exception as exc:
+            _log_failure("fitness_provider_failure", table.id, seat.id, exc)
+            raise _CardFitnessFailure("provider_failure") from exc
+        try:
+            return _fitness_result_from_response(response)
+        except Exception as exc:
+            _log_failure("fitness_response_invalid", table.id, seat.id, exc)
+            raise _CardFitnessFailure("response_invalid") from exc
+
+    def validate_fitness(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str,
+        now: datetime,
+    ) -> None:
+        if self.audits.has_fitness_override(
+            session,
+            table_id=seat.table_id,
+            seat_id=seat.id,
+            working_revision=seat.working_revision,
+        ):
+            return
+        try:
+            result = self.check_fitness(
+                seat,
+                scenario_version_id=scenario_version_id,
+            )
+        except _CardFitnessFailure as exc:
+            self.audits.append(
+                session,
+                table_id=seat.table_id,
+                seat_id=seat.id,
+                kind="card_fitness_check_failed",
+                payload={
+                    "reason": exc.reason,
+                    "workingRevision": seat.working_revision,
+                },
+                now=now,
+            )
+            return
+        if not result.fit:
+            raise TableError("card_unfit", {"issues": result.issues})
 
     async def send(
         self,
@@ -287,6 +425,20 @@ def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:
         raise ValueError("invalid_card_assist_tool_arguments")
     assistant_text = response.text if response.text.strip() else CARD_ASSIST_DRAFT_SAVED
     return assistant_text, deepcopy(call.arguments["sheet"])
+
+
+def _fitness_result_from_response(response: ModelResponse) -> CardFitnessResult:
+    if not isinstance(response.text, str) or response.tool_calls:
+        raise ValueError("invalid_card_fitness_response")
+    payload = json.loads(response.text)
+    if not isinstance(payload, dict) or set(payload) != {"fit", "issues"}:
+        raise ValueError("invalid_card_fitness_response")
+    if not isinstance(payload["fit"], bool):
+        raise ValueError("invalid_card_fitness_response")
+    issues = payload["issues"]
+    if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
+        raise ValueError("invalid_card_fitness_response")
+    return CardFitnessResult(fit=payload["fit"], issues=deepcopy(issues))
 
 
 class _BoundedText:

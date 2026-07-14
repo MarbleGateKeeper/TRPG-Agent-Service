@@ -35,6 +35,23 @@ class PlayTableAuditStore:
         session.flush()
         return record
 
+    def has_fitness_override(
+        self,
+        session: Session,
+        *,
+        table_id: str,
+        seat_id: str,
+        working_revision: int,
+    ) -> bool:
+        records = session.scalars(
+            select(PlayTableAuditRecord).where(
+                PlayTableAuditRecord.table_id == table_id,
+                PlayTableAuditRecord.seat_id == seat_id,
+                PlayTableAuditRecord.kind == "card_fitness_overridden",
+            )
+        )
+        return any(record.payload.get("workingRevision") == working_revision for record in records)
+
     def list_for_table(self, table_id: str) -> list[PlayTableAuditRecord]:
         with session_scope(self.engine) as session:
             records = list(

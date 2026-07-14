@@ -223,12 +223,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cards=app.state.character_card_store,
         snapshots=app.state.card_snapshot_store,
     )
-    app.state.card_service = CardService(
-        cards=app.state.character_card_store,
-        table_service=app.state.table_service,
-        validator=CardMechanicsValidator(app.state.play_table_audit_store),
-        nodes=app.state.card_node_store,
-    )
     app.state.outbox = SqliteOutbox(app.state.engine)
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,
@@ -305,6 +299,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         table_service=app.state.table_service,
         messages=app.state.card_assist_message_store,
         content_entries=app.state.content_entry_store,
+        audits=app.state.play_table_audit_store,
+    )
+    app.state.card_service = CardService(
+        cards=app.state.character_card_store,
+        table_service=app.state.table_service,
+        validator=CardMechanicsValidator(app.state.play_table_audit_store),
+        nodes=app.state.card_node_store,
+        fitness_checker=app.state.card_assist_service,
     )
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(

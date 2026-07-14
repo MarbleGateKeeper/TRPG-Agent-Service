@@ -46,6 +46,17 @@ class CardValidationCallback(Protocol):
     ) -> None: ...
 
 
+class CardFitnessCallback(Protocol):
+    def __call__(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str,
+        now: datetime,
+    ) -> None: ...
+
+
 def _detach(session, record):
     if record is not None:
         session.expunge(record)
@@ -440,6 +451,7 @@ class CardNodeStore:
         player_account_id: str,
         ready: bool,
         validate: CardValidationCallback | None = None,
+        check_fitness: CardFitnessCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -451,6 +463,7 @@ class CardNodeStore:
                 player_account_id=player_account_id,
             )
             set_seat_ready_state(session, table, seat, ready=ready, now=now)
+            scenario_version = None
             if ready and validate is not None:
                 scenario_version = session.get(
                     ScenarioVersionRecord,
@@ -464,6 +477,20 @@ class CardNodeStore:
                     list(scenario_version.rule_stack),
                     table_id=table.id,
                     seat_id=seat.id,
+                    now=now,
+                )
+            if ready and check_fitness is not None:
+                if scenario_version is None:
+                    scenario_version = session.get(
+                        ScenarioVersionRecord,
+                        table.scenario_version_id,
+                    )
+                if scenario_version is None:
+                    raise ValueError("not_found")
+                check_fitness(
+                    session,
+                    seat,
+                    scenario_version_id=scenario_version.id,
                     now=now,
                 )
             session.flush()
