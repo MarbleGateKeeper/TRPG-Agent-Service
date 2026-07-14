@@ -21,7 +21,14 @@ NOW = datetime(2046, 5, 6, tzinfo=UTC)
 _NO_VOCAB = object()
 
 
-def _persist_document(game, version_id: str, document: str, payload) -> None:
+def _persist_document(
+    game,
+    version_id: str,
+    document: str,
+    payload,
+    *,
+    document_role: str | None = None,
+) -> None:
     audience_by_key = (
         {key: ["service"] for key in payload} if isinstance(payload, dict) else {"$": ["service"]}
     )
@@ -30,6 +37,7 @@ def _persist_document(game, version_id: str, document: str, payload) -> None:
         document,
         payload,
         audience_by_key=audience_by_key,
+        document_role=document_role,
     )
 
 
@@ -210,6 +218,95 @@ def test_array_backed_catalog_matching_typeless_item_is_unknown(tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    ("first_payload", "second_payload"),
+    [
+        pytest.param(
+            {"first": {"id": "career.duplicate", "type": "career", "rank": 1}},
+            {"second": {"id": "career.duplicate", "type": "career", "rank": 2}},
+            id="object-object",
+        ),
+        pytest.param(
+            [{"id": "career.duplicate", "type": "career", "rank": 1}],
+            {"second": {"id": "career.duplicate", "type": "career", "rank": 2}},
+            id="array-object",
+        ),
+        pytest.param(
+            {"first": {"id": "career.duplicate", "type": "career", "rank": 1}},
+            [{"id": "career.duplicate", "type": "career", "rank": 2}],
+            id="object-array",
+        ),
+    ],
+)
+def test_duplicate_logical_id_within_one_version_is_unknown(
+    tmp_path,
+    first_payload,
+    second_payload,
+):
+    game = _game(tmp_path, min_players=1)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/first.json",
+        first_payload,
+    )
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/second.json",
+        second_payload,
+    )
+    _persist_registry(game, game.rule_v1_id, {"shape": {}})
+
+    with pytest.raises(ValueError, match="card_content_type_unknown"):
+        _validate(
+            game,
+            {"mechanics": [{"contentRef": "career.duplicate", "params": {}}]},
+            [game.rule_v1_id],
+        )
+
+
+def test_duplicate_logical_id_across_versions_uses_first_stack_match(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    alternate = game.library.create_content_package(
+        game.author_id,
+        name="Alternate Duplicate Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate_version = game.library.publish_content_package_version(
+        game.author_id,
+        alternate.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        [{"id": "career.shared", "type": "career", "rank": 2}],
+    )
+    _persist_document(
+        game,
+        alternate_version.id,
+        "content/careers.json",
+        [{"id": "career.shared", "type": "career", "rank": 0}],
+    )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        {"shape": {"fields": {"rank": {"type": "integer", "min": 1}}}},
+    )
+    sheet = {"mechanics": [{"contentRef": "career.shared", "params": {}}]}
+
+    _validate(game, sheet, [game.rule_v1_id, alternate_version.id])
+    with pytest.raises(ValueError, match="card_sheet_invalid"):
+        _validate(game, sheet, [alternate_version.id, game.rule_v1_id])
+
+
 def test_unresolved_reference_in_array_catalog_passes_without_registry(tmp_path):
     game = _game(tmp_path, min_players=1)
     _persist_document(
@@ -385,6 +482,63 @@ def test_canonical_manifest_loads_optional_package_local_vocab(tmp_path):
             {"mechanics": [{"contentRef": "career.outsider", "params": {}}]},
             [game.rule_v1_id],
         )
+
+
+def test_explicit_non_object_manifest_role_fails_open_once_and_readiness_commits(
+    tmp_path,
+):
+    game = _game(tmp_path, min_players=1)
+    table = _open_single_player_table(game)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "rules/custom-manifest.json",
+        ["RULE-MANIFEST-CANARY"],
+        document_role="rule-package-manifest",
+    )
+    _assigned_card(
+        game,
+        table,
+        {
+            "mechanics": [{"contentRef": "career.not-installed", "params": {}}],
+            "private": "CARD-SHEET-CANARY",
+        },
+    )
+    service = CardService(game.cards, game.tables_service, _validator(game))
+
+    ready = service.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert ready.ready is True
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_registry_invalid"
+    assert audit.payload == {
+        "ruleVersionId": game.rule_v1_id,
+        "reason": "rule_manifest_invalid",
+    }
+    assert "CANARY" not in json.dumps(audit.payload)
+
+
+def test_explicit_object_manifest_without_registry_remains_opted_out(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_single_player_table(game)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "rules/custom-manifest.json",
+        {"meta": {"id": game.rule_v1_id}},
+        document_role="rule-package-manifest",
+    )
+    _assigned_card(
+        game,
+        table,
+        {"mechanics": [{"contentRef": "career.not-installed", "params": {}}]},
+    )
+    service = CardService(game.cards, game.tables_service, _validator(game))
+
+    ready = service.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert ready.ready is True
+    assert PlayTableAuditStore(game.cards.engine).list_for_table(table.id) == []
 
 
 @pytest.mark.parametrize("unsafe_ref", ["/secret.json", "..\\secret.json", "../secret.json"])
@@ -610,6 +764,120 @@ def test_nested_corrupt_declaration_fails_open_once_and_readiness_commits(
     assert "CANARY" not in encoded
     assert "exception" not in encoded.casefold()
     assert "prompt" not in encoded.casefold()
+
+
+@pytest.mark.parametrize(
+    ("content_ref", "item_payload"),
+    [
+        pytest.param("career.not-installed", None, id="unresolved"),
+        pytest.param(
+            "career.typeless",
+            {"typeless": {"id": "career.typeless", "rank": 1}},
+            id="typeless",
+        ),
+    ],
+)
+def test_unknown_content_hard_gate_precedes_mixed_stack_corruption(
+    tmp_path,
+    content_ref,
+    item_payload,
+):
+    game = _game(tmp_path, min_players=1)
+    alternate = game.library.create_content_package(
+        game.author_id,
+        name="Valid Unrelated Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate_version = game.library.publish_content_package_version(
+        game.author_id,
+        alternate.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    if item_payload is not None:
+        _persist_document(
+            game,
+            game.rule_v1_id,
+            "content/careers.json",
+            item_payload,
+        )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        {"shape": {}},
+        content_schema_ref="../corrupt.json",
+    )
+    _persist_registry(game, alternate_version.id, {"shape": {}})
+    table = _open_single_player_table(
+        game,
+        rule_stack=[game.rule_v1_id, alternate_version.id],
+    )
+
+    with session_scope(game.cards.engine) as session:
+        with pytest.raises(ValueError, match="card_content_type_unknown"):
+            _validator(game).validate(
+                session,
+                {"mechanics": [{"contentRef": content_ref, "params": {}}]},
+                [game.rule_v1_id, alternate_version.id],
+                table_id=table.id,
+                seat_id=None,
+                now=NOW,
+            )
+
+    assert PlayTableAuditStore(game.cards.engine).list_for_table(table.id) == []
+
+
+def test_corrupt_registry_before_typed_item_owner_still_fails_open(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    alternate = game.library.create_content_package(
+        game.author_id,
+        name="Valid Later Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate_version = game.library.publish_content_package_version(
+        game.author_id,
+        alternate.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        {"watcher": {"id": "career.watcher", "type": "career", "rank": 1}},
+    )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        {"shape": {}},
+        content_schema_ref="../corrupt.json",
+    )
+    _persist_registry(game, alternate_version.id, {"shape": {}})
+    table = _open_single_player_table(
+        game,
+        rule_stack=[game.rule_v1_id, alternate_version.id],
+    )
+
+    _validate(
+        game,
+        {"mechanics": [{"contentRef": "career.watcher", "params": {}}]},
+        [game.rule_v1_id, alternate_version.id],
+        table_id=table.id,
+    )
+
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.payload == {
+        "ruleVersionId": game.rule_v1_id,
+        "reason": "content_schema_path_invalid",
+    }
 
 
 def test_first_valid_owner_is_not_bypassed_by_a_later_corrupt_registry(tmp_path):

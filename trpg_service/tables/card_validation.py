@@ -177,14 +177,17 @@ def _resolve_content_item(
     if not isinstance(content_ref, str) or not content_ref:
         raise CardMechanicsValidationError("card_content_type_unknown")
     for version_id in rule_stack:
+        matches = []
         for row in rows_by_version[version_id]:
             candidates = row.payload if isinstance(row.payload, list) else [row.payload]
             for candidate in candidates:
-                if not isinstance(candidate, dict) or candidate.get("id") != content_ref:
-                    continue
-                if isinstance(candidate.get("type"), str):
-                    return candidate
-                raise CardMechanicsValidationError("card_content_type_unknown")
+                if isinstance(candidate, dict) and candidate.get("id") == content_ref:
+                    matches.append(candidate)
+        if not matches:
+            continue
+        if len(matches) == 1 and isinstance(matches[0].get("type"), str):
+            return matches[0]
+        raise CardMechanicsValidationError("card_content_type_unknown")
     raise CardMechanicsValidationError("card_content_type_unknown")
 
 
@@ -200,6 +203,8 @@ def _registry_for_version(
     manifests = []
     for document in documents:
         payload = _reassemble(rows, document)
+        if document in role_documents and not isinstance(payload, dict):
+            return _CorruptRegistry("rule_manifest_invalid")
         if isinstance(payload, dict) and "contentSchema" in payload:
             manifests.append((document, payload))
     if not manifests:
