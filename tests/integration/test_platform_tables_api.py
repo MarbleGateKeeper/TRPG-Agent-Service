@@ -553,3 +553,69 @@ def test_scenario_payloads_expose_share_code_to_author_and_library(tmp_path):
         item for item in works.json()["scenarios"] if item["id"] == setup["scenario"].id
     )
     assert scenario["shareCode"] == setup["scenario"].share_code
+
+
+def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    player_client = setup["player_client"]
+    assert player_client.post(
+        f"/platform/api/tables/{table.id}/respond", json={"accept": True}
+    ).status_code == 200
+    card = setup["app"].state.card_service.create_card(
+        setup["player"].id,
+        series_id=setup["series"].id,
+        name="Tree Hero",
+        sheet={"resolve": 2},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+    nodes = player_client.get(f"/platform/api/tables/{table.id}/usable-nodes")
+    assert nodes.status_code == 200
+    root = next(item for item in nodes.json()["nodes"] if item["cardId"] == card.id)
+    entered = player_client.post(
+        f"/platform/api/tables/{table.id}/enter-with-node",
+        json={"nodeId": root["id"]},
+    )
+    assert entered.status_code == 200
+    revision = entered.json()["workingCopy"]["revision"]
+    edited = player_client.post(
+        f"/platform/api/tables/{table.id}/working-copy",
+        json={"sheet": {"resolve": 4}, "expectedRevision": revision},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["workingCopy"]["sheet"] == {"resolve": 4}
+    assert edited.json()["seat"]["ready"] is False
+    safety = player_client.post(
+        f"/platform/api/tables/{table.id}/safety", json={"text": "No spiders"}
+    )
+    assert safety.status_code == 200
+    assert player_client.get(f"/platform/api/tables/{table.id}/safety").json()["text"] == "No spiders"
+    console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
+    assert console.status_code == 200
+    assert console.json()["table"]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
+    merged = setup["host_client"].get(f"/platform/api/tables/{table.id}/safety-merged")
+    assert merged.status_code == 200
+    assert merged.json()["items"] == ["No spiders"]
+    assert "playerAccountId" not in merged.text
+    detail = setup["host_client"].get(
+        f"/platform/api/library/scenarios/{setup['scenario'].id}"
+    )
+    assert detail.status_code == 200
+    assert detail.json()["versions"][0]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
+
+
+def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    player_client = setup["player_client"]
+    outsider_client = setup["outsider_client"]
+    assert player_client.post(
+        f"/platform/api/tables/{table.id}/respond", json={"accept": True}
+    ).status_code == 200
+    assert player_client.get(f"/platform/api/tables/{table.id}/card-assist").json() == {
+        "messages": [],
+        "cardDraft": None,
+    }
+    assert outsider_client.get(f"/platform/api/tables/{table.id}/card-assist").status_code == 404
+    assert outsider_client.get(f"/platform/api/tables/{table.id}/safety").status_code == 404

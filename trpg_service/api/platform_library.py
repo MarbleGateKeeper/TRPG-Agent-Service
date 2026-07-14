@@ -42,13 +42,43 @@ def _scenario_summary(request: Request, record: ScenarioRecord) -> dict:
     }
 
 
-def _scenario_version_payload(record: ScenarioVersionRecord) -> dict:
+def _package_version_payload(request: Request, version_id: str) -> dict:
+    version = request.app.state.library_service.content_packages.get_version(version_id)
+    if version is None:
+        return {"id": version_id, "name": version_id, "version": None, "majorUpgrade": False}
+    package = request.app.state.library_service.content_packages.get(version.package_id)
+    return {
+        "id": version.id,
+        "packageId": version.package_id,
+        "name": package.name if package is not None else version.package_id,
+        "version": version.version,
+        "majorUpgrade": version.major_upgrade,
+        "preservePrevious": version.preserve_previous,
+    }
+
+
+def _scenario_version_payload(request: Request, record: ScenarioVersionRecord) -> dict:
+    rule_stack = [_package_version_payload(request, item) for item in record.rule_stack]
+    background_stack = [_package_version_payload(request, item) for item in record.background_stack]
     return {
         "id": record.id,
         "version": record.version,
         "artifactId": record.artifact_id,
         "ruleStack": record.rule_stack,
         "backgroundStack": record.background_stack,
+        "ruleStackPackages": rule_stack,
+        "backgroundStackPackages": background_stack,
+        "versionSpectrum": {
+            "scenarioVersion": {
+                "id": record.id,
+                "version": record.version,
+                "migrationNotes": record.migration_notes,
+                "majorUpgrade": record.major_upgrade,
+                "preservePrevious": record.preserve_previous,
+            },
+            "ruleStack": rule_stack,
+            "backgroundStack": background_stack,
+        },
         "minPlayers": record.min_players,
         "maxPlayers": record.max_players,
         "migrationNotes": record.migration_notes,
@@ -119,7 +149,7 @@ def get_scenario(scenario_id: str, request: Request, account: PlatformAccount):
             ]
     return {
         **_scenario_summary(request, record),
-        "versions": [_scenario_version_payload(version) for version in versions],
+        "versions": [_scenario_version_payload(request, version) for version in versions],
         "openableCanonNodes": openable_payload,
     }
 

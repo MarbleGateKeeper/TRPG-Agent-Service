@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
@@ -52,6 +52,51 @@ class FitnessOverrideRequest(BaseModel):
     seat_id: str = Field(alias="seatId", min_length=1)
 
 
+class NodeEntryRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId", min_length=1)
+
+
+class WorkingCopyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    sheet: dict
+    expected_revision: int | None = Field(default=None, alias="expectedRevision")
+
+
+class AdaptRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    sheet: dict
+    target_version_id: str = Field(alias="targetVersionId", min_length=1)
+    expected_revision: int | None = Field(default=None, alias="expectedRevision")
+
+
+class SafetyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    text: str | None = None
+    notes: str | None = None
+
+
+class CardAssistRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    text: str | None = None
+    message: str | None = None
+
+
+class ForkCardRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_card_id: str = Field(alias="sourceCardId", min_length=1)
+    series_id: str | None = Field(default=None, alias="seriesId")
+    rule_version_ref: str | None = Field(default=None, alias="ruleVersionRef")
+    name: str = Field(min_length=1, max_length=200)
+    sheet: dict
+
+
 class ConfigRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -92,13 +137,33 @@ def _raise_table_http_error(error: TableError) -> None:
 def _table_payload(request: Request, table: PlayTableRecord) -> dict:
     scenario = request.app.state.table_service._scenario_for_table(table)
     version = request.app.state.table_service.scenario_version_for_table(table)
+    rule_stack = [_package_version_payload(request, version_id) for version_id in version.rule_stack]
+    background_stack = [
+        _package_version_payload(request, version_id) for version_id in version.background_stack
+    ]
+    scenario_version = {
+        "id": version.id,
+        "version": version.version,
+        "migrationNotes": version.migration_notes,
+        "majorUpgrade": version.major_upgrade,
+        "preservePrevious": version.preserve_previous,
+    }
     return {
         "id": table.id,
         "groupId": table.group_id,
         "scenarioId": scenario.id,
         "scenarioName": scenario.name,
         "scenarioVersionId": table.scenario_version_id,
+        "scenarioVersion": scenario_version,
         "ruleStack": version.rule_stack,
+        "backgroundStack": version.background_stack,
+        "ruleStackPackages": rule_stack,
+        "backgroundStackPackages": background_stack,
+        "versionSpectrum": {
+            "scenarioVersion": scenario_version,
+            "ruleStack": rule_stack,
+            "backgroundStack": background_stack,
+        },
         "canonNodeId": table.canon_node_id,
         "hostAccountId": table.host_account_id,
         "hostPlays": table.host_plays,
@@ -127,6 +192,10 @@ def _seat_payload(request: Request, seat: PlayTableSeatRecord) -> dict:
         "cardId": seat.card_id,
         "cardName": card.name if card is not None else None,
         "ready": seat.ready,
+        "sourceNodeId": seat.source_node_id,
+        "workingRuleVersionRef": seat.working_rule_version_ref,
+        "workingRevision": seat.working_revision,
+        "workingContextRevision": seat.working_context_revision,
     }
 
 
@@ -139,6 +208,67 @@ def _card_payload(card: CharacterCardRecord) -> dict:
         "ruleVersionRef": card.rule_version_ref,
         "forkedFrom": card.forked_from,
         "retired": card.retired,
+    }
+
+
+def _package_version_payload(request: Request, version_id: str) -> dict:
+    version = request.app.state.library_service.content_packages.get_version(version_id)
+    if version is None:
+        return {"id": version_id, "name": version_id, "version": None, "majorUpgrade": False}
+    package = request.app.state.library_service.content_packages.get(version.package_id)
+    return {
+        "id": version.id,
+        "packageId": version.package_id,
+        "name": package.name if package is not None else version.package_id,
+        "version": version.version,
+        "majorUpgrade": version.major_upgrade,
+        "preservePrevious": version.preserve_previous,
+    }
+
+
+def _node_payload(request: Request, node, *, needs_adaptation: bool = False, card=None) -> dict:
+    if node is None:
+        return {}
+    if card is None:
+        card = request.app.state.character_card_store.get(node.card_id)
+    children = request.app.state.card_node_store.children_of(node.id)
+    return {
+        "id": node.id,
+        "cardId": node.card_id,
+        "cardName": card.name if card is not None else None,
+        "parentId": node.parent_id,
+        "kind": node.kind,
+        "sheet": node.sheet,
+        "ruleVersionRef": node.rule_version_ref,
+        "sourceTableId": node.source_table_id,
+        "experience": node.experience,
+        "needsAdaptation": needs_adaptation,
+        "isLeaf": not children,
+        "childIds": [child.id for child in children],
+    }
+
+
+def _working_copy_payload(request: Request, seat: PlayTableSeatRecord) -> dict | None:
+    if seat.source_node_id is None or seat.working_sheet is None:
+        return None
+    source = request.app.state.card_node_store.get(seat.source_node_id)
+    return {
+        "cardId": seat.card_id,
+        "sourceNodeId": seat.source_node_id,
+        "sourceNode": _node_payload(request, source) if source is not None else None,
+        "sheet": seat.working_sheet,
+        "ruleVersionRef": seat.working_rule_version_ref,
+        "revision": seat.working_revision,
+        "contextRevision": seat.working_context_revision,
+    }
+
+
+def _assist_message_payload(message) -> dict:
+    return {
+        "id": message.id,
+        "role": message.role,
+        "text": message.text,
+        "createdAt": message.created_at.isoformat(),
     }
 
 
@@ -217,13 +347,293 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
     table, seat = _participant_seat(request, table_id, account.id)
     try:
         cards = request.app.state.card_service.usable_cards(account.id, table.id)
+        usable_nodes = request.app.state.card_service.usable_nodes(account.id, table.id)
     except TableError as error:
         _raise_table_http_error(error)
     return {
         "table": _table_payload(request, table),
         "seat": _seat_payload(request, seat),
         "usableCards": [_card_payload(card) for card in cards],
+        "usableNodes": [
+            _node_payload(
+                request,
+                item.node,
+                needs_adaptation=item.needs_adaptation,
+                card=item.card,
+            )
+            for item in usable_nodes
+        ],
+        "workingCopy": _working_copy_payload(request, seat),
     }
+
+
+@router.get("/{table_id}/usable-nodes")
+def usable_nodes(table_id: str, request: Request, account: PlatformAccount):
+    table, seat = _participant_seat(request, table_id, account.id)
+    try:
+        nodes = request.app.state.card_service.usable_nodes(account.id, table.id)
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "table": _table_payload(request, table),
+        "seat": _seat_payload(request, seat),
+        "nodes": [
+            _node_payload(
+                request,
+                item.node,
+                needs_adaptation=item.needs_adaptation,
+                card=item.card,
+            )
+            for item in nodes
+        ],
+    }
+
+
+@router.post("/{table_id}/enter-with-node")
+def enter_with_node(
+    table_id: str,
+    payload: NodeEntryRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    _participant_seat(request, table_id, account.id)
+    try:
+        seat = request.app.state.card_service.enter_with_node(
+            account.id,
+            table_id,
+            payload.node_id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "seat": _seat_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat),
+    }
+
+
+@router.get("/{table_id}/working-copy")
+def read_working_copy(table_id: str, request: Request, account: PlatformAccount):
+    table, seat = _participant_seat(request, table_id, account.id)
+    if seat.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    return {
+        "table": _table_payload(request, table),
+        "seat": _seat_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat),
+    }
+
+
+@router.post("/{table_id}/working-copy")
+def update_working_copy(
+    table_id: str,
+    payload: WorkingCopyRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    _, current = _participant_seat(request, table_id, account.id)
+    if current.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    if payload.expected_revision is not None and payload.expected_revision != current.working_revision:
+        raise HTTPException(status_code=400, detail="card_working_copy_context_changed")
+    try:
+        seat = request.app.state.card_service.update_working_copy(
+            account.id,
+            table_id,
+            payload.sheet,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "seat": _seat_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat),
+    }
+
+
+@router.get("/{table_id}/upgrade-options")
+def upgrade_options(
+    table_id: str,
+    request: Request,
+    account: PlatformAccount,
+    target_version_id: str | None = Query(default=None, alias="targetVersionId"),
+):
+    table, seat = _participant_seat(request, table_id, account.id)
+    if seat.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    if seat.card_id is None:
+        raise HTTPException(status_code=400, detail="seat_working_copy_not_set")
+    version = request.app.state.table_service.scenario_version_for_table(table)
+    options = []
+    for version_id in version.rule_stack:
+        try:
+            chain = request.app.state.card_service.migration_chain(
+                account.id,
+                table_id,
+                seat.card_id,
+                version_id,
+            )
+        except TableError as error:
+            if error.reason == "card_upgrade_target_invalid":
+                continue
+            _raise_table_http_error(error)
+        options.append({"targetVersion": _package_version_payload(request, version_id), "migrationChain": chain})
+    selected = next((item for item in options if item["targetVersion"]["id"] == target_version_id), None)
+    return {
+        "options": options,
+        "targetVersion": selected["targetVersion"] if selected else None,
+        "migrationChain": selected["migrationChain"] if selected else None,
+        "workingRevision": seat.working_revision,
+    }
+
+
+@router.post("/{table_id}/adapt")
+def adapt_working_copy(
+    table_id: str,
+    payload: AdaptRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    _, current = _participant_seat(request, table_id, account.id)
+    if current.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    if payload.expected_revision is not None and payload.expected_revision != current.working_revision:
+        raise HTTPException(status_code=400, detail="card_adaptation_context_changed")
+    if current.card_id is None:
+        raise HTTPException(status_code=400, detail="seat_working_copy_not_set")
+    try:
+        chain = request.app.state.card_service.migration_chain(
+            account.id,
+            table_id,
+            current.card_id,
+            payload.target_version_id,
+        )
+        seat = request.app.state.card_service.adapt_working_copy(
+            account.id,
+            table_id,
+            payload.sheet,
+            payload.target_version_id,
+            now=platform_now(request),
+            expected_card_id=current.card_id,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "seat": _seat_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat),
+        "targetVersion": _package_version_payload(request, payload.target_version_id),
+        "migrationChain": chain,
+    }
+
+
+@router.post("/{table_id}/upgrade-card")
+def upgrade_card(
+    table_id: str,
+    payload: AdaptRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    # Keep the old noun as a compatibility alias while adaptation is the primary path.
+    return adapt_working_copy(table_id, payload, request, account)
+
+
+@router.post("/{table_id}/safety")
+def save_safety(table_id: str, payload: SafetyRequest, request: Request, account: PlatformAccount):
+    text = payload.text if payload.text is not None else payload.notes
+    try:
+        seat = request.app.state.table_service.set_safety_notes(
+            account.id,
+            table_id,
+            text,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {"seatId": seat.id, "text": seat.safety_notes, "notes": seat.safety_notes}
+
+
+@router.get("/{table_id}/safety")
+def read_safety(table_id: str, request: Request, account: PlatformAccount):
+    _, seat = _participant_seat(request, table_id, account.id)
+    if seat.player_account_id != account.id:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"seatId": seat.id, "text": seat.safety_notes, "notes": seat.safety_notes}
+
+
+@router.get("/{table_id}/safety-merged")
+def safety_merged(table_id: str, request: Request, account: PlatformAccount):
+    try:
+        entries = request.app.state.table_service.merged_safety_view(account.id, table_id)
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {"items": entries, "entries": entries}
+
+
+@router.get("/{table_id}/card-assist")
+def card_assist_history(table_id: str, request: Request, account: PlatformAccount):
+    try:
+        history = request.app.state.card_assist_service.history(account.id, table_id)
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "messages": [_assist_message_payload(message) for message in history.messages],
+        "cardDraft": history.card_draft,
+    }
+
+
+@router.post("/{table_id}/card-assist")
+async def card_assist_send(
+    table_id: str,
+    payload: CardAssistRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    text = payload.text if payload.text is not None else payload.message
+    if text is None:
+        raise HTTPException(status_code=400, detail="invalid_card_assist_message")
+    try:
+        reply = await request.app.state.card_assist_service.send(
+            account.id,
+            table_id,
+            text,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "message": _assist_message_payload(reply.message),
+        "text": reply.text,
+        "cardDraft": reply.card_draft,
+    }
+
+
+@router.post("/{table_id}/fork-card", status_code=status.HTTP_201_CREATED)
+def fork_card(
+    table_id: str,
+    payload: ForkCardRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    table, _ = _participant_seat(request, table_id, account.id)
+    scenario = request.app.state.table_service._scenario_for_table(table)
+    version = request.app.state.table_service.scenario_version_for_table(table)
+    series_id = payload.series_id if payload.series_id is not None else scenario.series_id
+    rule_version_ref = payload.rule_version_ref
+    if rule_version_ref is None and version.rule_stack:
+        rule_version_ref = version.rule_stack[0]
+    try:
+        card = request.app.state.card_service.fork_card(
+            account.id,
+            payload.source_card_id,
+            series_id=series_id,
+            rule_version_ref=rule_version_ref,
+            name=payload.name,
+            sheet=payload.sheet,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {"card": _card_payload(card), "forkedFrom": card.forked_from}
 
 
 @router.post("/{table_id}/cards", status_code=status.HTTP_201_CREATED)
