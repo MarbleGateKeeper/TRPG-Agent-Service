@@ -34,6 +34,11 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.doesNotMatch(tablesSource, /fitnessIssues\.length === 0/);
   assert.match(tablesSource, /nextPreparation\?\.seat\.fitnessBlocked/);
   assert.match(tablesSource, /setFitnessIssues\(nextPreparation\?\.seat\.fitnessBlocked/);
+  assert.match(tablesSource, /sendCardAssist\(tableId, copy\.adaptationPrompt, \{ targetVersionId, expectedRevision: workingCopy\.revision \}\)/);
+  assert.match(tablesSource, /packageVersionLabel\(entry\.name, entry\.version, entry\.majorUpgrade\)/);
+  assert.doesNotMatch(tablesSource, /\$\{entry\.name\} v\$\{entry\.version/);
+  assert.match(apiSource, /targetVersionId/);
+  assert.match(apiSource, /expectedRevision/);
   assert.match(worksSource, /versionSpectrum/);
   assert.match(authorApiSource, /versionSpectrum/);
   for (const literal of ["Pinned version spectrum", "Scenario v", " · major"]) {

@@ -209,8 +209,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   }
 
   async function proposeAdaptation() {
-    if (!tableId || !targetVersionId) return;
-    if (await run(() => platformTables.sendCardAssist(tableId, copy.adaptationPrompt))) {
+    const workingCopy = preparation?.workingCopy;
+    if (!tableId || !targetVersionId || !workingCopy) return;
+    if (await run(() => platformTables.sendCardAssist(tableId, copy.adaptationPrompt, { targetVersionId, expectedRevision: workingCopy.revision }))) {
       const history = await platformTables.cardAssistHistory(tableId);
       setAssistMessages(history.messages);
       if (history.cardDraft) {
@@ -330,9 +331,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             </article>
             <article className="platform-table-card platform-form">
               <h2>{copy.adaptationTitle}</h2>
-              <label className="platform-field"><span>{copy.targetVersion}</span><select disabled={busy || !preparation.workingCopy} onChange={(event) => void loadMigration(event.target.value)} value={targetVersionId}><option value="">{copy.chooseTargetVersion}</option>{preparation.table.ruleStackPackages.map((entry) => <option key={entry.id} value={entry.id}>{`${entry.name} v${entry.version ?? "?"}`}</option>)}</select></label>
+              <label className="platform-field"><span>{copy.targetVersion}</span><select disabled={busy || !preparation.workingCopy} onChange={(event) => void loadMigration(event.target.value)} value={targetVersionId}><option value="">{copy.chooseTargetVersion}</option>{preparation.table.ruleStackPackages.map((entry) => <option key={entry.id} value={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</option>)}</select></label>
               {migrationSteps.length ? <ol className="platform-migration-list">{migrationSteps.map((step) => <li key={step.version}>{`${copy.versionLabel(step.version)} · ${step.migrationNotes || copy.noMigrationNotes}`}</li>)}</ol> : null}
-              <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || !preparation.workingCopy} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
+              <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId || !preparation.workingCopy} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || !preparation.workingCopy} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
               <p>{copy.adaptationBusyGuard}</p>
             </article>
             <article className="platform-table-card platform-form">

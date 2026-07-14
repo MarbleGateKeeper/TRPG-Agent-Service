@@ -129,6 +129,11 @@ export type CardAssistHistory = {
   cardDraft: Record<string, unknown> | null;
 };
 
+export type CardAssistTarget = {
+  targetVersionId: string;
+  expectedRevision: number;
+};
+
 export type StartResult = {
   id: string;
   status: TableStatus;
@@ -216,8 +221,8 @@ export function cardAssistHistory(tableId: string): Promise<CardAssistHistory> {
   return request(`/platform/api/tables/${encodeURIComponent(tableId)}/card-assist`);
 }
 
-export function sendCardAssist(tableId: string, text: string): Promise<{ message: CardAssistMessage; text: string; cardDraft: Record<string, unknown> | null }> {
-  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/card-assist`, { text });
+export function sendCardAssist(tableId: string, text: string, target?: CardAssistTarget): Promise<{ message: CardAssistMessage; text: string; cardDraft: Record<string, unknown> | null }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/card-assist`, target ? { text, ...target } : { text });
 }
 
 export function forkCard(tableId: string, payload: { sourceCardId: string; seriesId?: string | null; ruleVersionRef?: string | null; name: string; sheet: Record<string, unknown> }): Promise<{ card: CharacterCard; forkedFrom: string | null }> {
