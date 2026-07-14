@@ -91,12 +91,14 @@ class TableDeadlineScheduler:
             self.notifier.group(table.id, table.group_id, message)
             return
 
-        halfway_at = table.created_at + ((table.deadline_at - table.created_at) / 2)
+        created_at = self._storage_time(table.created_at)
+        deadline_at = self._storage_time(table.deadline_at)
+        halfway_at = created_at + ((deadline_at - created_at) / 2)
         if table.halfway_reminded_at is None and effective_now >= halfway_at:
             self.tables.touch_reminders(table.id, halfway_at=now, now=now)
             self._notify_unready(table.id, table_halfway_reminder(table.id))
 
-        final_at = table.deadline_at - FINAL_REMINDER_WINDOW
+        final_at = deadline_at - FINAL_REMINDER_WINDOW
         if table.final_reminded_at is None and effective_now >= final_at:
             self.tables.touch_reminders(table.id, final_at=now, now=now)
             self._notify_unready(table.id, table_final_reminder(table.id))

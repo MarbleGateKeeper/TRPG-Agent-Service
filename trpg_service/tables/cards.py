@@ -10,6 +10,7 @@ from trpg_service.storage.models import (
     CharacterCardRecord,
     PlayTableSeatRecord,
 )
+from trpg_service.tables.card_sheet import validate_card_sheet_size
 from trpg_service.tables.service import TableError, TableService
 
 
@@ -122,7 +123,7 @@ class CardService:
         table = self.table_service.tables.get(table_id)
         if table is None:
             raise TableError("not_found")
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         version = self.table_service.scenario_version_for_table(table)
         usable = []
         for card in self.cards.list_for_owner_series(player_account_id, scenario.series_id):
@@ -151,7 +152,7 @@ class CardService:
         table = self.table_service.tables.get(table_id)
         if table is None:
             raise TableError("not_found")
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         version = self.table_service.scenario_version_for_table(table)
         return [
             card
@@ -175,7 +176,7 @@ class CardService:
         card = self.cards.get(node.card_id) if node is not None else None
         if card is None or card.owner_account_id != player_account_id or card.retired:
             raise TableError("card_not_usable")
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         if card.series_id != scenario.series_id:
             raise TableError("card_not_usable")
         version = self.table_service.scenario_version_for_table(table)
@@ -205,6 +206,7 @@ class CardService:
         table, seat = self._accepted_seat(player_account_id, table_id)
         if not isinstance(sheet, dict):
             raise TableError("invalid_card_sheet")
+        validate_card_sheet_size(sheet)
         if seat.source_node_id is None or seat.working_sheet is None:
             raise TableError("seat_working_copy_not_set")
         try:
@@ -272,6 +274,7 @@ class CardService:
         )
         if not isinstance(sheet, dict):
             raise TableError("invalid_card_sheet")
+        validate_card_sheet_size(sheet)
         if current.package_id != target.package_id:
             raise TableError("card_adaptation_package_mismatch")
         try:
@@ -350,7 +353,7 @@ class CardService:
         card = self.cards.get(card_id)
         if card is None or card.owner_account_id != player_account_id or card.retired:
             raise TableError("card_not_usable")
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         if card.series_id != scenario.series_id:
             raise TableError("card_not_usable")
         version = self.table_service.scenario_version_for_table(table)
@@ -426,6 +429,7 @@ class CardService:
             raise TableError("invalid_card_name")
         if not isinstance(sheet, dict):
             raise TableError("invalid_card_sheet")
+        validate_card_sheet_size(sheet)
         if series_id is not None and self.table_service.library.series.get(series_id) is None:
             raise TableError("series_not_found")
         if rule_version_ref is not None:
@@ -475,7 +479,7 @@ class CardService:
             or seat.working_rule_version_ref is None
         ):
             raise TableError("card_not_usable")
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         if card.series_id != scenario.series_id:
             raise TableError("card_not_usable")
         scenario_version = self.table_service.scenario_version_for_table(table)

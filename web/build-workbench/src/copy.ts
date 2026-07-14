@@ -278,6 +278,7 @@ export const workbenchCopy = {
         cardVersionMismatch: "角色卡规则版本不匹配；升卡向导将在下一期提供。",
         inviteNotAccepted: "请先接受邀请，再选择或创建角色卡。",
         groupConflict: "本群已有进行中或挂起的桌。",
+        invalidTableTransition: "这张桌的当前状态不允许执行该操作，请刷新桌信息后重试。",
         notReady: "仍有玩家未接受邀请、未选卡或未就绪。",
         tableFull: "这张桌已达到剧本人数上限。",
         cardUnfit: "卡面设定检查未通过,请修改后重试。",

@@ -869,6 +869,112 @@ def test_card_assist_fork_and_adaptation_routes_preserve_contracts(tmp_path):
     assert setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet == source_before
 
 
+def test_card_sheet_limit_covers_create_working_copy_adapt_upgrade_and_fork(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    client = setup["player_client"]
+    assert client.post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    ).status_code == 200
+
+    def sheet_with_size(byte_size: int) -> dict:
+        empty_size = len(
+            json.dumps(
+                {"text": ""},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        content_size = byte_size - empty_size
+        sheet = {"text": "界" * (content_size // 3) + "x" * (content_size % 3)}
+        assert len(
+            json.dumps(sheet, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ) == byte_size
+        return sheet
+
+    boundary_sheet = sheet_with_size(64 * 1024)
+    oversized_sheet = sheet_with_size((64 * 1024) + 1)
+    created = client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Boundary Hero",
+            "sheet": boundary_sheet,
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
+    rejected_create = client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Oversized Hero",
+            "sheet": oversized_sheet,
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert rejected_create.status_code == 400
+    assert rejected_create.json() == {"detail": "card_sheet_too_large"}
+
+    card_id = created.json()["card"]["id"]
+    write_cases = [
+        (
+            "working-copy",
+            lambda sheet, revision: {
+                "sheet": sheet,
+                "expectedRevision": revision,
+            },
+        ),
+        (
+            "adapt",
+            lambda sheet, revision: {
+                "sheet": sheet,
+                "targetVersionId": setup["rule_v1"].id,
+                "expectedRevision": revision,
+            },
+        ),
+        (
+            "upgrade-card",
+            lambda sheet, revision: {
+                "cardId": card_id,
+                "sheet": sheet,
+                "targetVersionId": setup["rule_v1"].id,
+                "expectedRevision": revision,
+            },
+        ),
+    ]
+    revision = created.json()["seat"]["workingRevision"]
+    for endpoint, payload in write_cases:
+        accepted = client.post(
+            f"/platform/api/tables/{table.id}/{endpoint}",
+            json=payload(boundary_sheet, revision),
+        )
+        assert accepted.status_code == 200
+        revision = accepted.json()["workingCopy"]["revision"]
+        rejected = client.post(
+            f"/platform/api/tables/{table.id}/{endpoint}",
+            json=payload(oversized_sheet, revision),
+        )
+        assert rejected.status_code == 400
+        assert rejected.json() == {"detail": "card_sheet_too_large"}
+
+    fork_payload = {
+        "sourceCardId": card_id,
+        "name": "Boundary Fork",
+        "sheet": boundary_sheet,
+    }
+    accepted_fork = client.post(
+        f"/platform/api/tables/{table.id}/fork-card",
+        json=fork_payload,
+    )
+    assert accepted_fork.status_code == 201
+    rejected_fork = client.post(
+        f"/platform/api/tables/{table.id}/fork-card",
+        json={**fork_payload, "name": "Oversized Fork", "sheet": oversized_sheet},
+    )
+    assert rejected_fork.status_code == 400
+    assert rejected_fork.json() == {"detail": "card_sheet_too_large"}
+
+
 def test_targeted_card_assist_injects_server_recomputed_migration_context(tmp_path):
     setup = _setup(tmp_path, fake_build_response="A concise adaptation guide.")
     app = setup["app"]

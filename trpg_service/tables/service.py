@@ -416,7 +416,7 @@ class TableService:
             raise TableError("group_active_table_conflict")
         # 定向群授权必须在目标群依然成立,否则迁群成为授权旁路(验收 M3)。
         host = self.accounts.get_by_id(actor_account_id)
-        scenario = self._scenario_for_table(table)
+        scenario = self.scenario_for_table(table)
         if host is None:
             raise TableError("not_found")
         try:
@@ -454,7 +454,7 @@ class TableService:
         table: PlayTableRecord,
         node_id: str | None | object,
     ) -> str | None:
-        scenario = self._scenario_for_table(table)
+        scenario = self.scenario_for_table(table)
         if scenario.series_id is None:
             if node_id is not None:
                 raise TableError("invalid_canon_node")
@@ -466,7 +466,7 @@ class TableService:
             raise TableError("invalid_canon_node")
         return node.id
 
-    def _scenario_for_table(self, table: PlayTableRecord) -> ScenarioRecord:
+    def scenario_for_table(self, table: PlayTableRecord) -> ScenarioRecord:
         version = self.library.scenarios.get_version(table.scenario_version_id)
         scenario = self.library.scenarios.get(version.scenario_id) if version else None
         if scenario is None:

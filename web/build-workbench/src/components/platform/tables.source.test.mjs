@@ -52,6 +52,9 @@ test("table pages migrate 401 to logout and split non-401 reason copy", () => {
   }
   assert.match(tablesSource, /card_version_mismatch/);
   assert.match(consoleSource, /group_active_table_conflict/);
+  assert.match(consoleSource, /cause\.message === "invalid_table_transition"/);
+  assert.match(consoleSource, /copy\.errors\.invalidTableTransition/);
+  assert.match(copySource, /invalidTableTransition:/);
 });
 
 test("platform table API client covers every Phase 3a endpoint", () => {

@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
@@ -153,6 +154,31 @@ def test_startup_scan_past_hard_deadline_only_archives_and_notifies_cancel(tmp_p
     assert player.id not in {event[1] for event in notifier.private_events}
     assert len(notifier.group_events) == 1
     assert "自动取消" in notifier.group_events[0][2]
+
+
+@pytest.mark.parametrize(
+    "tick_now",
+    [
+        NOW + timedelta(days=6),
+        (NOW + timedelta(days=6)).replace(tzinfo=None),
+    ],
+    ids=["aware-clock", "naive-clock"],
+)
+def test_halfway_and_final_comparisons_normalize_storage_time(tmp_path, tick_now):
+    _, _, tables, _, table, _, _, _, notifier, scheduler = _scheduled_table(
+        tmp_path,
+        suffix=f"normalization-{tick_now.tzinfo is not None}",
+    )
+    table.created_at = NOW
+    table.deadline_at = NOW + timedelta(days=7)
+    table.hard_deadline_at = NOW + timedelta(days=14)
+
+    scheduler._tick_table(table, tick_now, scheduler._storage_time(tick_now))
+
+    updated = tables.get(table.id)
+    assert updated.halfway_reminded_at is not None
+    assert updated.final_reminded_at is not None
+    assert len(notifier.private_events) == 4
 
 
 def test_ready_active_and_cancelled_tables_are_not_scheduled(tmp_path):

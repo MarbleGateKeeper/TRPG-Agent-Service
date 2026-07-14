@@ -155,7 +155,7 @@ def _raise_table_http_error(error: TableError) -> None:
 
 
 def _table_payload(request: Request, table: PlayTableRecord) -> dict:
-    scenario = request.app.state.table_service._scenario_for_table(table)
+    scenario = request.app.state.table_service.scenario_for_table(table)
     version = request.app.state.table_service.scenario_version_for_table(table)
     rule_stack = [_package_version_payload(request, version_id) for version_id in version.rule_stack]
     background_stack = [
@@ -726,7 +726,7 @@ def fork_card(
     account: PlatformAccount,
 ):
     table, _ = _participant_seat(request, table_id, account.id)
-    scenario = request.app.state.table_service._scenario_for_table(table)
+    scenario = request.app.state.table_service.scenario_for_table(table)
     version = request.app.state.table_service.scenario_version_for_table(table)
     series_id = payload.series_id if payload.series_id is not None else scenario.series_id
     rule_version_ref = payload.rule_version_ref
@@ -757,7 +757,7 @@ def create_card(
     table, seat = _participant_seat(request, table_id, account.id)
     if seat.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
-    scenario = request.app.state.table_service._scenario_for_table(table)
+    scenario = request.app.state.table_service.scenario_for_table(table)
     version = request.app.state.table_service.scenario_version_for_table(table)
     if not _rule_ref_matches(payload.rule_version_ref, version.rule_stack):
         raise HTTPException(status_code=400, detail="card_version_mismatch")
@@ -890,7 +890,7 @@ async def invite(
             payload.qq_user_id,
             now=platform_now(request),
         )
-        scenario = request.app.state.table_service._scenario_for_table(table)
+        scenario = request.app.state.table_service.scenario_for_table(table)
     except TableError as error:
         _raise_table_http_error(error)
     message = table_invite_private_message(

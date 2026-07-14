@@ -42,6 +42,9 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
       if (cause.message === "group_active_table_conflict") {
         return copy.errors.groupConflict;
       }
+      if (cause.message === "invalid_table_transition") {
+        return copy.errors.invalidTableTransition;
+      }
       if (cause.message === "table_not_ready") {
         return copy.errors.notReady;
       }

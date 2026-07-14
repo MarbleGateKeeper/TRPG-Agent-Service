@@ -533,7 +533,7 @@ class FloorRuntime:
                     argument,
                     now=self._platform_now(),
                 )
-                scenario = self.table_service._scenario_for_table(table)
+                scenario = self.table_service.scenario_for_table(table)
             except TableError as exc:
                 return self._group_message(
                     event.group_id,
@@ -578,7 +578,7 @@ class FloorRuntime:
                     target_qq,
                     now=self._platform_now(),
                 )
-                scenario = self.table_service._scenario_for_table(table)
+                scenario = self.table_service.scenario_for_table(table)
             except TableError as exc:
                 return self._group_message(
                     event.group_id,
@@ -680,9 +680,11 @@ class FloorRuntime:
         for table in self.table_service.tables.list_by_group(group_id):
             if table.status not in {"preparing", "ready", "active", "suspended"}:
                 continue
-            scenario = self.table_service._scenario_for_table(table)
+            scenario = self.table_service.scenario_for_table(table)
             seats = []
             for seat in self.table_service.seats.seats_for(table.id):
+                if seat.invite_status == "removed":
+                    continue
                 account = self.table_service.accounts.get_by_id(seat.player_account_id)
                 seats.append(
                     {

@@ -191,6 +191,43 @@ def test_invite_auto_provisions_target_and_includes_credentials_and_disclosure(t
     ).reachable is True
 
 
+def test_table_status_hides_removed_seats_and_preserves_other_states(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    table = client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    removed = client.app.state.table_service.invite(
+        host.id,
+        table.id,
+        player.qq_user_id,
+        now=NOW,
+    )
+    client.app.state.play_table_seat_store.remove(removed.seat.id, now=NOW)
+    client.app.state.table_service.invite(
+        host.id,
+        table.id,
+        "60004",
+        now=NOW,
+    )
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=9, user_id=60002, text="/桌况")
+        )
+        response = websocket.receive_json()
+
+    message = response["params"]["message"]
+    assert response["action"] == "send_group_msg"
+    assert "60002" in message
+    assert "60004" in message
+    assert "60003" not in message
+    assert "已接受" in message
+    assert "待回应" in message
+
+
 @pytest.mark.parametrize(
     "private_result",
     [None, DispatchResult(False, "private_unreachable")],

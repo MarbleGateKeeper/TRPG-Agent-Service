@@ -14,6 +14,7 @@ from trpg_service.floor.commands import (
     is_unknown_slash,
     queue_text_for_pacing,
 )
+from trpg_service.texts import TABLE_GENERIC_FAILURE, table_command_error_message
 
 
 @pytest.mark.parametrize(
@@ -93,6 +94,13 @@ def test_table_group_commands_have_a_distinct_classification(text):
     assert is_table_group_command(text) is True
     assert classify_command(text).kind == CommandKind.TABLE_GROUP
     assert is_unknown_slash(text) is False
+
+
+def test_invalid_table_transition_has_specific_user_copy():
+    message = table_command_error_message("invalid_table_transition")
+
+    assert message != TABLE_GENERIC_FAILURE
+    assert "状态" in message
 
 
 def test_ordinary_text_untouched():

@@ -115,6 +115,7 @@ TABLE_ERROR_MESSAGES = {
     "account_not_found": "请先在白名单群里发一句话开通账号。",
     "group_active_table_conflict": "本群已有进行中或挂起的桌，暂时不能开始另一桌。",
     "group_not_whitelisted": "这个群未开通黑门服务。",
+    "invalid_table_transition": "这张桌的当前状态不允许执行该操作，请刷新桌况后重试。",
     "invalid_qq_user_id": TABLE_INVITE_TARGET_REQUIRED,
     "no_openable_node": "这个系列暂时没有可开桌的正史节点。",
     "scenario_not_found": "没有找到这个剧本码,或你没有在本群开它的授权。",

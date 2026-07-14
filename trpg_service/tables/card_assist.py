@@ -419,7 +419,7 @@ class CardAssistService:
         adaptation_context: CardAssistAdaptationContext | None = None,
     ) -> str:
         version = self.table_service.scenario_version_for_table(table)
-        scenario = self.table_service._scenario_for_table(table)
+        scenario = self.table_service.scenario_for_table(table)
         current_sheet = _seat_card_sheet(seat)
         if current_sheet is None and seat.card_id and self.table_service.cards is not None:
             card = self.table_service.cards.get(seat.card_id)

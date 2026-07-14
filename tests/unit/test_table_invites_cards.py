@@ -225,6 +225,21 @@ def test_invites_close_after_start_or_cancel_and_only_host_can_manage(tmp_path):
         game.tables_service.invite(game.host_id, table.id, "40007", now=NOW)
 
 
+def test_scenario_for_table_is_public_without_private_alias(tmp_path):
+    game = _game(tmp_path)
+    table = game.tables_service.open_table(
+        game.host_id,
+        "group-1",
+        game.scenario_code,
+        now=NOW,
+    )
+
+    scenario = game.tables_service.scenario_for_table(table)
+
+    assert scenario.share_code == game.scenario_code
+    assert not hasattr(game.tables_service, "_scenario_for_table")
+
+
 def test_minimal_cards_filter_versions_assign_and_drive_ready_state(tmp_path):
     game = _game(tmp_path)
     table = game.tables_service.open_table(
