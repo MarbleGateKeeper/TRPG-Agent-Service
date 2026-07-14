@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Protocol
 
 from trpg_service.storage.cards import CharacterCardStore
-from trpg_service.storage.models import CharacterCardRecord
+from trpg_service.storage.models import CharacterCardRecord, PlayTableRecord
 from trpg_service.tables.service import TableError, TableService
 
 
@@ -197,15 +197,8 @@ class CardService:
         now: datetime,
     ):
         table, seat = self._accepted_seat(player_account_id, table_id)
-        card = self.cards.get(card_id)
-        if card is None or card.owner_account_id != player_account_id or card.retired:
-            raise TableError("card_not_usable")
-        scenario = self.table_service._scenario_for_table(table)
-        if card.series_id != scenario.series_id:
-            raise TableError("card_not_usable")
-        version = self.table_service.scenario_version_for_table(table)
-        if not self._rule_matches(card, version.rule_stack):
-            raise TableError("card_version_mismatch")
+        card = self._usable_card_for_table(player_account_id, table, card_id)
+        self._validate_sheet(card.sheet, card.rule_version_ref)
         assigned = self.table_service.seats.assign_card(seat.id, card.id, now=now)
         self.table_service.sync_readiness(table.id, now=now)
         return assigned
@@ -221,9 +214,37 @@ class CardService:
         table, seat = self._accepted_seat(player_account_id, table_id)
         if ready and seat.card_id is None:
             raise TableError("card_required")
+        if ready:
+            card = self._usable_card_for_table(
+                player_account_id,
+                table,
+                seat.card_id,
+            )
+            self._validate_sheet(card.sheet, card.rule_version_ref)
         updated = self.table_service.seats.set_ready(seat.id, ready, now=now)
         self.table_service.sync_readiness(table.id, now=now)
         return updated
+
+    def _validate_sheet(self, sheet: dict, rule_version_ref: str | None) -> None:
+        if self.validator is not None and rule_version_ref is not None:
+            self.validator.validate(sheet, rule_version_ref)
+
+    def _usable_card_for_table(
+        self,
+        player_account_id: str,
+        table: PlayTableRecord,
+        card_id: str,
+    ) -> CharacterCardRecord:
+        card = self.cards.get(card_id)
+        if card is None or card.owner_account_id != player_account_id or card.retired:
+            raise TableError("card_not_usable")
+        scenario = self.table_service._scenario_for_table(table)
+        if card.series_id != scenario.series_id:
+            raise TableError("card_not_usable")
+        version = self.table_service.scenario_version_for_table(table)
+        if not self._rule_matches(card, version.rule_stack):
+            raise TableError("card_version_mismatch")
+        return card
 
     def _accepted_seat(self, player_account_id: str, table_id: str):
         table = self.table_service.tables.get(table_id)
