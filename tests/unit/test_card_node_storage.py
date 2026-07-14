@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import JSON, String, inspect
+from sqlalchemy import JSON, String, event, inspect
 from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage import cards as cards_storage
@@ -117,6 +117,55 @@ def test_creating_a_card_atomically_creates_a_deep_copied_root_node(tmp_path):
         "stats": {"resolve": 4},
         "tags": ["patient"],
     }
+
+
+def test_card_identity_rolls_back_when_root_node_insert_fails(tmp_path, monkeypatch):
+    storage = _storage(tmp_path)
+    nodes = cards_storage.CardNodeStore(storage["engine"])
+    card_id = "card_atomic_failure"
+    node_id = "cnd_atomic_failure"
+    original_new_id = models.new_id
+    attempted_root_inserts = []
+
+    def fixed_new_id(prefix: str) -> str:
+        if prefix == "card":
+            return card_id
+        if prefix == "cnd":
+            return node_id
+        return original_new_id(prefix)
+
+    def fail_root_insert(
+        connection,
+        cursor,
+        statement,
+        parameters,
+        context,
+        executemany,
+    ) -> None:
+        if statement.lstrip().upper().startswith("INSERT INTO CARD_NODES"):
+            attempted_root_inserts.append(statement)
+            raise RuntimeError("injected_card_node_insert_failure")
+
+    monkeypatch.setattr(models, "new_id", fixed_new_id)
+    event.listen(storage["engine"], "before_cursor_execute", fail_root_insert)
+    try:
+        with pytest.raises(RuntimeError, match="injected_card_node_insert_failure"):
+            storage["cards"].create(
+                owner_account_id=storage["player"].id,
+                series_id=None,
+                name="Rollback",
+                sheet={"role": "witness"},
+                rule_version_ref=None,
+                forked_from=None,
+                now=NOW + timedelta(minutes=2),
+            )
+    finally:
+        event.remove(storage["engine"], "before_cursor_execute", fail_root_insert)
+
+    assert len(attempted_root_inserts) == 1
+    assert storage["cards"].get(card_id) is None
+    assert nodes.get(node_id) is None
+    assert nodes.tree_for_card(card_id) == []
 
 
 def test_create_root_supports_legacy_identity_rows_and_rejects_duplicates(tmp_path):
@@ -305,6 +354,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     seat = storage["seat"]
     card = storage["first_card"]
     root = nodes.tree_for_card(card.id)[0]
+    memorial_node_ids = [node.id for node in nodes.tree_for_card(card.id)]
     seats.assign_card(seat.id, card.id, now=NOW)
     seats.set_ready(seat.id, True, now=NOW)
     working_sheet = {"stats": {"resolve": 4}, "notes": ["prepared"]}
@@ -330,6 +380,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
         "stats": {"resolve": 4},
         "notes": ["prepared"],
     }
+    assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
 
     seats.set_ready(seat.id, True, now=NOW + timedelta(minutes=2))
     updated = seats.update_working_copy(
@@ -341,6 +392,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     assert updated.source_node_id == root.id
     assert updated.working_sheet == {"stats": {"resolve": 5}}
     assert updated.ready is False
+    assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
 
     seats.set_ready(seat.id, True, now=NOW + timedelta(minutes=4))
     cleared = seats.clear_working_copy(seat.id, now=NOW + timedelta(minutes=5))
@@ -348,6 +400,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     assert cleared.working_sheet is None
     assert cleared.working_rule_version_ref is None
     assert cleared.ready is False
+    assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
     with pytest.raises(ValueError, match="seat_working_copy_not_set"):
         seats.update_working_copy(
             seat.id,
@@ -355,6 +408,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
             rule_version_ref=None,
             now=NOW + timedelta(minutes=6),
         )
+    assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
 
 
 def test_seat_working_copy_requires_a_source_node_from_the_assigned_card(tmp_path):
