@@ -75,6 +75,17 @@ class DecideRequest(BaseModel):
 def _raise_table_http_error(error: TableError) -> None:
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail="not_found") from error
+    if error.reason == "card_unfit":
+        issues = error.details.get("issues")
+        safe_issues = (
+            list(issues)
+            if isinstance(issues, list) and all(isinstance(issue, str) for issue in issues)
+            else []
+        )
+        raise HTTPException(
+            status_code=400,
+            detail={"reason": "card_unfit", "issues": safe_issues},
+        ) from error
     if error.reason in {"group_active_table_conflict", "table_not_ready"}:
         raise HTTPException(status_code=409, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error

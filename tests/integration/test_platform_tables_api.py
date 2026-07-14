@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,12 +21,13 @@ class FakeDispatcher:
         return DispatchResult(True)
 
 
-def _app(tmp_path: Path):
+def _app(tmp_path: Path, *, fake_build_response: str = ""):
     app = create_app(
         Settings(
             _env_file=None,
             model_provider="fake",
             model_response_cache_enabled=False,
+            fake_build_response=fake_build_response,
             trpg_db_url=f"sqlite:///{tmp_path / 'platform-tables.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_skill_source=tmp_path / "skill",
@@ -134,8 +136,13 @@ def _published_scenario(
     return scenario, series, rule_v1, rule_v2, alternate
 
 
-def _setup(tmp_path: Path, *, min_players: int = 2):
-    app = _app(tmp_path)
+def _setup(
+    tmp_path: Path,
+    *,
+    min_players: int = 2,
+    fake_build_response: str = "",
+):
+    app = _app(tmp_path, fake_build_response=fake_build_response)
     author, _ = _provision(app, "82001")
     host, host_password = _provision(app, "82002")
     player, player_password = _provision(app, "82003")
@@ -321,6 +328,42 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
     [audit] = app.state.play_table_audit_store.list_for_table(table.id)
     assert audit.kind == "card_fitness_overridden"
     assert audit.seat_id == seat.id
+
+
+def test_ready_returns_card_unfit_issues_and_rolls_back_readiness(tmp_path):
+    issues = ["Future technology conflicts with the setting."]
+    setup = _setup(
+        tmp_path,
+        min_players=1,
+        fake_build_response=json.dumps({"fit": False, "issues": issues}),
+    )
+    app = setup["app"]
+    table = setup["table"]
+    host = setup["host"]
+    created = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Unfit Platform Hero",
+            "sheet": {"background": "A starship engineer."},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
+
+    response = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/ready",
+        json={"ready": True},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": {
+            "reason": "card_unfit",
+            "issues": issues,
+        }
+    }
+    assert app.state.play_table_seat_store.get_by_player(table.id, host.id).ready is False
+    assert app.state.play_table_store.get(table.id).status == "preparing"
 
 
 def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
