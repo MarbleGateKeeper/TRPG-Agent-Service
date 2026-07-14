@@ -587,6 +587,48 @@ def _package_spectrum(version, package) -> dict:
     }
 
 
+def _assert_complete_spectrum(actual: dict, expected: dict) -> None:
+    assert actual == expected
+    assert [
+        (
+            item["id"],
+            item["name"],
+            item["version"],
+            item["majorUpgrade"],
+            item["preservePrevious"],
+        )
+        for item in actual["ruleStack"]
+    ] == [
+        (
+            item["id"],
+            item["name"],
+            item["version"],
+            item["majorUpgrade"],
+            item["preservePrevious"],
+        )
+        for item in expected["ruleStack"]
+    ]
+    assert [
+        (
+            item["id"],
+            item["name"],
+            item["version"],
+            item["majorUpgrade"],
+            item["preservePrevious"],
+        )
+        for item in actual["backgroundStack"]
+    ] == [
+        (
+            item["id"],
+            item["name"],
+            item["version"],
+            item["majorUpgrade"],
+            item["preservePrevious"],
+        )
+        for item in expected["backgroundStack"]
+    ]
+
+
 def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path: Path):
     app, clock = _app(tmp_path)
     author, author_client = _provision_and_login(app, "95101")
@@ -771,17 +813,91 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     assert unpinned.status_code == 400
     assert unpinned.json() == {"detail": "card_upgrade_target_invalid"}
 
+    v2_options = host_client.get(
+        f"/platform/api/tables/{upgraded_table.id}/upgrade-options",
+        params={"targetVersionId": rule_v2.id},
+    )
+    assert v2_options.status_code == 200
+    assert v2_options.json()["targetVersion"] == _package_spectrum(
+        rule_v2,
+        world["rules"],
+    )
+    assert v2_options.json()["migrationChain"] == {
+        "crossPackage": False,
+        "steps": [
+            {"version": 2, "migrationNotes": "Rebuild defenses for v2."},
+        ],
+    }
+    proposed_v2_sheet = {
+        "resolve": 4,
+        "edition": "v2",
+        "proposal": "assistant",
+    }
+    adaptation_provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                ModelResponse(
+                    text="The v2 migration draft is ready.",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="save-v2-adaptation",
+                            name="save_card_draft",
+                            arguments={"sheet": proposed_v2_sheet},
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    _install_card_provider(app, adaptation_provider)
+    proposed = host_client.post(
+        f"/platform/api/tables/{upgraded_table.id}/card-assist",
+        json={
+            "text": "Propose the pinned v2 migration.",
+            "targetVersionId": rule_v2.id,
+            "expectedRevision": revision,
+        },
+    )
+    assert proposed.status_code == 200
+    assert proposed.json()["text"] == "The v2 migration draft is ready."
+    assert proposed.json()["cardDraft"] == proposed_v2_sheet
+    [adaptation_request] = adaptation_provider.requests
+    assert adaptation_request.purpose == "card-assist"
+    assert adaptation_request.metadata["tableId"] == upgraded_table.id
+    assert adaptation_request.metadata["targetVersionId"] == rule_v2.id
+    assert adaptation_request.metadata["expectedRevision"] == revision
+    system_context = adaptation_request.messages[0]["content"]
+    targeted_context = system_context.split(
+        "Targeted adaptation context (server-derived):\n",
+        1,
+    )[1]
+    assert f"Target version ID: {rule_v2.id}" in targeted_context
+    assert f"Target package ID: {world['rules'].id}" in targeted_context
+    assert "Target package name: Branch Rules" in targeted_context
+    assert "Target package version: 2" in targeted_context
+    assert "Migration steps (current, target]:" in targeted_context
+    assert "- v2: Rebuild defenses for v2." in targeted_context
+    assert "- v1:" not in targeted_context
+    assert "Rename resolve to focus for v3." not in targeted_context
+    proposed_working_copy = host_client.get(
+        f"/platform/api/tables/{upgraded_table.id}/working-copy"
+    )
+    assert proposed_working_copy.status_code == 200
+    assert proposed_working_copy.json()["workingCopy"]["sheet"] == proposed_v2_sheet
+    proposal_revision = proposed_working_copy.json()["workingCopy"]["revision"]
+    assert proposal_revision == revision + 1
+
     source_card_before = _card_state(app.state.character_card_store.get(card_id))
     source_root_before = _node_state(app.state.card_node_store.get(original_root.id))
     major_adapt = host_client.post(
         f"/platform/api/tables/{upgraded_table.id}/adapt",
         json={
-            "sheet": {"resolve": 4, "edition": "v2"},
+            "sheet": proposed.json()["cardDraft"],
             "targetVersionId": rule_v2.id,
-            "expectedRevision": revision,
+            "expectedRevision": proposal_revision,
         },
     )
-    assert major_adapt.status_code == 200
+    assert major_adapt.status_code == 200, major_adapt.json()
     major_working_copy = major_adapt.json()["workingCopy"]
     assert major_working_copy["ruleVersionRef"] == rule_v2.id
     assert major_working_copy["sourceNode"]["kind"] == "major-fork"
@@ -879,8 +995,30 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     refreshed_preparation = host_client.get(
         f"/platform/api/tables/{upgraded_table.id}/preparation"
     )
+    console = host_client.get(f"/platform/api/tables/{upgraded_table.id}/console")
+    public_library = host_client.get(
+        f"/platform/api/library/scenarios/{world['scenario'].id}"
+    )
     assert refreshed_preparation.status_code == 200
-    assert refreshed_preparation.json()["table"]["versionSpectrum"] == expected_spectrum
+    assert console.status_code == 200
+    assert public_library.status_code == 200
+    _assert_complete_spectrum(
+        refreshed_preparation.json()["table"]["versionSpectrum"],
+        expected_spectrum,
+    )
+    _assert_complete_spectrum(
+        console.json()["table"]["versionSpectrum"],
+        expected_spectrum,
+    )
+    public_scenario_version = next(
+        item
+        for item in public_library.json()["versions"]
+        if item["id"] == scenario_v2.id
+    )
+    _assert_complete_spectrum(
+        public_scenario_version["versionSpectrum"],
+        expected_spectrum,
+    )
     works = author_client.get("/platform/api/author/works")
     assert works.status_code == 200
     scenario_work = next(
@@ -894,7 +1032,7 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         storm_overlay_v1.id,
         base_background_v1.id,
     ]
-    assert scenario_version["versionSpectrum"] == expected_spectrum
+    _assert_complete_spectrum(scenario_version["versionSpectrum"], expected_spectrum)
     for package_item in [
         *scenario_version["versionSpectrum"]["ruleStack"],
         *scenario_version["versionSpectrum"]["backgroundStack"],
