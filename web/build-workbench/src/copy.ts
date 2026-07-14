@@ -250,6 +250,7 @@ export const workbenchCopy = {
       safetyAnonymous: "列表不显示任何账号、座位或玩家归属。",
       noSafety: "当前没有已填写的安全偏好。",
       fitnessBlocked: "卡面设定检查未通过",
+      fitnessIssuesTitle: "卡面设定问题",
       overrideFitness: "主持人放行",
       errors: {
         cardVersionMismatch: "角色卡规则版本不匹配；升卡向导将在下一期提供。",

@@ -438,6 +438,40 @@ def test_card_unfit_http_mapping_projects_independently_oversized_issues(tmp_pat
     assert "NEVER_EXPOSE_THIS_DETAIL" not in response.text
 
 
+def test_console_exposes_revision_bound_fitness_block_and_override(tmp_path):
+    issues = ["The card conflicts with the pinned setting."]
+    setup = _setup(tmp_path, min_players=1, fake_build_response=json.dumps({"fit": False, "issues": issues}))
+    table = setup["table"]
+    host_client = setup["host_client"]
+    created = host_client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={"name": "Blocked Hero", "sheet": {"background": "A starship engineer."}, "ruleVersionRef": setup["rule_v1"].id},
+    )
+    assert created.status_code == 201
+    blocked = host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True})
+    assert blocked.status_code == 400
+    console = host_client.get(f"/platform/api/tables/{table.id}/console")
+    seat = next(item for item in console.json()["seats"] if item["id"] == created.json()["seat"]["id"])
+    assert seat["fitnessBlocked"] is True
+    assert seat["fitnessIssues"] == issues
+    revision = seat["workingRevision"]
+    edited = host_client.post(
+        f"/platform/api/tables/{table.id}/working-copy",
+        json={"sheet": {"background": "A grounded courier."}, "expectedRevision": revision},
+    )
+    assert edited.status_code == 200
+    refreshed = host_client.get(f"/platform/api/tables/{table.id}/console")
+    refreshed_seat = next(item for item in refreshed.json()["seats"] if item["id"] == seat["id"])
+    assert refreshed_seat["fitnessBlocked"] is False
+    assert refreshed_seat["fitnessIssues"] == []
+    assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 400
+    assert host_client.post(f"/platform/api/tables/{table.id}/override-fitness", json={"seatId": seat["id"]}).status_code == 200
+    assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 200
+    overridden = host_client.get(f"/platform/api/tables/{table.id}/console")
+    overridden_seat = next(item for item in overridden.json()["seats"] if item["id"] == seat["id"])
+    assert overridden_seat["fitnessBlocked"] is False
+
+
 def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
     setup = _setup(tmp_path)
     app = setup["app"]

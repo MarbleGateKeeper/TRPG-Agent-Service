@@ -26,6 +26,11 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.match(tablesSource, /migrationSteps/);
   assert.match(consoleSource, /safetyMerged/);
   assert.match(consoleSource, /reloadToken/);
+  assert.match(consoleSource, /fitnessIssues/);
+  assert.match(tablesSource, /cause\.detail/);
+  assert.match(tablesSource, /setFitnessIssues/);
+  assert.match(tablesSource, /card_unfit[\s\S]*setReloadToken/);
+  assert.match(tablesSource, /fitnessIssues\.length === 0/);
   assert.match(worksSource, /versionSpectrum/);
   assert.match(authorApiSource, /versionSpectrum/);
 });

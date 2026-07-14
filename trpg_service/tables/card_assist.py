@@ -230,6 +230,26 @@ class CardAssistService:
         if not result.fit:
             raise TableError("card_unfit", {"issues": result.issues})
 
+    def record_fitness_block(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        issues: list[str],
+        now: datetime,
+    ) -> None:
+        self.audits.append(
+            session,
+            table_id=seat.table_id,
+            seat_id=seat.id,
+            kind="card_fitness_blocked",
+            payload={
+                "workingRevision": seat.working_revision,
+                "issues": bounded_fitness_issues(issues),
+            },
+            now=now,
+        )
+
     async def send(
         self,
         player_account_id: str,

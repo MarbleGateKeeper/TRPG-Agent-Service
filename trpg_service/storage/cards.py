@@ -57,6 +57,17 @@ class CardFitnessCallback(Protocol):
     ) -> None: ...
 
 
+class CardFitnessBlockCallback(Protocol):
+    def __call__(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        issues: list[str],
+        now: datetime,
+    ) -> None: ...
+
+
 def _detach(session, record):
     if record is not None:
         session.expunge(record)
@@ -452,8 +463,10 @@ class CardNodeStore:
         ready: bool,
         validate: CardValidationCallback | None = None,
         check_fitness: CardFitnessCallback | None = None,
+        record_fitness_block: CardFitnessBlockCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
+        fitness_error: Exception | None = None
         with session_scope(self.engine) as session:
             session.execute(sql_text("BEGIN IMMEDIATE"))
             table, seat = _preparing_seat(
@@ -487,15 +500,31 @@ class CardNodeStore:
                     )
                 if scenario_version is None:
                     raise ValueError("not_found")
-                check_fitness(
-                    session,
-                    seat,
-                    scenario_version_id=scenario_version.id,
-                    now=now,
-                )
+                try:
+                    check_fitness(
+                        session,
+                        seat,
+                        scenario_version_id=scenario_version.id,
+                        now=now,
+                    )
+                except Exception as error:
+                    if getattr(error, "reason", None) != "card_unfit":
+                        raise
+                    set_seat_ready_state(session, table, seat, ready=False, now=now)
+                    if record_fitness_block is not None:
+                        record_fitness_block(
+                            session,
+                            seat,
+                            issues=list(getattr(error, "details", {}).get("issues") or []),
+                            now=now,
+                        )
+                    fitness_error = error
             session.flush()
             session.refresh(seat)
-            return _detach(session, seat)
+            result = _detach(session, seat)
+        if fitness_error is not None:
+            raise fitness_error
+        return result
 
     def settle_seat(
         self,

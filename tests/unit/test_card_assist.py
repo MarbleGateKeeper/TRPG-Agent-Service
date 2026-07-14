@@ -277,7 +277,9 @@ def test_ready_blocks_unfit_card_with_issues_and_rolls_back_state(tmp_path):
     assert game.seats.get_by_player(table.id, game.host_id).ready is False
     assert game.tables.get(table.id).status == "preparing"
     assert len(provider.requests) == 1
-    assert PlayTableAuditStore(game.cards.engine).list_for_table(table.id) == []
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_fitness_blocked"
+    assert audit.payload == {"workingRevision": 1, "issues": issues}
 
 
 @pytest.mark.parametrize(

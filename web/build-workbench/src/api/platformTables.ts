@@ -140,16 +140,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   headers.set("Accept", "application/json");
   const response = await fetch(path, { ...init, credentials: "include", headers });
   if (!response.ok) {
-    let detail = "request_failed";
+    let detail: unknown = "request_failed";
     try {
       const payload = (await response.json()) as { detail?: unknown };
-      if (typeof payload.detail === "string") {
+      if (payload.detail !== undefined) {
         detail = payload.detail;
       }
     } catch {
       detail = "request_failed";
     }
-    throw new PlatformAuthError(detail, response.status);
+    const message = typeof detail === "string"
+      ? detail
+      : detail && typeof detail === "object" && typeof (detail as { reason?: unknown }).reason === "string"
+        ? (detail as { reason: string }).reason
+        : "request_failed";
+    throw new PlatformAuthError(message, response.status, detail);
   }
   return (await response.json()) as T;
 }

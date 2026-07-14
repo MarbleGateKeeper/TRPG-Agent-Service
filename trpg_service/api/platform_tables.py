@@ -176,13 +176,37 @@ def _table_payload(request: Request, table: PlayTableRecord) -> dict:
     }
 
 
-def _seat_payload(request: Request, seat: PlayTableSeatRecord) -> dict:
+def _seat_payload(request: Request, seat: PlayTableSeatRecord, *, audits=None) -> dict:
     account = request.app.state.account_store.get_by_id(seat.player_account_id)
     card = (
         request.app.state.character_card_store.get(seat.card_id)
         if seat.card_id is not None
         else None
     )
+    blocked_issues: list[str] = []
+    fitness_blocked = False
+    if seat.working_sheet is not None:
+        if audits is None:
+            audits = request.app.state.play_table_audit_store.list_for_table(seat.table_id)
+        overridden = any(
+            audit.seat_id == seat.id
+            and audit.kind == "card_fitness_overridden"
+            and audit.payload.get("workingRevision") == seat.working_revision
+            for audit in audits
+        )
+        latest_block = next(
+            (
+                audit
+                for audit in reversed(audits)
+                if audit.seat_id == seat.id
+                and audit.kind == "card_fitness_blocked"
+                and audit.payload.get("workingRevision") == seat.working_revision
+            ),
+            None,
+        )
+        if latest_block is not None and not overridden:
+            fitness_blocked = True
+            blocked_issues = bounded_fitness_issues(latest_block.payload.get("issues"))
     return {
         "id": seat.id,
         "playerAccountId": seat.player_account_id,
@@ -196,6 +220,8 @@ def _seat_payload(request: Request, seat: PlayTableSeatRecord) -> dict:
         "workingRuleVersionRef": seat.working_rule_version_ref,
         "workingRevision": seat.working_revision,
         "workingContextRevision": seat.working_context_revision,
+        "fitnessBlocked": fitness_blocked,
+        "fitnessIssues": blocked_issues,
     }
 
 
@@ -728,10 +754,11 @@ def override_fitness(
 @router.get("/{table_id}/console")
 def console(table_id: str, request: Request, account: PlatformAccount):
     table = _host_table(request, table_id, account.id)
+    audits = request.app.state.play_table_audit_store.list_for_table(table.id)
     return {
         "table": _table_payload(request, table),
         "seats": [
-            _seat_payload(request, seat)
+            _seat_payload(request, seat, audits=audits)
             for seat in request.app.state.play_table_seat_store.seats_for(table.id)
         ],
     }

@@ -49,6 +49,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [forkSheet, setForkSheet] = useState("{}");
   const [targetVersionId, setTargetVersionId] = useState("");
   const [migrationSteps, setMigrationSteps] = useState<Array<{ version: number; migrationNotes: string | null }>>([]);
+  const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -103,9 +104,11 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         setAssistDraft("");
         setSafetyText("");
       }
-      setError(tableId && !nextPreparation && !nextMine.hostedTables.some((item) => item.id === tableId)
-        ? copy.errors.notFound
-        : null);
+      if (tableId && !nextPreparation && !nextMine.hostedTables.some((item) => item.id === tableId)) {
+        setError(copy.errors.notFound);
+      } else if (fitnessIssues.length === 0) {
+        setError(null);
+      }
     } catch (cause) {
       if (sessionLost(cause)) {
         onLoggedOut();
@@ -125,6 +128,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     }
     setBusy(true);
     setError(null);
+    setFitnessIssues([]);
     try {
       await operation();
       setReloadToken((value) => value + 1);
@@ -134,6 +138,11 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       if (sessionLost(cause)) {
         onLoggedOut();
         return false;
+      }
+      if (cause instanceof PlatformAuthError && cause.message === "card_unfit" && cause.detail && typeof cause.detail === "object") {
+        const issues = (cause.detail as { issues?: unknown }).issues;
+        setFitnessIssues(Array.isArray(issues) ? issues.filter((issue): issue is string => typeof issue === "string") : []);
+        setReloadToken((value) => value + 1);
       }
       setError(failureCopy(cause));
       return false;
@@ -268,6 +277,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
           </div>
         </header>
         {error ? <p className="platform-error" role="alert">{error}</p> : null}
+        {fitnessIssues.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
         <article className="platform-table-card">
           <h2>{copy.versionSpectrumTitle}</h2>
           <div className="platform-version-spectrum" aria-label="Pinned version spectrum">

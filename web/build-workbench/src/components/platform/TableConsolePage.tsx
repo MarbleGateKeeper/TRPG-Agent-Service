@@ -154,6 +154,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
                 <span>{seat.qqUserId || copy.unknownPlayer}<small>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</small></span>
                 <span className="platform-actions">
                   {seat.fitnessBlocked ? <span className="platform-error">{copy.fitnessBlocked}</span> : null}
+                  {seat.fitnessBlocked && seat.fitnessIssues?.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{seat.fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
                   {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
                 </span>
               </li>)}

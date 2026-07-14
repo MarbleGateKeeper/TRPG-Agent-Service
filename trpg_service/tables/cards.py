@@ -388,6 +388,11 @@ class CardService:
                     if ready and self.fitness_checker is not None
                     else None
                 ),
+                record_fitness_block=(
+                    getattr(self.fitness_checker, "record_fitness_block", None)
+                    if ready and self.fitness_checker is not None
+                    else None
+                ),
                 now=now,
             )
         except TableError:
