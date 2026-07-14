@@ -212,6 +212,18 @@ def test_table_status_hides_removed_seats_and_preserves_other_states(tmp_path):
         "60004",
         now=NOW,
     )
+    declined = client.app.state.table_service.invite(
+        host.id,
+        table.id,
+        "60005",
+        now=NOW,
+    )
+    client.app.state.table_service.respond(
+        declined.provision.account.id,
+        table.id,
+        accept=False,
+        now=NOW,
+    )
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
@@ -223,9 +235,11 @@ def test_table_status_hides_removed_seats_and_preserves_other_states(tmp_path):
     assert response["action"] == "send_group_msg"
     assert "60002" in message
     assert "60004" in message
+    assert "60005" in message
     assert "60003" not in message
     assert "已接受" in message
     assert "待回应" in message
+    assert "已拒绝" in message
 
 
 @pytest.mark.parametrize(

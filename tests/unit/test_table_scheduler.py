@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -174,6 +174,37 @@ def test_halfway_and_final_comparisons_normalize_storage_time(tmp_path, tick_now
     table.hard_deadline_at = NOW + timedelta(days=14)
 
     scheduler._tick_table(table, tick_now, scheduler._storage_time(tick_now))
+
+    updated = tables.get(table.id)
+    assert updated.halfway_reminded_at is not None
+    assert updated.final_reminded_at is not None
+    assert len(notifier.private_events) == 4
+
+
+def test_offset_clock_preserves_wall_time_at_reminder_boundaries(tmp_path):
+    _, _, tables, _, table, _, _, _, notifier, scheduler = _scheduled_table(
+        tmp_path,
+        suffix="wall-clock-offset",
+    )
+    local_timezone = timezone(timedelta(hours=8))
+    table.created_at = datetime(2040, 1, 1, 20, tzinfo=local_timezone)
+    table.deadline_at = datetime(2040, 1, 3, 20, tzinfo=local_timezone)
+    table.hard_deadline_at = datetime(2040, 1, 10, 20, tzinfo=local_timezone)
+
+    before_boundary = datetime(2040, 1, 2, 16)
+    scheduler._tick_table(
+        table,
+        before_boundary,
+        before_boundary,
+    )
+
+    assert notifier.private_events == []
+    at_boundary = datetime(2040, 1, 2, 20)
+    scheduler._tick_table(
+        table,
+        at_boundary,
+        at_boundary,
+    )
 
     updated = tables.get(table.id)
     assert updated.halfway_reminded_at is not None
