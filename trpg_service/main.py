@@ -102,7 +102,6 @@ from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.tables.card_assist import CardAssistService
-from trpg_service.tables.card_validation import CardSchemaResolver, CardSchemaValidator
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
@@ -219,17 +218,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cards=app.state.character_card_store,
         snapshots=app.state.card_snapshot_store,
     )
-    app.state.card_schema_resolver = CardSchemaResolver(
-        engine=app.state.engine,
-        entries=app.state.content_entry_store,
-        content_packages=app.state.content_package_store,
-        artifact_root=settings.trpg_artifact_root,
-    )
-    app.state.card_schema_validator = CardSchemaValidator(app.state.card_schema_resolver)
     app.state.card_service = CardService(
         cards=app.state.character_card_store,
         table_service=app.state.table_service,
-        validator=app.state.card_schema_validator,
     )
     app.state.outbox = SqliteOutbox(app.state.engine)
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
