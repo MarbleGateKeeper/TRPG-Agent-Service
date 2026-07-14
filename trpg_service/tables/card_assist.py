@@ -116,6 +116,8 @@ class CardAssistService:
                 user_text=text,
                 assistant_text=assistant_text,
                 card_draft=draft,
+                expected_card_id=seat.card_id,
+                expected_source_node_id=seat.source_node_id,
                 now=now,
             )
         except ValueError as exc:
@@ -125,6 +127,7 @@ class CardAssistService:
                 "table_not_preparing",
                 "invite_not_accepted",
                 "card_assist_exhausted",
+                "card_assist_context_changed",
             }:
                 raise TableError(reason) from exc
             _log_failure("storage_failure", table.id, seat.id, exc)

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ from trpg_service import texts
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse, ModelToolCall
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.config import Settings
-from trpg_service.storage.cards import CardAssistMessageStore
+from trpg_service.storage.cards import CardAssistMessageStore, CardNodeStore
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.models import (
     ContentPackageVersionRecord,
@@ -537,6 +538,65 @@ async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     assert game.cards.get(card.id).sheet == {"source": "assigned"}
 
 
+async def test_delayed_response_rejects_node_switch_without_messages_or_overwrite(tmp_path):
+    class DelayedProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            self.started.set()
+            await self.release.wait()
+            return ModelResponse(
+                text="Save delayed draft.",
+                tool_calls=[
+                    ModelToolCall(
+                        id="save",
+                        name="save_card_draft",
+                        arguments={"sheet": {"source": "delayed"}},
+                    )
+                ],
+            )
+
+    provider = DelayedProvider()
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    first = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="First Hero",
+        sheet={"source": "first"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    second = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Second Hero",
+        sheet={"source": "second"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, first.id, now=NOW)
+    send_task = asyncio.create_task(
+        service.send(game.host_id, table.id, "Revise this card.", now=NOW)
+    )
+    await asyncio.wait_for(provider.started.wait(), timeout=1)
+    second_root = CardNodeStore(game.cards.engine).tree_for_card(second.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, second_root.id, now=NOW)
+    provider.release.set()
+
+    with pytest.raises(TableError, match="card_assist_context_changed"):
+        await send_task
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert messages.list_for_seat(seat.id) == []
+    assert seat.card_id == second.id
+    assert seat.source_node_id == second_root.id
+    assert seat.working_sheet == {"source": "second"}
+
+
 @pytest.mark.parametrize(
     ("case", "expected_reason"),
     [
@@ -633,6 +693,8 @@ def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path)
             user_text=f"concurrent-{index}",
             assistant_text="reply",
             card_draft=None,
+            expected_card_id=seat.card_id,
+            expected_source_node_id=seat.source_node_id,
             now=NOW,
         )
 

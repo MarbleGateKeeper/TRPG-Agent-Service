@@ -228,6 +228,39 @@ def test_preparation_edit_changes_only_working_copy_and_withdraws_ready(tmp_path
     assert len(nodes.tree_for_card(card.id)) == 1
 
 
+def test_needs_adaptation_node_cannot_ready_or_start_until_exact_version(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Versioned Hero",
+        sheet={"edition": 2},
+        rule_version_ref=game.rule_v2_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    usable = game.cards_service.usable_nodes(game.host_id, table.id)
+    assert next(item for item in usable if item.node.id == root.id).needs_adaptation is True
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    with pytest.raises(TableError, match="card_version_mismatch"):
+        game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    with pytest.raises(TableError, match="table_not_ready"):
+        game.tables_service.start(game.host_id, table.id, now=NOW)
+
+    game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": 1},
+        game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    assert game.tables_service.start(game.host_id, table.id, now=NOW).table.status == "active"
+
+
 def test_adaptation_uses_same_package_migration_chain_and_keeps_memorials_immutable(tmp_path):
     game = _game(tmp_path, min_players=1)
     table = _open_table(game, rule_stack=[game.rule_v2_id])
@@ -364,6 +397,7 @@ def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path)
         target.id,
         now=NOW + timedelta(minutes=2),
     )
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
     second = game.cards_service.adapt_working_copy(
         game.host_id,
         table.id,
@@ -382,6 +416,88 @@ def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path)
     assert first.source_node_id == forks[0].id
     assert second.source_node_id == forks[0].id
     assert nodes.get(root.id).sheet == {"edition": "old"}
+
+
+def test_adaptation_rejects_stale_seat_context_without_creating_a_fork(
+    tmp_path,
+    monkeypatch,
+):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes=None,
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    alternate_package = game.library.create_content_package(
+        game.author_id,
+        name="Alternate Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate = game.library.publish_content_package_version(
+        game.author_id,
+        alternate_package.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id, alternate.id])
+    nodes = CardNodeStore(game.cards.engine)
+    first_card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="First Hero",
+        sheet={"source": "first"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    second_card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Second Hero",
+        sheet={"source": "second"},
+        rule_version_ref=alternate.id,
+        now=NOW,
+    )
+    first_root = _root(nodes, first_card.id)
+    second_root = _root(nodes, second_card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, first_root.id, now=NOW)
+    original_adapt = CardNodeStore.adapt_seat_working_copy
+
+    def switch_then_adapt(store, **kwargs):
+        game.cards_service.enter_with_node(
+            game.host_id,
+            table.id,
+            second_root.id,
+            now=NOW,
+        )
+        return original_adapt(store, **kwargs)
+
+    monkeypatch.setattr(CardNodeStore, "adapt_seat_working_copy", switch_then_adapt)
+
+    with pytest.raises(TableError, match="card_adaptation_context_changed"):
+        game.cards_service.adapt_working_copy(
+            game.host_id,
+            table.id,
+            {"source": "adapted"},
+            target.id,
+            now=NOW,
+        )
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.card_id == second_card.id
+    assert seat.source_node_id == second_root.id
+    assert seat.working_sheet == {"source": "second"}
+    assert all(node.kind != "major-fork" for node in nodes.tree_for_card(first_card.id))
+    assert all(node.kind != "major-fork" for node in nodes.tree_for_card(second_card.id))
 
 
 def test_concurrent_major_upgrade_confirmation_does_not_duplicate_forks(tmp_path):

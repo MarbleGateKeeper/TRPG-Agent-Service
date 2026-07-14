@@ -12,8 +12,10 @@ from trpg_service.storage.models import (
     CardNodeRecord,
     CardSnapshotRecord,
     CharacterCardRecord,
+    ContentPackageVersionRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
+    ScenarioVersionRecord,
 )
 
 CARD_ASSIST_MAX_USER_ROUNDS = 30
@@ -283,6 +285,9 @@ class CardNodeStore:
         sheet: dict,
         target_version_ref: str,
         create_major_fork: bool,
+        expected_card_id: str,
+        expected_source_node_id: str,
+        expected_working_rule_version_ref: str,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -298,27 +303,120 @@ class CardNodeStore:
             source = session.get(CardNodeRecord, seat.source_node_id)
             if source is None or source.card_id != seat.card_id:
                 raise ValueError("seat_source_node_not_found")
+            exact_context = (
+                seat.card_id == expected_card_id
+                and seat.source_node_id == expected_source_node_id
+                and seat.working_rule_version_ref == expected_working_rule_version_ref
+            )
+            idempotent_major_context = create_major_fork and _is_matching_major_fork(
+                source,
+                card_id=expected_card_id,
+                parent_id=expected_source_node_id,
+                table_id=table_id,
+                target_version_ref=target_version_ref,
+            )
+            if not exact_context and not idempotent_major_context:
+                raise ValueError("card_adaptation_context_changed")
+            current_version = session.get(
+                ContentPackageVersionRecord,
+                seat.working_rule_version_ref,
+            )
+            target_version = session.get(ContentPackageVersionRecord, target_version_ref)
+            if (
+                current_version is None
+                or target_version is None
+                or current_version.package_id != target_version.package_id
+            ):
+                raise ValueError("card_adaptation_package_mismatch")
             if create_major_fork and not _is_current_major_fork(
                 source,
                 table_id=table_id,
                 target_version_ref=target_version_ref,
             ):
-                source = CardNodeRecord(
-                    card_id=seat.card_id,
-                    parent_id=source.id,
-                    sheet=deepcopy(sheet),
-                    rule_version_ref=target_version_ref,
-                    kind="major-fork",
-                    source_table_id=table_id,
-                    experience=[],
-                    created_at=now,
+                existing = session.scalar(
+                    select(CardNodeRecord)
+                    .where(
+                        CardNodeRecord.card_id == seat.card_id,
+                        CardNodeRecord.parent_id == source.id,
+                        CardNodeRecord.kind == "major-fork",
+                        CardNodeRecord.source_table_id == table_id,
+                        CardNodeRecord.rule_version_ref == target_version_ref,
+                    )
+                    .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+                    .limit(1)
                 )
-                session.add(source)
-                session.flush()
+                if existing is not None:
+                    source = existing
+                else:
+                    source = CardNodeRecord(
+                        card_id=seat.card_id,
+                        parent_id=source.id,
+                        sheet=deepcopy(sheet),
+                        rule_version_ref=target_version_ref,
+                        kind="major-fork",
+                        source_table_id=table_id,
+                        experience=[],
+                        created_at=now,
+                    )
+                    session.add(source)
+                    session.flush()
             seat.source_node_id = source.id
             seat.working_sheet = deepcopy(sheet)
             seat.working_rule_version_ref = target_version_ref
             _withdraw_ready(table, seat, now=now)
+            session.flush()
+            session.refresh(seat)
+            return _detach(session, seat)
+
+    def set_seat_ready(
+        self,
+        *,
+        seat_id: str,
+        table_id: str,
+        player_account_id: str,
+        ready: bool,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=seat_id,
+                table_id=table_id,
+                player_account_id=player_account_id,
+            )
+            if ready:
+                if (
+                    seat.card_id is None
+                    or seat.source_node_id is None
+                    or seat.working_sheet is None
+                ):
+                    raise ValueError("card_required")
+                card = session.get(CharacterCardRecord, seat.card_id)
+                source = session.get(CardNodeRecord, seat.source_node_id)
+                if (
+                    card is None
+                    or card.owner_account_id != player_account_id
+                    or card.retired
+                    or source is None
+                    or source.card_id != card.id
+                ):
+                    raise ValueError("card_not_usable")
+                scenario_version = session.get(
+                    ScenarioVersionRecord,
+                    table.scenario_version_id,
+                )
+                if scenario_version is None:
+                    raise ValueError("not_found")
+                exact_rule_version = (
+                    seat.working_rule_version_ref in scenario_version.rule_stack
+                    if scenario_version.rule_stack
+                    else seat.working_rule_version_ref is None
+                )
+                if not exact_rule_version:
+                    raise ValueError("card_version_mismatch")
+            seat.ready = ready
+            seat.updated_at = now
             session.flush()
             session.refresh(seat)
             return _detach(session, seat)
@@ -430,6 +528,23 @@ def _is_current_major_fork(
     )
 
 
+def _is_matching_major_fork(
+    source: CardNodeRecord,
+    *,
+    card_id: str,
+    parent_id: str,
+    table_id: str,
+    target_version_ref: str,
+) -> bool:
+    return (
+        source.card_id == card_id
+        and source.parent_id == parent_id
+        and source.kind == "major-fork"
+        and source.source_table_id == table_id
+        and source.rule_version_ref == target_version_ref
+    )
+
+
 @dataclass(frozen=True)
 class CardAssistMessageStore:
     engine: Engine
@@ -507,6 +622,8 @@ class CardAssistMessageStore:
         user_text: str,
         assistant_text: str,
         card_draft: dict | None,
+        expected_card_id: str | None,
+        expected_source_node_id: str | None,
         now: datetime,
     ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
         if card_draft is not None and not isinstance(card_draft, dict):
@@ -527,6 +644,8 @@ class CardAssistMessageStore:
                 raise ValueError("not_found")
             if seat.invite_status != "accepted":
                 raise ValueError("invite_not_accepted")
+            if seat.card_id != expected_card_id or seat.source_node_id != expected_source_node_id:
+                raise ValueError("card_assist_context_changed")
             user_rounds = session.scalar(
                 select(func.count(CardAssistMessageRecord.id)).where(
                     CardAssistMessageRecord.seat_id == seat_id,

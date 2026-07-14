@@ -251,6 +251,9 @@ class CardService:
                 sheet=sheet,
                 target_version_ref=target.id,
                 create_major_fork=target.major_upgrade and target.preserve_previous,
+                expected_card_id=seat.card_id,
+                expected_source_node_id=seat.source_node_id,
+                expected_working_rule_version_ref=seat.working_rule_version_ref,
                 now=now,
             )
         except ValueError as exc:
@@ -339,7 +342,16 @@ class CardService:
             seat.card_id is None or seat.source_node_id is None or seat.working_sheet is None
         ):
             raise TableError("card_required")
-        updated = self.table_service.seats.set_ready(seat.id, ready, now=now)
+        try:
+            updated = self.node_store.set_seat_ready(
+                seat_id=seat.id,
+                table_id=table.id,
+                player_account_id=player_account_id,
+                ready=ready,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
         self.table_service.sync_readiness(table.id, now=now)
         return updated
 
