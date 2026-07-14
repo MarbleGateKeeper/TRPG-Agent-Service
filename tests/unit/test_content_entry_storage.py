@@ -2,6 +2,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.content_entries import ContentEntryStore
@@ -87,6 +88,31 @@ def test_ensure_entry_reuses_the_content_hash(tmp_path):
     )
 
     assert second.id == first.id
+
+
+def test_version_bindings_can_return_one_shared_content_entry(tmp_path):
+    store = _store(tmp_path)
+    entry = store.ensure_entry(
+        content_hash=_hash(b"shared-binding"),
+        payload_kind="text",
+        payload_text="shared-binding",
+    )
+    for document in ("first", "second"):
+        store.bind(
+            version_ref="cpv_shared",
+            document=document,
+            document_key="$",
+            entry_id=entry.id,
+            audience=["service"],
+            position=0,
+        )
+
+    rows = store.entries_for_version("cpv_shared")
+
+    assert [row.binding.document for row in rows] == ["first", "second"]
+    assert [row.entry.id for row in rows] == [entry.id, entry.id]
+    assert all(inspect(row.binding).detached for row in rows)
+    assert all(inspect(row.entry).detached for row in rows)
 
 
 def test_version_bindings_are_unique_and_audience_filtered(tmp_path):

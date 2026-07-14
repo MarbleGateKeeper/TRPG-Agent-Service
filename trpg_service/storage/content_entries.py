@@ -127,9 +127,8 @@ class ContentEntryStore:
             for binding, entry in rows:
                 if audiences is not None and not audiences.intersection(binding.audience):
                     continue
-                session.expunge(binding)
-                session.expunge(entry)
                 result.append(BoundContentEntry(binding=binding, entry=entry))
+            session.expunge_all()
             return result
 
     def documents_for_version(self, version_ref: str) -> list[str]:

@@ -192,6 +192,61 @@ def test_imported_noncanonical_rule_manifest_role_drives_card_registry(tmp_path)
                 now=NOW,
             )
 
+    derived = client.get(
+        f"/platform/api/author/artifacts/by-version/{version.id}/download"
+    )
+
+    assert derived.status_code == 200
+    second_password = _provision(app, "52012")
+    second_client = _client(app, "52012", second_password)
+    reimported = second_client.post(
+        "/platform/api/author/import",
+        files={
+            "file": (
+                "derived-registry.artifact-package.zip",
+                derived.content,
+                "application/zip",
+            )
+        },
+    )
+    assert reimported.status_code == 201
+    reimported_package = app.state.content_package_store.get(
+        reimported.json()["entity"]["id"]
+    )
+    reimported_version = app.state.content_package_store.latest_version(
+        reimported_package.id
+    )
+    with session_scope(app.state.engine) as session:
+        reimported_manifest_roles = set(
+            session.scalars(
+                select(VersionContentEntryRecord.document_role).where(
+                    VersionContentEntryRecord.version_ref == reimported_version.id,
+                    VersionContentEntryRecord.document
+                    == "rules/rule-manifest.json",
+                )
+            )
+        )
+    assert reimported_manifest_roles == {"rule-package-manifest"}
+    with session_scope(app.state.engine) as session:
+        app.state.card_service.validator.validate(
+            session,
+            {"mechanics": [{"contentRef": "spell.moon", "params": {}}]},
+            [reimported_version.id],
+            table_id="tbl_reimported_registry",
+            seat_id=None,
+            now=NOW,
+        )
+    with session_scope(app.state.engine) as session:
+        with pytest.raises(ValueError, match="card_sheet_invalid"):
+            app.state.card_service.validator.validate(
+                session,
+                {"mechanics": [{"contentRef": "spell.sun", "params": {}}]},
+                [reimported_version.id],
+                table_id="tbl_reimported_registry",
+                seat_id=None,
+                now=NOW,
+            )
+
 
 def test_import_rejects_unsupported_domain_and_non_v2_payload(tmp_path):
     app = _app(tmp_path)
