@@ -8,6 +8,7 @@ EXPECTED_EXPORTS = {
     "AchievementDefinitionStore",
     "CanonNodeStore",
     "CardAssistMessageStore",
+    "CardNodeStore",
     "CardSnapshotStore",
     "CharacterCardStore",
     "ContentEntryStore",
@@ -58,8 +59,7 @@ def test_repositories_module_uses_explicit_exports():
     tree = ast.parse(source)
 
     assert not any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
+        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
         for node in ast.walk(tree)
     )
     assert set(repositories.__all__) == EXPECTED_EXPORTS

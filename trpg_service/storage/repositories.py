@@ -2,6 +2,7 @@ from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, Web
 from trpg_service.storage.artifact_repository import add_artifact, get_artifact
 from trpg_service.storage.cards import (
     CardAssistMessageStore,
+    CardNodeStore,
     CardSnapshotStore,
     CharacterCardStore,
 )
@@ -63,6 +64,7 @@ __all__ = [
     "AccountStore",
     "AchievementDefinitionStore",
     "CardAssistMessageStore",
+    "CardNodeStore",
     "CardSnapshotStore",
     "CanonNodeStore",
     "CharacterCardStore",

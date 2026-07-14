@@ -787,6 +787,52 @@ class PlayTableRecord(Base):
     )
 
 
+class CardNodeRecord(Base):
+    __tablename__ = "card_nodes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cnd"))
+    card_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("character_cards.id"),
+        nullable=False,
+        index=True,
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("card_nodes.id"),
+        nullable=True,
+        index=True,
+    )
+    sheet: Mapped[dict] = mapped_column(JSON, nullable=False)
+    rule_version_ref: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("content_package_versions.id"),
+        nullable=True,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_table_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=True,
+        index=True,
+    )
+    experience: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('created', 'settled', 'aborted', 'departed', 'died', 'major-fork')",
+            name="ck_card_nodes_kind",
+        ),
+        Index(
+            "uq_card_nodes_root_per_card",
+            "card_id",
+            unique=True,
+            sqlite_where=parent_id.is_(None),
+        ),
+    )
+
+
 class PlayTableSeatRecord(Base):
     __tablename__ = "play_table_seats"
 
@@ -812,6 +858,19 @@ class PlayTableSeatRecord(Base):
     card_id: Mapped[str | None] = mapped_column(
         String(64),
         ForeignKey("character_cards.id"),
+        nullable=True,
+        index=True,
+    )
+    source_node_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("card_nodes.id"),
+        nullable=True,
+        index=True,
+    )
+    working_sheet: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    working_rule_version_ref: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("content_package_versions.id"),
         nullable=True,
         index=True,
     )

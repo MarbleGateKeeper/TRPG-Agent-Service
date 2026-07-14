@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardAssistMessageRecord,
+    CardNodeRecord,
     CardSnapshotRecord,
     CharacterCardRecord,
     PlayTableRecord,
@@ -16,6 +17,14 @@ from trpg_service.storage.models import (
 )
 
 CARD_ASSIST_MAX_USER_ROUNDS = 30
+CARD_NODE_KINDS = {
+    "created",
+    "settled",
+    "aborted",
+    "departed",
+    "died",
+    "major-fork",
+}
 
 
 def _detach(session, record):
@@ -52,6 +61,19 @@ class CharacterCardStore:
         )
         with session_scope(self.engine) as session:
             session.add(record)
+            session.flush()
+            session.add(
+                CardNodeRecord(
+                    card_id=record.id,
+                    parent_id=None,
+                    sheet=deepcopy(sheet),
+                    rule_version_ref=rule_version_ref,
+                    kind="created",
+                    source_table_id=None,
+                    experience=[],
+                    created_at=now,
+                )
+            )
             session.flush()
             session.refresh(record)
             return _detach(session, record)
@@ -157,6 +179,110 @@ class CharacterCardStore:
                     select(CharacterCardRecord)
                     .where(predicate)
                     .order_by(CharacterCardRecord.created_at, CharacterCardRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+
+@dataclass(frozen=True)
+class CardNodeStore:
+    engine: Engine
+
+    def create_root(
+        self,
+        *,
+        card_id: str,
+        sheet: dict,
+        rule_version_ref: str | None,
+        now: datetime,
+    ) -> CardNodeRecord:
+        with session_scope(self.engine) as session:
+            if session.get(CharacterCardRecord, card_id) is None:
+                raise ValueError("card_not_found")
+            existing = session.scalar(
+                select(CardNodeRecord).where(
+                    CardNodeRecord.card_id == card_id,
+                    CardNodeRecord.parent_id.is_(None),
+                )
+            )
+            if existing is not None:
+                raise ValueError("card_root_exists")
+            record = CardNodeRecord(
+                card_id=card_id,
+                parent_id=None,
+                sheet=deepcopy(sheet),
+                rule_version_ref=rule_version_ref,
+                kind="created",
+                source_table_id=None,
+                experience=[],
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def create_child(
+        self,
+        *,
+        card_id: str,
+        parent_id: str,
+        sheet: dict,
+        rule_version_ref: str | None,
+        kind: str,
+        source_table_id: str | None,
+        experience: list,
+        now: datetime,
+    ) -> CardNodeRecord:
+        if kind not in CARD_NODE_KINDS or kind == "created":
+            raise ValueError("invalid_card_node_kind")
+        with session_scope(self.engine) as session:
+            parent = session.get(CardNodeRecord, parent_id)
+            if parent is None:
+                raise ValueError("card_node_parent_not_found")
+            if parent.card_id != card_id:
+                raise ValueError("card_node_parent_card_mismatch")
+            record = CardNodeRecord(
+                card_id=card_id,
+                parent_id=parent_id,
+                sheet=deepcopy(sheet),
+                rule_version_ref=rule_version_ref,
+                kind=kind,
+                source_table_id=source_table_id,
+                experience=deepcopy(experience),
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get(self, node_id: str) -> CardNodeRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(CardNodeRecord, node_id))
+
+    def tree_for_card(self, card_id: str) -> list[CardNodeRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(CardNodeRecord)
+                    .where(CardNodeRecord.card_id == card_id)
+                    .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def children_of(self, node_id: str) -> list[CardNodeRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(CardNodeRecord)
+                    .where(CardNodeRecord.parent_id == node_id)
+                    .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
                 )
             )
             for record in records:

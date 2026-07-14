@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -5,7 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import PlayTableRecord, PlayTableSeatRecord
+from trpg_service.storage.models import CardNodeRecord, PlayTableRecord, PlayTableSeatRecord
 
 _TABLE_TRANSITIONS = {
     "preparing": {"ready", "cancelled"},
@@ -164,9 +165,7 @@ class PlayTableStore:
             values["decision_requested_at"] = decision_at
         with session_scope(self.engine) as session:
             result = session.execute(
-                update(PlayTableRecord)
-                .where(PlayTableRecord.id == table_id)
-                .values(**values)
+                update(PlayTableRecord).where(PlayTableRecord.id == table_id).values(**values)
             )
             if not result.rowcount:
                 raise ValueError("table_not_found")
@@ -299,7 +298,84 @@ class PlayTableSeatStore:
         *,
         now: datetime,
     ) -> PlayTableSeatRecord:
-        return self._update(seat_id, now=now, card_id=card_id, ready=False)
+        with session_scope(self.engine) as session:
+            record = session.get(PlayTableSeatRecord, seat_id)
+            if record is None:
+                raise ValueError("seat_not_found")
+            if record.card_id != card_id:
+                record.source_node_id = None
+                record.working_sheet = None
+                record.working_rule_version_ref = None
+            record.card_id = card_id
+            record.ready = False
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def set_working_copy(
+        self,
+        seat_id: str,
+        *,
+        source_node_id: str,
+        sheet: dict,
+        rule_version_ref: str | None,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            record = session.get(PlayTableSeatRecord, seat_id)
+            if record is None:
+                raise ValueError("seat_not_found")
+            source_node = session.get(CardNodeRecord, source_node_id)
+            if source_node is None:
+                raise ValueError("seat_source_node_not_found")
+            if source_node.card_id != record.card_id:
+                raise ValueError("seat_source_node_card_mismatch")
+            record.source_node_id = source_node_id
+            record.working_sheet = deepcopy(sheet)
+            record.working_rule_version_ref = rule_version_ref
+            record.ready = False
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def update_working_copy(
+        self,
+        seat_id: str,
+        *,
+        sheet: dict,
+        rule_version_ref: str | None,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        with session_scope(self.engine) as session:
+            record = session.get(PlayTableSeatRecord, seat_id)
+            if record is None:
+                raise ValueError("seat_not_found")
+            if record.source_node_id is None or record.working_sheet is None:
+                raise ValueError("seat_working_copy_not_set")
+            record.working_sheet = deepcopy(sheet)
+            record.working_rule_version_ref = rule_version_ref
+            record.ready = False
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def clear_working_copy(
+        self,
+        seat_id: str,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        return self._update(
+            seat_id,
+            now=now,
+            source_node_id=None,
+            working_sheet=None,
+            working_rule_version_ref=None,
+            ready=False,
+        )
 
     def set_ready(
         self,
