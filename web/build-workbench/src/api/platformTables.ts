@@ -187,11 +187,11 @@ export function readWorkingCopy(tableId: string): Promise<{ table: TableSummary;
   return request(`/platform/api/tables/${encodeURIComponent(tableId)}/working-copy`);
 }
 
-export function updateWorkingCopy(tableId: string, sheet: Record<string, unknown>, expectedRevision?: number): Promise<{ seat: TableSeat; workingCopy: WorkingCopy }> {
+export function updateWorkingCopy(tableId: string, sheet: Record<string, unknown>, expectedRevision: number): Promise<{ seat: TableSeat; workingCopy: WorkingCopy }> {
   return post(`/platform/api/tables/${encodeURIComponent(tableId)}/working-copy`, { sheet, expectedRevision });
 }
 
-export function adapt(tableId: string, payload: { sheet: Record<string, unknown>; targetVersionId: string; expectedRevision?: number }): Promise<{ seat: TableSeat; workingCopy: WorkingCopy; targetVersion: VersionPackage; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } }> {
+export function adapt(tableId: string, payload: { sheet: Record<string, unknown>; targetVersionId: string; expectedRevision: number }): Promise<{ seat: TableSeat; workingCopy: WorkingCopy; targetVersion: VersionPackage; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } }> {
   return post(`/platform/api/tables/${encodeURIComponent(tableId)}/adapt`, payload);
 }
 
@@ -222,6 +222,10 @@ export function sendCardAssist(tableId: string, text: string): Promise<{ message
 
 export function forkCard(tableId: string, payload: { sourceCardId: string; seriesId?: string | null; ruleVersionRef?: string | null; name: string; sheet: Record<string, unknown> }): Promise<{ card: CharacterCard; forkedFrom: string | null }> {
   return post(`/platform/api/tables/${encodeURIComponent(tableId)}/fork-card`, payload);
+}
+
+export function upgradeCard(tableId: string, payload: { cardId: string; sheet: Record<string, unknown>; targetVersionId: string; expectedRevision: number }): Promise<{ seat: TableSeat; workingCopy: WorkingCopy; targetVersion: VersionPackage; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/upgrade-card`, payload);
 }
 
 export function respond(tableId: string, accept: boolean): Promise<TableSeat> {
@@ -289,6 +293,7 @@ export const platformTables = {
   cardAssistHistory,
   sendCardAssist,
   forkCard,
+  upgradeCard,
   respond,
   createCard,
   assignCard,

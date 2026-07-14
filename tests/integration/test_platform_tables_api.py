@@ -653,3 +653,88 @@ def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):
     }
     assert outsider_client.get(f"/platform/api/tables/{table.id}/card-assist").status_code == 404
     assert outsider_client.get(f"/platform/api/tables/{table.id}/safety").status_code == 404
+
+
+def test_working_copy_revision_is_required_and_upgrade_card_checks_identity(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    client = setup["player_client"]
+    assert client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code == 200
+    created = client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={"name": "CAS Hero", "sheet": {"resolve": 2}, "ruleVersionRef": setup["rule_v1"].id},
+    )
+    assert created.status_code == 201
+    missing = client.post(f"/platform/api/tables/{table.id}/working-copy", json={"sheet": {"resolve": 3}})
+    assert missing.status_code == 422
+    stale = client.post(
+        f"/platform/api/tables/{table.id}/working-copy",
+        json={"sheet": {"resolve": 3}, "expectedRevision": 0},
+    )
+    assert stale.status_code == 400
+    stale_adapt = client.post(
+        f"/platform/api/tables/{table.id}/adapt",
+        json={"sheet": {"resolve": 3}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 0},
+    )
+    assert stale_adapt.status_code == 400
+    current = client.post(
+        f"/platform/api/tables/{table.id}/working-copy",
+        json={"sheet": {"resolve": 3}, "expectedRevision": 1},
+    )
+    assert current.status_code == 200
+    assert client.post(
+        f"/platform/api/tables/{table.id}/upgrade-card",
+        json={"sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
+    ).status_code == 422
+    other = setup["app"].state.card_service.create_card(
+        setup["player"].id,
+        series_id=setup["series"].id,
+        name="Other Hero",
+        sheet={"resolve": 9},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+    wrong = client.post(
+        f"/platform/api/tables/{table.id}/upgrade-card",
+        json={"cardId": other.id, "sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
+    )
+    assert wrong.status_code == 400
+    assert setup["app"].state.play_table_seat_store.get_by_player(table.id, setup["player"].id).card_id == created.json()["card"]["id"]
+
+
+def test_card_assist_fork_and_adaptation_routes_preserve_contracts(tmp_path):
+    setup = _setup(tmp_path, fake_build_response="A concise card guide.")
+    table = setup["table"]
+    client = setup["player_client"]
+    assert client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code == 200
+    assist = client.post(f"/platform/api/tables/{table.id}/card-assist", json={"text": "Suggest a grounded motive."})
+    assert assist.status_code == 200
+    assert assist.json()["message"]["role"] == "assistant"
+    history = client.get(f"/platform/api/tables/{table.id}/card-assist")
+    assert [message["role"] for message in history.json()["messages"]] == ["user", "assistant"]
+    created = client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={"name": "Depth Hero", "sheet": {"resolve": 2}, "ruleVersionRef": setup["rule_v1"].id},
+    )
+    assert created.status_code == 201
+    options = client.get(f"/platform/api/tables/{table.id}/upgrade-options")
+    assert options.status_code == 200
+    assert options.json()["options"][0]["targetVersion"]["id"] == setup["rule_v1"].id
+    adapted = client.post(
+        f"/platform/api/tables/{table.id}/adapt",
+        json={"sheet": {"resolve": 3}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 1},
+    )
+    assert adapted.status_code == 200
+    upgraded = client.post(
+        f"/platform/api/tables/{table.id}/upgrade-card",
+        json={"cardId": created.json()["card"]["id"], "sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
+    )
+    assert upgraded.status_code == 200
+    source_before = setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet
+    forked = client.post(
+        f"/platform/api/tables/{table.id}/fork-card",
+        json={"sourceCardId": created.json()["card"]["id"], "name": "Forked Depth Hero", "sheet": {"resolve": 8}},
+    )
+    assert forked.status_code == 201
+    assert forked.json()["forkedFrom"] == created.json()["card"]["id"]
+    assert setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet == source_before

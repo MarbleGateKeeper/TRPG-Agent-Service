@@ -199,6 +199,7 @@ class CardService:
         table_id: str,
         sheet: dict,
         *,
+        expected_revision: int | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         table, seat = self._accepted_seat(player_account_id, table_id)
@@ -216,7 +217,9 @@ class CardService:
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,
-                expected_working_revision=seat.working_revision,
+                expected_working_revision=(
+                    seat.working_revision if expected_revision is None else expected_revision
+                ),
                 now=now,
             )
         except ValueError as exc:
@@ -259,6 +262,7 @@ class CardService:
         *,
         now: datetime,
         expected_card_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> PlayTableSeatRecord:
         table, seat, _, current, target = self._adaptation_context(
             player_account_id,
@@ -283,7 +287,9 @@ class CardService:
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,
-                expected_working_revision=seat.working_revision,
+                expected_working_revision=(
+                    seat.working_revision if expected_revision is None else expected_revision
+                ),
                 validate=self.validator.validate if self.validator is not None else None,
                 now=now,
             )
@@ -298,6 +304,7 @@ class CardService:
         sheet: dict,
         target_version_id: str,
         *,
+        expected_revision: int | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         _, seat = self._accepted_seat(player_account_id, table_id)
@@ -310,6 +317,7 @@ class CardService:
             target_version_id,
             now=now,
             expected_card_id=card_id,
+            expected_revision=expected_revision,
         )
 
     def settle_card_node(

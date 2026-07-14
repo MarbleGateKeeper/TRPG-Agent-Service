@@ -62,7 +62,7 @@ class WorkingCopyRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     sheet: dict
-    expected_revision: int | None = Field(default=None, alias="expectedRevision")
+    expected_revision: int = Field(alias="expectedRevision", ge=0)
 
 
 class AdaptRequest(BaseModel):
@@ -70,7 +70,16 @@ class AdaptRequest(BaseModel):
 
     sheet: dict
     target_version_id: str = Field(alias="targetVersionId", min_length=1)
-    expected_revision: int | None = Field(default=None, alias="expectedRevision")
+    expected_revision: int = Field(alias="expectedRevision", ge=0)
+
+
+class UpgradeCardRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    card_id: str = Field(alias="cardId", min_length=1)
+    sheet: dict
+    target_version_id: str = Field(alias="targetVersionId", min_length=1)
+    expected_revision: int = Field(alias="expectedRevision", ge=0)
 
 
 class SafetyRequest(BaseModel):
@@ -460,13 +469,12 @@ def update_working_copy(
     _, current = _participant_seat(request, table_id, account.id)
     if current.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
-    if payload.expected_revision is not None and payload.expected_revision != current.working_revision:
-        raise HTTPException(status_code=400, detail="card_working_copy_context_changed")
     try:
         seat = request.app.state.card_service.update_working_copy(
             account.id,
             table_id,
             payload.sheet,
+            expected_revision=payload.expected_revision,
             now=platform_now(request),
         )
     except TableError as error:
@@ -523,8 +531,6 @@ def adapt_working_copy(
     _, current = _participant_seat(request, table_id, account.id)
     if current.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
-    if payload.expected_revision is not None and payload.expected_revision != current.working_revision:
-        raise HTTPException(status_code=400, detail="card_adaptation_context_changed")
     if current.card_id is None:
         raise HTTPException(status_code=400, detail="seat_working_copy_not_set")
     try:
@@ -541,6 +547,7 @@ def adapt_working_copy(
             payload.target_version_id,
             now=platform_now(request),
             expected_card_id=current.card_id,
+            expected_revision=payload.expected_revision,
         )
     except TableError as error:
         _raise_table_http_error(error)
@@ -555,12 +562,37 @@ def adapt_working_copy(
 @router.post("/{table_id}/upgrade-card")
 def upgrade_card(
     table_id: str,
-    payload: AdaptRequest,
+    payload: UpgradeCardRequest,
     request: Request,
     account: PlatformAccount,
 ):
-    # Keep the old noun as a compatibility alias while adaptation is the primary path.
-    return adapt_working_copy(table_id, payload, request, account)
+    _, current = _participant_seat(request, table_id, account.id)
+    if current.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    try:
+        chain = request.app.state.card_service.migration_chain(
+            account.id,
+            table_id,
+            payload.card_id,
+            payload.target_version_id,
+        )
+        seat = request.app.state.card_service.upgrade_card(
+            account.id,
+            table_id,
+            payload.card_id,
+            payload.sheet,
+            payload.target_version_id,
+            expected_revision=payload.expected_revision,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "seat": _seat_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat),
+        "targetVersion": _package_version_payload(request, payload.target_version_id),
+        "migrationChain": chain,
+    }
 
 
 @router.post("/{table_id}/safety")

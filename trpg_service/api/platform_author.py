@@ -193,7 +193,22 @@ def _scenario_payload(record: ScenarioRecord) -> dict:
     }
 
 
-def _scenario_version_payload(record: ScenarioVersionRecord) -> dict:
+def _stack_package_payload(request: Request, version_id: str) -> dict:
+    version = request.app.state.content_package_store.get_version(version_id)
+    package = request.app.state.content_package_store.get(version.package_id) if version else None
+    return {
+        "id": version_id,
+        "packageId": version.package_id if version else None,
+        "name": package.name if package else version_id,
+        "version": version.version if version else None,
+        "majorUpgrade": bool(version.major_upgrade) if version else False,
+        "preservePrevious": bool(version.preserve_previous) if version else False,
+    }
+
+
+def _scenario_version_payload(request: Request, record: ScenarioVersionRecord) -> dict:
+    rule_stack = [_stack_package_payload(request, item) for item in record.rule_stack]
+    background_stack = [_stack_package_payload(request, item) for item in record.background_stack]
     return {
         "id": record.id,
         "scenarioId": record.scenario_id,
@@ -206,6 +221,19 @@ def _scenario_version_payload(record: ScenarioVersionRecord) -> dict:
         "migrationNotes": record.migration_notes,
         "majorUpgrade": record.major_upgrade,
         "preservePrevious": record.preserve_previous,
+        "ruleStackPackages": rule_stack,
+        "backgroundStackPackages": background_stack,
+        "versionSpectrum": {
+            "scenarioVersion": {
+                "id": record.id,
+                "version": record.version,
+                "migrationNotes": record.migration_notes,
+                "majorUpgrade": record.major_upgrade,
+                "preservePrevious": record.preserve_previous,
+            },
+            "ruleStack": rule_stack,
+            "backgroundStack": background_stack,
+        },
     }
 
 
@@ -385,7 +413,7 @@ def publish_scenario_version(
         )
     except LibraryError as error:
         _raise_library_http_error(error)
-    return _scenario_version_payload(record)
+    return _scenario_version_payload(request, record)
 
 
 @router.post("/{subject_kind}/{subject_id}/publish-level")
@@ -525,7 +553,7 @@ def list_works(request: Request, account: PlatformAccount):
             {
                 **_scenario_payload(record),
                 "versions": [
-                    _scenario_version_payload(version)
+                    _scenario_version_payload(request, version)
                     for version in request.app.state.scenario_store.versions_for(record.id)
                 ],
                 "grants": [

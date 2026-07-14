@@ -78,6 +78,12 @@ def test_works_returns_versions_grants_and_workbench_target_reuses_entity(tmp_pa
     payload = works.json()
     assert payload["contentPackages"][0]["versions"] == [package_version]
     assert payload["scenarios"][0]["versions"] == [scenario_version]
+    spectrum = payload["scenarios"][0]["versions"][0]["versionSpectrum"]
+    assert spectrum["scenarioVersion"]["id"] == scenario_version["id"]
+    assert spectrum["backgroundStack"][0]["id"] == package_version["id"]
+    assert spectrum["backgroundStack"][0]["name"] == "雾港背景"
+    assert spectrum["backgroundStack"][0]["version"] == 1
+    assert spectrum["backgroundStack"][0]["majorUpgrade"] is False
     assert payload["scenarios"][0]["grants"][0]["granteeId"] == "77002"
 
     opened = client.post(
@@ -111,4 +117,3 @@ def test_works_returns_versions_grants_and_workbench_target_reuses_entity(tmp_pa
         version.version
         for version in app.state.scenario_store.versions_for(scenario["id"])
     ] == [1, 2]
-
