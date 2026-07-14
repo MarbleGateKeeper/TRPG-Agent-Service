@@ -41,6 +41,11 @@ CARD_ASSIST_CURRENT_SHEET_MAX_CHARS = 65_536
 CARD_ASSIST_SCENARIO_NAME_MAX_CHARS = 200
 CARD_ASSIST_REQUEST_MAX_CHARS = 122_000
 CARD_ASSIST_JSON_PREVIEW_MAX_DEPTH = 32
+CARD_FITNESS_MAX_OUTPUT_TOKENS = 768
+CARD_FITNESS_RESPONSE_MAX_CHARS = 4_096
+CARD_FITNESS_MAX_ISSUES = 8
+CARD_FITNESS_MAX_ISSUE_CHARS = 500
+CARD_FITNESS_MAX_AGGREGATE_ISSUE_CHARS = 2_000
 _JSON_SHORT_ESCAPES = {
     '"': '\\"',
     "\\": "\\\\",
@@ -111,7 +116,14 @@ class CardAssistService:
             if table.status not in {"preparing", "ready"}:
                 raise TableError("table_not_preparing")
             seat = session.get(PlayTableSeatRecord, seat_id)
-            if seat is None or seat.table_id != table.id:
+            if (
+                seat is None
+                or seat.table_id != table.id
+                or seat.invite_status != "accepted"
+                or seat.card_id is None
+                or seat.source_node_id is None
+                or seat.working_sheet is None
+            ):
                 raise TableError("not_found")
             self.audits.append(
                 session,
@@ -146,7 +158,10 @@ class CardAssistService:
                     "content": (
                         "Judge whether the character working copy complies with the "
                         "player-visible scenario gates. Return exactly one JSON object "
-                        "with fit as a boolean and issues as an array of strings."
+                        "with fit as a boolean and issues as an array of strings. Use "
+                        f"at most {CARD_FITNESS_MAX_ISSUES} issues, "
+                        f"{CARD_FITNESS_MAX_ISSUE_CHARS:,} characters per issue, and "
+                        f"{CARD_FITNESS_MAX_AGGREGATE_ISSUE_CHARS:,} issue characters total."
                     ),
                 },
                 {
@@ -166,6 +181,7 @@ class CardAssistService:
                 "scenarioVersionId": pinned_version_id,
             },
             response_format={"type": "json_object"},
+            max_output_tokens=CARD_FITNESS_MAX_OUTPUT_TOKENS,
         )
         try:
             response = asyncio.run(self.provider.complete(request))
@@ -430,6 +446,8 @@ def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:
 def _fitness_result_from_response(response: ModelResponse) -> CardFitnessResult:
     if not isinstance(response.text, str) or response.tool_calls:
         raise ValueError("invalid_card_fitness_response")
+    if len(response.text) > CARD_FITNESS_RESPONSE_MAX_CHARS:
+        raise ValueError("invalid_card_fitness_response")
     payload = json.loads(response.text)
     if not isinstance(payload, dict) or set(payload) != {"fit", "issues"}:
         raise ValueError("invalid_card_fitness_response")
@@ -438,7 +456,26 @@ def _fitness_result_from_response(response: ModelResponse) -> CardFitnessResult:
     issues = payload["issues"]
     if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
         raise ValueError("invalid_card_fitness_response")
-    return CardFitnessResult(fit=payload["fit"], issues=deepcopy(issues))
+    bounded_issues = bounded_fitness_issues(issues)
+    if bounded_issues != issues:
+        raise ValueError("invalid_card_fitness_response")
+    return CardFitnessResult(fit=payload["fit"], issues=bounded_issues)
+
+
+def bounded_fitness_issues(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result = []
+    remaining_chars = CARD_FITNESS_MAX_AGGREGATE_ISSUE_CHARS
+    for issue in value:
+        if len(result) >= CARD_FITNESS_MAX_ISSUES or remaining_chars <= 0:
+            break
+        if not isinstance(issue, str):
+            continue
+        bounded = issue[: min(CARD_FITNESS_MAX_ISSUE_CHARS, remaining_chars)]
+        result.append(bounded)
+        remaining_chars -= len(bounded)
+    return result
 
 
 class _BoundedText:

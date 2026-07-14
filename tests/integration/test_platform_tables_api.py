@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.tables.service import TableError
 
 NOW = datetime(2035, 6, 1, tzinfo=UTC)
 
@@ -281,6 +282,15 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
         now=NOW,
     )
     other_seat = app.state.play_table_seat_store.get_by_player(other_table.id, host.id)
+    created = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Override Target",
+            "sheet": {"background": "A local courier."},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
 
     response = setup["host_client"].post(
         f"/platform/api/tables/{table.id}/override-fitness",
@@ -330,6 +340,34 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
     assert audit.seat_id == seat.id
 
 
+def test_host_override_fitness_hides_ineligible_targets_without_audit(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    player = setup["player"]
+    player_seat = app.state.play_table_seat_store.get_by_player(table.id, player.id)
+
+    pending = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/override-fitness",
+        json={"seatId": player_seat.id},
+    )
+    accepted = setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    )
+    empty = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/override-fitness",
+        json={"seatId": player_seat.id},
+    )
+
+    assert accepted.status_code == 200
+    assert pending.status_code == 404
+    assert pending.json() == {"detail": "not_found"}
+    assert empty.status_code == 404
+    assert empty.json() == {"detail": "not_found"}
+    assert app.state.play_table_audit_store.list_for_table(table.id) == []
+
+
 def test_ready_returns_card_unfit_issues_and_rolls_back_readiness(tmp_path):
     issues = ["Future technology conflicts with the setting."]
     setup = _setup(
@@ -364,6 +402,40 @@ def test_ready_returns_card_unfit_issues_and_rolls_back_readiness(tmp_path):
     }
     assert app.state.play_table_seat_store.get_by_player(table.id, host.id).ready is False
     assert app.state.play_table_store.get(table.id).status == "preparing"
+
+
+def test_card_unfit_http_mapping_projects_independently_oversized_issues(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    oversized_issues = ["A" * 1_000] + [str(index) * 300 for index in range(1, 21)]
+
+    class OversizedErrorCardService:
+        def set_ready(self, *args, **kwargs):
+            raise TableError(
+                "card_unfit",
+                {
+                    "issues": oversized_issues,
+                    "unrelatedSecret": "NEVER_EXPOSE_THIS_DETAIL",
+                },
+            )
+
+    setup["app"].state.card_service = OversizedErrorCardService()
+
+    response = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/ready",
+        json={"ready": True},
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["reason"] == "card_unfit"
+    assert detail["issues"][0] == "A" * 500
+    assert detail["issues"][1] == "1" * 300
+    assert len(detail["issues"]) <= 8
+    assert all(len(issue) <= 500 for issue in detail["issues"])
+    assert sum(map(len, detail["issues"])) <= 2_000
+    assert "unrelatedSecret" not in detail
+    assert "NEVER_EXPOSE_THIS_DETAIL" not in response.text
 
 
 def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):

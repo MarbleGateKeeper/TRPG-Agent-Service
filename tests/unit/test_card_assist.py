@@ -206,7 +206,12 @@ def test_check_fitness_uses_only_working_copy_and_public_pinned_scenario_content
     [request] = provider.requests
     assert request.purpose == "card-assist"
     assert request.response_format == {"type": "json_object"}
+    assert request.max_output_tokens == 768
     assert request.tools == []
+    system_message = request.messages[0]["content"]
+    assert "at most 8 issues" in system_message
+    assert "500 characters per issue" in system_message
+    assert "2,000 issue characters total" in system_message
     serialized_messages = json.dumps(request.messages)
     assert "WORKING_COPY_CANARY" in serialized_messages
     assert "PUBLIC_GATE_CANARY" in serialized_messages
@@ -330,6 +335,80 @@ def test_ready_fails_open_and_persists_sanitized_fitness_failure_audit(
     assert "MODEL_OUTPUT_CANARY" not in encoded
     assert "WORKING_SHEET_CANARY" not in encoded
     assert "SCENARIO_PROMPT_CANARY" not in encoded
+    assert messages.list_for_seat(seat.id) == []
+
+
+def test_oversized_fitness_response_is_rejected_before_json_parse(monkeypatch):
+    from trpg_service.tables import card_assist as card_assist_module
+
+    parsed = False
+    original_loads = json.loads
+
+    def observe_parse(value):
+        nonlocal parsed
+        parsed = True
+        return original_loads(value)
+
+    monkeypatch.setattr(card_assist_module.json, "loads", observe_parse)
+
+    with pytest.raises(ValueError, match="invalid_card_fitness_response"):
+        card_assist_module._fitness_result_from_response(
+            ModelResponse(text="RAW_RESPONSE_CANARY" + ("x" * 100_000))
+        )
+
+    assert parsed is False
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        "RAW_RESPONSE_CANARY" + ("x" * 100_000),
+        json.dumps({"fit": False, "issues": ["COUNT_CANARY"] * 65}),
+        json.dumps({"fit": False, "issues": ["ITEM_CANARY" + ("x" * 600)]}),
+        json.dumps(
+            {
+                "fit": False,
+                "issues": [f"AGGREGATE_CANARY_{index}_" + ("x" * 400) for index in range(8)],
+            }
+        ),
+    ],
+    ids=["raw-response", "issue-count", "issue-item", "issue-aggregate"],
+)
+def test_over_budget_fitness_output_fails_open_with_sanitized_audit(
+    tmp_path,
+    response_text,
+):
+    provider = SequentialProvider(responses_by_purpose={"card-assist": [response_text]})
+    game, table, _, messages, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Over Budget Hero",
+        sheet={"background": "SAFE_WORKING_COPY"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    seat = cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert seat.ready is True
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_fitness_check_failed"
+    assert audit.payload == {
+        "reason": "response_invalid",
+        "workingRevision": seat.working_revision,
+    }
+    encoded_audit = json.dumps(audit.payload)
+    assert "RAW_RESPONSE_CANARY" not in encoded_audit
+    assert "COUNT_CANARY" not in encoded_audit
+    assert "ITEM_CANARY" not in encoded_audit
+    assert "AGGREGATE_CANARY" not in encoded_audit
     assert messages.list_for_seat(seat.id) == []
 
 
