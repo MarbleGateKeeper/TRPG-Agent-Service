@@ -1,11 +1,15 @@
+import asyncio
 import json
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 from fastapi.testclient import TestClient
 
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.tables.service import TableError
@@ -162,6 +166,7 @@ def _setup(
     app.state.table_service.invite(host.id, table.id, player.qq_user_id, now=NOW)
     return {
         "app": app,
+        "author": author,
         "host": host,
         "player": player,
         "outsider": outsider,
@@ -174,6 +179,130 @@ def _setup(
         "rule_v2": rule_v2,
         "alternate": alternate,
         "table": table,
+    }
+
+
+def _targeted_assist_table(
+    setup,
+    *,
+    major_upgrade: bool = False,
+    include_backgrounds: bool = False,
+):
+    app = setup["app"]
+    current = app.state.library_service.content_packages.get_version(setup["rule_v1"].id)
+    assert current is not None
+    target = app.state.library_service.publish_content_package_version(
+        setup["author"].id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes="Rebuild derived defenses.",
+        major_upgrade=major_upgrade,
+        preserve_previous=major_upgrade,
+        now=NOW + timedelta(minutes=2),
+    )
+    rule_stack = [setup["rule_v1"].id, setup["rule_v2"].id, target.id]
+    background_stack = []
+    background_packages = []
+    if include_backgrounds:
+        base_background, base_version = _publish_package(
+            setup, "Base Setting", "background", False, 4,
+        )
+        overlay_background, overlay_version = _publish_package(
+            setup, "Storm Overlay", "background", True, 6,
+            notes="Carry the storm forward.", major=True,
+        )
+        background_stack = [overlay_version.id, base_version.id]
+        background_packages = [
+            _package_payload(overlay_version, overlay_background),
+            _package_payload(base_version, base_background),
+        ]
+    scenario_version = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        setup["scenario"].id,
+        rule_stack=rule_stack,
+        background_stack=background_stack,
+        min_players=1,
+        max_players=4,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW + timedelta(minutes=3),
+    )
+    table = app.state.table_service.open_table(
+        setup["host"].id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW + timedelta(minutes=4),
+    )
+    assert table.scenario_version_id == scenario_version.id
+    created = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Migrating Hero",
+            "sheet": {"resolve": 3},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
+    preparation = setup["host_client"].get(
+        f"/platform/api/tables/{table.id}/preparation"
+    )
+    assert preparation.status_code == 200
+    package = app.state.library_service.content_packages.get(current.package_id)
+    assert package is not None
+    return {
+        "table": table,
+        "target": target,
+        "package": package,
+        "cardId": created.json()["card"]["id"],
+        "revision": preparation.json()["workingCopy"]["revision"],
+        "scenarioVersion": {
+            "id": scenario_version.id,
+            "version": scenario_version.version,
+            "migrationNotes": scenario_version.migration_notes,
+            "majorUpgrade": scenario_version.major_upgrade,
+            "preservePrevious": scenario_version.preserve_previous,
+        },
+        "ruleStack": rule_stack,
+        "backgroundStack": background_stack,
+        "rulePackages": [
+            _package_payload(setup["rule_v1"], package),
+            _package_payload(setup["rule_v2"], package),
+            _package_payload(target, package),
+        ],
+        "backgroundPackages": background_packages,
+    }
+
+
+def _publish_package(setup, name, kind, overlay, minute, *, notes=None, major=False, preserve=False):
+    app = setup["app"]
+    package = app.state.library_service.create_content_package(
+        setup["author"].id,
+        name=name,
+        kind=kind,
+        overlay=overlay,
+        series_id=setup["series"].id,
+        now=NOW + timedelta(minutes=minute),
+    )
+    version = app.state.library_service.publish_content_package_version(
+        setup["author"].id,
+        package.id,
+        artifact_id=None,
+        migration_notes=notes,
+        major_upgrade=major,
+        preserve_previous=preserve,
+        now=NOW + timedelta(minutes=minute + 1),
+    )
+    return package, version
+
+
+def _package_payload(version, package):
+    return {
+        "id": version.id,
+        "packageId": package.id,
+        "name": package.name,
+        "version": version.version,
+        "majorUpgrade": version.major_upgrade,
+        "preservePrevious": version.preserve_previous,
     }
 
 
@@ -738,3 +867,240 @@ def test_card_assist_fork_and_adaptation_routes_preserve_contracts(tmp_path):
     assert forked.status_code == 201
     assert forked.json()["forkedFrom"] == created.json()["card"]["id"]
     assert setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet == source_before
+
+
+def test_targeted_card_assist_injects_server_recomputed_migration_context(tmp_path):
+    setup = _setup(tmp_path, fake_build_response="A concise adaptation guide.")
+    app = setup["app"]
+    context = _targeted_assist_table(setup)
+    target = context["target"]
+    package = context["package"]
+    assert package is not None
+
+    response = setup["host_client"].post(
+        f"/platform/api/tables/{context['table'].id}/card-assist",
+        json={
+            "text": "Propose the exact migration.",
+            "targetVersionId": target.id,
+            "expectedRevision": context["revision"],
+        },
+    )
+
+    assert response.status_code == 200
+    [request] = app.state.model_provider.inner.requests
+    system_context = request.messages[0]["content"]
+    assert f"Target version ID: {target.id}" in system_context
+    assert f"Target package ID: {package.id}" in system_context
+    assert "Target package name: Platform Rules" in system_context
+    assert f"Target package version: {target.version}" in system_context
+    first_step = system_context.index("v2: Changed rules")
+    second_step = system_context.index(f"v{target.version}: Rebuild derived defenses.")
+    assert first_step < second_step
+
+
+def test_targeted_card_assist_rejects_stale_unpinned_and_client_supplied_context(tmp_path):
+    setup = _setup(tmp_path, fake_build_response="Do not call this response.")
+    context = _targeted_assist_table(setup)
+    app = setup["app"]
+    endpoint = f"/platform/api/tables/{context['table'].id}/card-assist"
+    stale = setup["host_client"].post(
+        endpoint,
+        json={
+            "text": "Use a stale working copy.",
+            "targetVersionId": context["target"].id,
+            "expectedRevision": context["revision"] - 1,
+        },
+    )
+    unpinned = app.state.library_service.publish_content_package_version(
+        setup["author"].id,
+        context["package"].id,
+        artifact_id=None,
+        migration_notes="Not pinned to the table.",
+        now=NOW + timedelta(minutes=5),
+    )
+
+    unpinned_response = setup["host_client"].post(
+        endpoint,
+        json={
+            "text": "Use an unpinned target.",
+            "targetVersionId": unpinned.id,
+            "expectedRevision": context["revision"],
+        },
+    )
+    injected_response = setup["host_client"].post(
+        endpoint,
+        json={
+            "text": "Trust these client steps.",
+            "targetVersionId": context["target"].id,
+            "expectedRevision": context["revision"],
+            "migrationSteps": [{"version": 999, "migrationNotes": "CLIENT_CANARY"}],
+        },
+    )
+
+    assert stale.status_code == 400
+    assert stale.json() == {"detail": "card_adaptation_context_changed"}
+    assert unpinned_response.status_code == 400
+    assert unpinned_response.json() == {"detail": "card_upgrade_target_invalid"}
+    assert injected_response.status_code == 422
+    assert app.state.model_provider.inner.requests == []
+    assert setup["host_client"].get(endpoint).json()["messages"] == []
+
+
+def test_targeted_card_assist_revision_race_persists_no_exchange(tmp_path):
+    class DelayedProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = Event()
+            self.release = Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            self.started.set()
+            await asyncio.to_thread(self.release.wait)
+            return ModelResponse(text="A now-stale adaptation proposal.")
+
+    setup = _setup(tmp_path)
+    context = _targeted_assist_table(setup)
+    delayed = DelayedProvider()
+    setup["app"].state.card_assist_service = replace(
+        setup["app"].state.card_assist_service,
+        provider=delayed,
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(
+            setup["host_client"].post,
+            f"/platform/api/tables/{context['table'].id}/card-assist",
+            json={
+                "text": "Propose against this revision.",
+                "targetVersionId": context["target"].id,
+                "expectedRevision": context["revision"],
+            },
+        )
+        assert delayed.started.wait(timeout=2)
+        setup["app"].state.card_service.update_working_copy(
+            setup["host"].id,
+            context["table"].id,
+            {"resolve": 4},
+            expected_revision=context["revision"],
+            now=NOW + timedelta(minutes=5),
+        )
+        delayed.release.set()
+        response = pending.result(timeout=5)
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "card_adaptation_context_changed"}
+    assert len(delayed.requests) == 1
+    assert setup["host_client"].get(
+        f"/platform/api/tables/{context['table'].id}/card-assist"
+    ).json()["messages"] == []
+
+
+def test_upgrade_options_major_adapt_and_non_leaf_entry_http_contract(tmp_path):
+    setup = _setup(tmp_path)
+    context = _targeted_assist_table(setup, major_upgrade=True)
+    client = setup["host_client"]
+    table_id = context["table"].id
+
+    options = client.get(
+        f"/platform/api/tables/{table_id}/upgrade-options",
+        params={"targetVersionId": context["target"].id},
+    )
+
+    assert options.status_code == 200
+    assert options.json()["targetVersion"] == {
+        "id": context["target"].id,
+        "packageId": context["package"].id,
+        "name": "Platform Rules",
+        "version": context["target"].version,
+        "majorUpgrade": True,
+        "preservePrevious": True,
+    }
+    assert options.json()["migrationChain"] == {
+        "crossPackage": False,
+        "steps": [
+            {"version": 2, "migrationNotes": "Changed rules"},
+            {
+                "version": context["target"].version,
+                "migrationNotes": "Rebuild derived defenses.",
+            },
+        ],
+    }
+    unpinned = setup["app"].state.library_service.publish_content_package_version(
+        setup["author"].id,
+        context["package"].id,
+        artifact_id=None,
+        migration_notes="Not part of this table.",
+        now=NOW + timedelta(minutes=5),
+    )
+    rejected = client.get(
+        f"/platform/api/tables/{table_id}/upgrade-options",
+        params={"targetVersionId": unpinned.id},
+    )
+    assert rejected.status_code == 400
+    assert rejected.json() == {"detail": "card_upgrade_target_invalid"}
+
+    adapted = client.post(
+        f"/platform/api/tables/{table_id}/adapt",
+        json={
+            "sheet": {"resolve": 5},
+            "targetVersionId": context["target"].id,
+            "expectedRevision": context["revision"],
+        },
+    )
+    assert adapted.status_code == 200
+    assert adapted.json()["targetVersion"]["majorUpgrade"] is True
+    assert adapted.json()["migrationChain"] == options.json()["migrationChain"]
+    assert adapted.json()["workingCopy"]["sourceNode"]["kind"] == "major-fork"
+    nodes = client.get(f"/platform/api/tables/{table_id}/usable-nodes")
+    root = next(
+        node
+        for node in nodes.json()["nodes"]
+        if node["cardId"] == context["cardId"] and node["parentId"] is None
+    )
+    assert root["isLeaf"] is False
+    entered = client.post(
+        f"/platform/api/tables/{table_id}/enter-with-node",
+        json={"nodeId": root["id"]},
+    )
+    assert entered.status_code == 200
+    assert entered.json()["workingCopy"]["sourceNodeId"] == root["id"]
+
+
+def _assert_version_spectrum(payload, spectrum, *, direct_scenario_version):
+    if direct_scenario_version:
+        assert payload["scenarioVersion"] == spectrum["scenarioVersion"]
+    assert payload["ruleStack"] == spectrum["ruleStack"]
+    assert payload["backgroundStack"] == spectrum["backgroundStack"]
+    assert payload["ruleStackPackages"] == spectrum["rulePackages"]
+    assert payload["backgroundStackPackages"] == spectrum["backgroundPackages"]
+    assert payload["versionSpectrum"] == {
+        "scenarioVersion": spectrum["scenarioVersion"],
+        "ruleStack": spectrum["rulePackages"],
+        "backgroundStack": spectrum["backgroundPackages"],
+    }
+
+
+def test_preparation_console_and_library_preserve_complete_version_spectrum(tmp_path):
+    setup = _setup(tmp_path)
+    spectrum = _targeted_assist_table(setup, include_backgrounds=True)
+    table_id = spectrum["table"].id
+    preparation = setup["host_client"].get(
+        f"/platform/api/tables/{table_id}/preparation"
+    )
+    console = setup["host_client"].get(f"/platform/api/tables/{table_id}/console")
+    library = setup["host_client"].get(
+        f"/platform/api/library/scenarios/{setup['scenario'].id}"
+    )
+
+    assert preparation.status_code == 200
+    assert console.status_code == 200
+    assert library.status_code == 200
+    for table_payload in (preparation.json()["table"], console.json()["table"]):
+        _assert_version_spectrum(table_payload, spectrum, direct_scenario_version=True)
+    library_version = next(
+        version
+        for version in library.json()["versions"]
+        if version["id"] == spectrum["scenarioVersion"]["id"]
+    )
+    _assert_version_spectrum(library_version, spectrum, direct_scenario_version=False)

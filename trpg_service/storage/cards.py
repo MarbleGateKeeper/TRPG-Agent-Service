@@ -731,6 +731,8 @@ class CardAssistMessageStore:
         expected_source_node_id: str | None,
         expected_working_rule_version_ref: str | None,
         expected_working_context_revision: int,
+        expected_working_revision: int | None = None,
+        context_changed_reason: str = "card_assist_context_changed",
         now: datetime,
     ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
         if card_draft is not None and not isinstance(card_draft, dict):
@@ -756,8 +758,12 @@ class CardAssistMessageStore:
                 or seat.source_node_id != expected_source_node_id
                 or seat.working_rule_version_ref != expected_working_rule_version_ref
                 or seat.working_context_revision != expected_working_context_revision
+                or (
+                    expected_working_revision is not None
+                    and seat.working_revision != expected_working_revision
+                )
             ):
-                raise ValueError("card_assist_context_changed")
+                raise ValueError(context_changed_reason)
             user_rounds = session.scalar(
                 select(func.count(CardAssistMessageRecord.id)).where(
                     CardAssistMessageRecord.seat_id == seat_id,

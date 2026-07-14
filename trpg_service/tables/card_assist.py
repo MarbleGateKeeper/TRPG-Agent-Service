@@ -37,6 +37,7 @@ CARD_ASSIST_PUBLIC_CONTENT_MAX_CHARS = 8_000
 CARD_ASSIST_HISTORY_MAX_MESSAGES = 12
 CARD_ASSIST_HISTORY_MAX_CHARS = 32_000
 CARD_ASSIST_RULE_SUMMARY_MAX_CHARS = 8_000
+CARD_ASSIST_ADAPTATION_CONTEXT_MAX_CHARS = 8_000
 CARD_ASSIST_CURRENT_SHEET_MAX_CHARS = 65_536
 CARD_ASSIST_SCENARIO_NAME_MAX_CHARS = 200
 CARD_ASSIST_REQUEST_MAX_CHARS = 122_000
@@ -78,6 +79,20 @@ class CardAssistReply:
 class CardAssistHistory:
     messages: list[CardAssistMessageRecord]
     card_draft: dict | None
+
+
+@dataclass(frozen=True)
+class CardAssistAdaptationContext:
+    target_version_id: str
+    target_package_id: str
+    target_package_name: str
+    target_package_version: int
+    migration_steps: list[dict]
+    expected_card_id: str
+    expected_source_node_id: str
+    expected_working_rule_version_ref: str
+    expected_working_context_revision: int
+    expected_working_revision: int
 
 
 @dataclass(frozen=True)
@@ -257,8 +272,14 @@ class CardAssistService:
         text: str,
         *,
         now: datetime,
+        adaptation_context: CardAssistAdaptationContext | None = None,
     ) -> CardAssistReply:
         table, seat = self._available_seat(player_account_id, table_id)
+        if adaptation_context is not None and not self._matches_adaptation_context(
+            seat,
+            adaptation_context,
+        ):
+            raise TableError("card_adaptation_context_changed")
         if not text.strip():
             raise TableError("invalid_card_assist_message")
         if len(text) > CARD_ASSIST_USER_MESSAGE_MAX_CHARS:
@@ -267,8 +288,20 @@ class CardAssistService:
             raise TableError("card_assist_exhausted")
         request = ModelRequest(
             purpose="card-assist",
-            messages=self._request_messages(table, seat, text),
-            metadata={"cacheEnabled": False, "tableId": table.id, "seatId": seat.id},
+            messages=self._request_messages(table, seat, text, adaptation_context),
+            metadata={
+                "cacheEnabled": False,
+                "tableId": table.id,
+                "seatId": seat.id,
+                **(
+                    {
+                        "targetVersionId": adaptation_context.target_version_id,
+                        "expectedRevision": adaptation_context.expected_working_revision,
+                    }
+                    if adaptation_context is not None
+                    else {}
+                ),
+            },
             tools=[_SAVE_DRAFT_TOOL],
             tool_choice="auto",
         )
@@ -294,6 +327,16 @@ class CardAssistService:
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,
                 expected_working_context_revision=seat.working_context_revision,
+                expected_working_revision=(
+                    adaptation_context.expected_working_revision
+                    if adaptation_context is not None
+                    else None
+                ),
+                context_changed_reason=(
+                    "card_adaptation_context_changed"
+                    if adaptation_context is not None
+                    else "card_assist_context_changed"
+                ),
                 now=now,
             )
         except ValueError as exc:
@@ -304,6 +347,7 @@ class CardAssistService:
                 "invite_not_accepted",
                 "card_assist_exhausted",
                 "card_assist_context_changed",
+                "card_adaptation_context_changed",
             }:
                 raise TableError(reason) from exc
             _log_failure("storage_failure", table.id, seat.id, exc)
@@ -348,8 +392,9 @@ class CardAssistService:
         table: PlayTableRecord,
         seat: PlayTableSeatRecord,
         user_text: str,
+        adaptation_context: CardAssistAdaptationContext | None = None,
     ) -> list[dict]:
-        system = self._system_context(table, seat)
+        system = self._system_context(table, seat, adaptation_context)
         history_budget = min(
             CARD_ASSIST_HISTORY_MAX_CHARS,
             max(
@@ -371,6 +416,7 @@ class CardAssistService:
         self,
         table: PlayTableRecord,
         seat: PlayTableSeatRecord,
+        adaptation_context: CardAssistAdaptationContext | None = None,
     ) -> str:
         version = self.table_service.scenario_version_for_table(table)
         scenario = self.table_service._scenario_for_table(table)
@@ -378,7 +424,7 @@ class CardAssistService:
         if current_sheet is None and seat.card_id and self.table_service.cards is not None:
             card = self.table_service.cards.get(seat.card_id)
             current_sheet = card.sheet if card is not None else None
-        return (
+        base = (
             "You are a synchronous character card assistant. Help the player create or "
             "revise one valid JSON object card sheet. Ask concise questions and use "
             "save_card_draft only when a complete draft should be saved.\n"
@@ -388,6 +434,39 @@ class CardAssistService:
             "Current card sheet:\n"
             f"{_bounded_json(current_sheet, CARD_ASSIST_CURRENT_SHEET_MAX_CHARS)}"
         )
+        if adaptation_context is None:
+            return base
+        return f"{base}\n{self._adaptation_summary(adaptation_context)}"
+
+    @staticmethod
+    def _matches_adaptation_context(
+        seat: PlayTableSeatRecord,
+        context: CardAssistAdaptationContext,
+    ) -> bool:
+        return (
+            seat.card_id == context.expected_card_id
+            and seat.source_node_id == context.expected_source_node_id
+            and seat.working_sheet is not None
+            and seat.working_rule_version_ref == context.expected_working_rule_version_ref
+            and seat.working_context_revision == context.expected_working_context_revision
+            and seat.working_revision == context.expected_working_revision
+        )
+
+    @staticmethod
+    def _adaptation_summary(context: CardAssistAdaptationContext) -> str:
+        summary = _BoundedText(CARD_ASSIST_ADAPTATION_CONTEXT_MAX_CHARS)
+        summary.append("Targeted adaptation context (server-derived):\n")
+        summary.append(f"Target version ID: {context.target_version_id}\n")
+        summary.append(f"Target package ID: {context.target_package_id}\n")
+        summary.append(f"Target package name: {context.target_package_name}\n")
+        summary.append(f"Target package version: {context.target_package_version}\n")
+        summary.append("Migration steps (current, target]:")
+        if not context.migration_steps:
+            summary.append("\n- None")
+        for step in context.migration_steps:
+            notes = step.get("migrationNotes") or "None"
+            summary.append(f"\n- v{step.get('version')}: {notes}")
+        return summary.value
 
     def _rule_summary(self, rule_stack: list[str]) -> str:
         summary = _BoundedText(CARD_ASSIST_RULE_SUMMARY_MAX_CHARS)

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.api.platform_auth import platform_now, require_platform_account
@@ -13,7 +13,10 @@ from trpg_service.storage.models import (
     PlayTableRecord,
     PlayTableSeatRecord,
 )
-from trpg_service.tables.card_assist import bounded_fitness_issues
+from trpg_service.tables.card_assist import (
+    CardAssistAdaptationContext,
+    bounded_fitness_issues,
+)
 from trpg_service.tables.service import StartResult, TableError
 from trpg_service.texts import (
     table_invite_fallback_message,
@@ -90,10 +93,18 @@ class SafetyRequest(BaseModel):
 
 
 class CardAssistRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     text: str | None = None
     message: str | None = None
+    target_version_id: str | None = Field(default=None, alias="targetVersionId", min_length=1)
+    expected_revision: int | None = Field(default=None, alias="expectedRevision", ge=0)
+
+    @model_validator(mode="after")
+    def validate_adaptation_target(self):
+        if (self.target_version_id is None) != (self.expected_revision is None):
+            raise ValueError("targetVersionId and expectedRevision must be provided together")
+        return self
 
 
 class ForkCardRequest(BaseModel):
@@ -513,6 +524,8 @@ def upgrade_options(
             _raise_table_http_error(error)
         options.append({"targetVersion": _package_version_payload(request, version_id), "migrationChain": chain})
     selected = next((item for item in options if item["targetVersion"]["id"] == target_version_id), None)
+    if target_version_id is not None and selected is None:
+        raise HTTPException(status_code=400, detail="card_upgrade_target_invalid")
     return {
         "options": options,
         "targetVersion": selected["targetVersion"] if selected else None,
@@ -649,12 +662,52 @@ async def card_assist_send(
     text = payload.text if payload.text is not None else payload.message
     if text is None:
         raise HTTPException(status_code=400, detail="invalid_card_assist_message")
+    adaptation_context = None
+    if payload.target_version_id is not None:
+        _, current = _participant_seat(request, table_id, account.id)
+        if (
+            current.invite_status != "accepted"
+            or current.card_id is None
+            or current.source_node_id is None
+            or current.working_sheet is None
+            or current.working_rule_version_ref is None
+            or current.working_revision != payload.expected_revision
+        ):
+            raise HTTPException(status_code=400, detail="card_adaptation_context_changed")
+        try:
+            chain = request.app.state.card_service.migration_chain(
+                account.id,
+                table_id,
+                current.card_id,
+                payload.target_version_id,
+            )
+        except TableError as error:
+            if error.reason == "card_not_usable":
+                raise HTTPException(
+                    status_code=400,
+                    detail="card_adaptation_context_changed",
+                ) from error
+            _raise_table_http_error(error)
+        target = _package_version_payload(request, payload.target_version_id)
+        adaptation_context = CardAssistAdaptationContext(
+            target_version_id=target["id"],
+            target_package_id=target["packageId"],
+            target_package_name=target["name"],
+            target_package_version=target["version"],
+            migration_steps=chain["steps"],
+            expected_card_id=current.card_id,
+            expected_source_node_id=current.source_node_id,
+            expected_working_rule_version_ref=current.working_rule_version_ref,
+            expected_working_context_revision=current.working_context_revision,
+            expected_working_revision=payload.expected_revision,
+        )
     try:
         reply = await request.app.state.card_assist_service.send(
             account.id,
             table_id,
             text,
             now=platform_now(request),
+            adaptation_context=adaptation_context,
         )
     except TableError as error:
         _raise_table_http_error(error)
