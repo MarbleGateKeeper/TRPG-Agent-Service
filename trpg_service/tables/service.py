@@ -238,7 +238,15 @@ class TableService:
         ]
         accepted = [seat for seat in participants if seat.invite_status == "accepted"]
         unready = [
-            seat.player_account_id for seat in accepted if not seat.ready or seat.card_id is None
+            seat.player_account_id
+            for seat in accepted
+            if (
+                not seat.ready
+                or seat.card_id is None
+                or seat.source_node_id is None
+                or seat.working_sheet is None
+                or not _rule_ref_matches(seat.working_rule_version_ref, version.rule_stack)
+            )
         ]
         player_count = len(accepted)
         below_minimum = version.min_players is not None and player_count < version.min_players
@@ -270,11 +278,7 @@ class TableService:
                 self.snapshots.create(
                     card_id=card.id,
                     table_id=table.id,
-                    sheet=(
-                        seat.working_sheet
-                        if seat.source_node_id is not None and seat.working_sheet is not None
-                        else card.sheet
-                    ),
+                    sheet=seat.working_sheet,
                     now=now,
                 )
             )
@@ -546,3 +550,9 @@ class TableService:
     @staticmethod
     def _storage_time(value: datetime) -> datetime:
         return value.replace(tzinfo=None) if value.tzinfo is not None else value
+
+
+def _rule_ref_matches(rule_version_ref: str | None, rule_stack: list[str]) -> bool:
+    if not rule_stack:
+        return rule_version_ref is None
+    return rule_version_ref in rule_stack

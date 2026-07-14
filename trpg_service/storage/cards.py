@@ -15,9 +15,8 @@ from trpg_service.storage.models import (
     ContentPackageVersionRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
-    ScenarioVersionRecord,
 )
-from trpg_service.storage.tables_domain import sync_table_readiness
+from trpg_service.storage.tables_domain import set_seat_ready_state
 
 CARD_ASSIST_MAX_USER_ROUNDS = 30
 CARD_NODE_KINDS = {
@@ -418,40 +417,7 @@ class CardNodeStore:
                 table_id=table_id,
                 player_account_id=player_account_id,
             )
-            if ready:
-                if (
-                    seat.card_id is None
-                    or seat.source_node_id is None
-                    or seat.working_sheet is None
-                ):
-                    raise ValueError("card_required")
-                card = session.get(CharacterCardRecord, seat.card_id)
-                source = session.get(CardNodeRecord, seat.source_node_id)
-                if (
-                    card is None
-                    or card.owner_account_id != player_account_id
-                    or card.retired
-                    or source is None
-                    or source.card_id != card.id
-                ):
-                    raise ValueError("card_not_usable")
-                scenario_version = session.get(
-                    ScenarioVersionRecord,
-                    table.scenario_version_id,
-                )
-                if scenario_version is None:
-                    raise ValueError("not_found")
-                exact_rule_version = (
-                    seat.working_rule_version_ref in scenario_version.rule_stack
-                    if scenario_version.rule_stack
-                    else seat.working_rule_version_ref is None
-                )
-                if not exact_rule_version:
-                    raise ValueError("card_version_mismatch")
-            seat.ready = ready
-            seat.updated_at = now
-            session.flush()
-            sync_table_readiness(session, table, now=now)
+            set_seat_ready_state(session, table, seat, ready=ready, now=now)
             session.flush()
             session.refresh(seat)
             return _detach(session, seat)

@@ -7,7 +7,7 @@ from sqlalchemy import update
 
 from tests.unit.test_table_invites_cards import _game
 from trpg_service.storage.cards import CardNodeStore
-from trpg_service.storage.models import PlayTableRecord
+from trpg_service.storage.models import PlayTableRecord, PlayTableSeatRecord
 from trpg_service.tables.service import TableError, TableService
 
 NOW = datetime(2044, 6, 7, tzinfo=UTC)
@@ -338,6 +338,71 @@ def test_set_ready_updates_seat_and_table_aggregate_in_one_storage_call(
     game.cards_service.set_ready(game.host_id, table.id, False, now=NOW)
     assert game.tables.get(table.id).status == "preparing"
     assert game.seats.get_by_player(table.id, game.host_id).ready is False
+
+
+def test_direct_ready_and_start_reject_a_node_less_legacy_assignment(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Legacy Assignment",
+        sheet={"source": "identity"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    game.seats.assign_card(seat.id, card.id, now=NOW)
+
+    with pytest.raises(ValueError, match="card_required"):
+        game.seats.set_ready(seat.id, True, now=NOW)
+
+    with game.cards.engine.begin() as connection:
+        connection.execute(
+            update(PlayTableRecord)
+            .where(PlayTableRecord.id == table.id)
+            .values(status="ready", updated_at=NOW)
+        )
+        connection.execute(
+            update(PlayTableSeatRecord).where(PlayTableSeatRecord.id == seat.id).values(ready=True)
+        )
+
+    with pytest.raises(TableError, match="table_not_ready"):
+        game.tables_service.start(game.host_id, table.id, now=NOW)
+
+    assert game.snapshots.list_for_table(table.id) == []
+
+
+def test_legacy_working_copy_mutators_reject_active_tables(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Active Hero",
+        sheet={"resolve": 4},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    seat = game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    game.tables_service.start(game.host_id, table.id, now=NOW)
+
+    with pytest.raises(ValueError, match="table_not_preparing"):
+        game.seats.update_working_copy(
+            seat.id,
+            sheet={"resolve": 99},
+            rule_version_ref=game.rule_v1_id,
+            now=NOW,
+        )
+    with pytest.raises(ValueError, match="table_not_preparing"):
+        game.seats.clear_working_copy(seat.id, now=NOW)
+
+    stored = game.seats.get(seat.id)
+    assert stored.working_sheet == {"resolve": 4}
+    assert stored.ready is True
 
 
 def test_adaptation_uses_same_package_migration_chain_and_keeps_memorials_immutable(tmp_path):

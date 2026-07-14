@@ -6,7 +6,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.accounts import AccountStore
-from trpg_service.storage.cards import CharacterCardStore
+from trpg_service.storage.cards import CardNodeStore, CharacterCardStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import ScenarioStore
 from trpg_service.storage.models import PlayTableRecord
@@ -135,9 +135,7 @@ def test_active_and_suspended_tables_share_one_group_exclusivity_slot(tmp_path):
 
     with session_scope(engine) as session:
         session.execute(
-            update(PlayTableRecord)
-            .where(PlayTableRecord.id == first.id)
-            .values(status="suspended")
+            update(PlayTableRecord).where(PlayTableRecord.id == first.id).values(status="suspended")
         )
 
     with pytest.raises(IntegrityError):
@@ -169,6 +167,14 @@ def test_play_table_seats_track_invitation_reachability_cards_and_readiness(tmp_
         now=NOW,
     )
     seats.assign_card(seat.id, card.id, now=NOW + timedelta(minutes=3))
+    root = CardNodeStore(tables.engine).tree_for_card(card.id)[0]
+    seats.set_working_copy(
+        seat.id,
+        source_node_id=root.id,
+        sheet=card.sheet,
+        rule_version_ref=card.rule_version_ref,
+        now=NOW + timedelta(minutes=3),
+    )
     seats.set_ready(seat.id, True, now=NOW + timedelta(minutes=4))
     updated = seats.get(seat.id)
     assert updated.reachable is False

@@ -235,11 +235,13 @@ class CardService:
         target_version_id: str,
         *,
         now: datetime,
+        expected_card_id: str | None = None,
     ) -> PlayTableSeatRecord:
         table, seat, _, current, target = self._adaptation_context(
             player_account_id,
             table_id,
             target_version_id,
+            expected_card_id=expected_card_id,
         )
         if not isinstance(sheet, dict):
             raise TableError("invalid_card_sheet")
@@ -283,6 +285,7 @@ class CardService:
             sheet,
             target_version_id,
             now=now,
+            expected_card_id=card_id,
         )
 
     def settle_card_node(
@@ -409,8 +412,12 @@ class CardService:
         player_account_id: str,
         table_id: str,
         target_version_id: str,
+        *,
+        expected_card_id: str | None = None,
     ):
         table, seat = self._accepted_seat(player_account_id, table_id)
+        if expected_card_id is not None and seat.card_id != expected_card_id:
+            raise TableError("card_not_usable")
         card = self.cards.get(seat.card_id or "")
         if (
             card is None

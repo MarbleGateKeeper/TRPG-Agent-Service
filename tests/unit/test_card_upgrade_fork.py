@@ -263,6 +263,67 @@ def test_upgrade_card_compatibility_wrapper_adapts_working_copy_only(tmp_path):
     assert game.tables.get(table.id).status == "preparing"
 
 
+def test_upgrade_card_rejects_a_node_switch_after_wrapper_card_check(
+    tmp_path,
+    monkeypatch,
+):
+    game, table, _, rule_v3, _ = _upgrade_game(tmp_path)
+    first = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="First Hero",
+        sheet={"source": "first"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    second = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Second Hero",
+        sheet={"source": "second"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    nodes = CardNodeStore(game.cards.engine)
+    first_root = nodes.tree_for_card(first.id)[0]
+    second_root = nodes.tree_for_card(second.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, first_root.id, now=NOW)
+    original_accepted_seat = CardService._accepted_seat
+    switched = False
+
+    def switch_after_read(service, player_account_id, table_id):
+        nonlocal switched
+        accepted = original_accepted_seat(service, player_account_id, table_id)
+        if not switched:
+            switched = True
+            game.cards_service.enter_with_node(
+                game.host_id,
+                table.id,
+                second_root.id,
+                now=NOW,
+            )
+        return accepted
+
+    monkeypatch.setattr(CardService, "_accepted_seat", switch_after_read)
+
+    with pytest.raises(TableError, match="card_not_usable"):
+        game.cards_service.upgrade_card(
+            game.host_id,
+            table.id,
+            first.id,
+            {"source": "stale-upgrade"},
+            rule_v3.id,
+            now=NOW + timedelta(minutes=5),
+        )
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.card_id == second.id
+    assert seat.source_node_id == second_root.id
+    assert seat.working_sheet == {"source": "second"}
+    assert [node.id for node in nodes.tree_for_card(first.id)] == [first_root.id]
+    assert [node.id for node in nodes.tree_for_card(second.id)] == [second_root.id]
+
+
 def test_upgrade_card_rejects_invalid_sheet_without_changing_card(tmp_path):
     game, table, _, rule_v3, _ = _upgrade_game(tmp_path)
     card = game.cards_service.create_card(

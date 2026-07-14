@@ -7,7 +7,13 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import CardNodeRecord, PlayTableRecord, PlayTableSeatRecord
+from trpg_service.storage.models import (
+    CardNodeRecord,
+    CharacterCardRecord,
+    PlayTableRecord,
+    PlayTableSeatRecord,
+    ScenarioVersionRecord,
+)
 
 _TABLE_TRANSITIONS = {
     "preparing": {"ready", "cancelled"},
@@ -33,14 +39,78 @@ def sync_table_readiness(session, table: PlayTableRecord, *, now: datetime) -> N
             )
         )
     )
-    all_ready = bool(participants) and all(
-        seat.invite_status == "accepted" and seat.ready and seat.card_id is not None
-        for seat in participants
+    scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+    all_ready = (
+        scenario_version is not None
+        and bool(participants)
+        and all(
+            seat.invite_status == "accepted"
+            and seat.ready
+            and _node_ready_error(session, seat, scenario_version) is None
+            for seat in participants
+        )
     )
     target = "ready" if all_ready else "preparing"
     if table.status != target:
         table.status = target
         table.updated_at = now
+
+
+def set_seat_ready_state(
+    session,
+    table: PlayTableRecord,
+    seat: PlayTableSeatRecord,
+    *,
+    ready: bool,
+    now: datetime,
+) -> None:
+    if table.status not in {"preparing", "ready"}:
+        raise ValueError("table_not_preparing")
+    if ready:
+        if seat.invite_status != "accepted":
+            raise ValueError("invite_not_accepted")
+        scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+        if scenario_version is None:
+            raise ValueError("not_found")
+        if error := _node_ready_error(session, seat, scenario_version):
+            raise ValueError(error)
+    seat.ready = ready
+    seat.updated_at = now
+    sync_table_readiness(session, table, now=now)
+
+
+def _node_ready_error(
+    session,
+    seat: PlayTableSeatRecord,
+    scenario_version: ScenarioVersionRecord,
+) -> str | None:
+    if seat.card_id is None or seat.source_node_id is None or seat.working_sheet is None:
+        return "card_required"
+    card = session.get(CharacterCardRecord, seat.card_id)
+    source = session.get(CardNodeRecord, seat.source_node_id)
+    if (
+        card is None
+        or card.owner_account_id != seat.player_account_id
+        or card.retired
+        or source is None
+        or source.card_id != card.id
+    ):
+        return "card_not_usable"
+    exact_rule_version = (
+        seat.working_rule_version_ref in scenario_version.rule_stack
+        if scenario_version.rule_stack
+        else seat.working_rule_version_ref is None
+    )
+    return None if exact_rule_version else "card_version_mismatch"
+
+
+def _preparing_table_for_seat(session, seat: PlayTableSeatRecord) -> PlayTableRecord:
+    table = session.get(PlayTableRecord, seat.table_id)
+    if table is None:
+        raise ValueError("table_not_found")
+    if table.status not in {"preparing", "ready"}:
+        raise ValueError("table_not_preparing")
+    return table
 
 
 @dataclass(frozen=True)
@@ -332,9 +402,11 @@ class PlayTableSeatStore:
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
             record = session.get(PlayTableSeatRecord, seat_id)
             if record is None:
                 raise ValueError("seat_not_found")
+            table = _preparing_table_for_seat(session, record)
             if record.card_id != card_id:
                 record.source_node_id = None
                 record.working_sheet = None
@@ -344,6 +416,7 @@ class PlayTableSeatStore:
             record.card_id = card_id
             record.ready = False
             record.updated_at = now
+            sync_table_readiness(session, table, now=now)
             session.flush()
             session.refresh(record)
             return _detach(session, record)
@@ -358,9 +431,11 @@ class PlayTableSeatStore:
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
             record = session.get(PlayTableSeatRecord, seat_id)
             if record is None:
                 raise ValueError("seat_not_found")
+            table = _preparing_table_for_seat(session, record)
             source_node = session.get(CardNodeRecord, source_node_id)
             if source_node is None:
                 raise ValueError("seat_source_node_not_found")
@@ -373,6 +448,7 @@ class PlayTableSeatStore:
             record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
+            sync_table_readiness(session, table, now=now)
             session.flush()
             session.refresh(record)
             return _detach(session, record)
@@ -386,9 +462,11 @@ class PlayTableSeatStore:
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
             record = session.get(PlayTableSeatRecord, seat_id)
             if record is None:
                 raise ValueError("seat_not_found")
+            table = _preparing_table_for_seat(session, record)
             if record.source_node_id is None or record.working_sheet is None:
                 raise ValueError("seat_working_copy_not_set")
             record.working_sheet = deepcopy(sheet)
@@ -397,6 +475,7 @@ class PlayTableSeatStore:
             record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
+            sync_table_readiness(session, table, now=now)
             session.flush()
             session.refresh(record)
             return _detach(session, record)
@@ -408,9 +487,11 @@ class PlayTableSeatStore:
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
             record = session.get(PlayTableSeatRecord, seat_id)
             if record is None:
                 raise ValueError("seat_not_found")
+            table = _preparing_table_for_seat(session, record)
             record.source_node_id = None
             record.working_sheet = None
             record.working_rule_version_ref = None
@@ -418,6 +499,7 @@ class PlayTableSeatStore:
             record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
+            sync_table_readiness(session, table, now=now)
             session.flush()
             session.refresh(record)
             return _detach(session, record)
@@ -429,7 +511,16 @@ class PlayTableSeatStore:
         *,
         now: datetime,
     ) -> PlayTableSeatRecord:
-        return self._update(seat_id, now=now, ready=ready)
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            record = session.get(PlayTableSeatRecord, seat_id)
+            if record is None:
+                raise ValueError("seat_not_found")
+            table = _preparing_table_for_seat(session, record)
+            set_seat_ready_state(session, table, record, ready=ready, now=now)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
 
     def remove(self, seat_id: str, *, now: datetime) -> PlayTableSeatRecord:
         return self._update(seat_id, now=now, invite_status="removed", ready=False)

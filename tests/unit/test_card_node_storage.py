@@ -52,6 +52,7 @@ def _storage(tmp_path: Path):
         now=NOW,
     )
     seat = seats.invite(table.id, player.id, now=NOW)
+    seat = seats.set_invite_status(seat.id, "accepted", now=NOW)
     first_card = cards.create(
         owner_account_id=player.id,
         series_id=None,
@@ -360,7 +361,6 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     assigned = seats.assign_card(seat.id, card.id, now=NOW)
     assert assigned.working_revision == 1
     assert assigned.working_context_revision == 1
-    seats.set_ready(seat.id, True, now=NOW)
     working_sheet = {"stats": {"resolve": 4}, "notes": ["prepared"]}
 
     written = seats.set_working_copy(
