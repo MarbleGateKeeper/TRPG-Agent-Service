@@ -102,7 +102,12 @@ def _node_ready_error(
     scenario = session.get(ScenarioRecord, scenario_version.scenario_id)
     if scenario is None or card.series_id != scenario.series_id:
         return "card_not_usable"
-    if not _source_rule_package_matches(session, source, scenario_version.rule_stack):
+    if not _source_and_working_packages_match(
+        session,
+        source,
+        seat.working_rule_version_ref,
+        scenario_version.rule_stack,
+    ):
         return "card_not_usable"
     exact_rule_version = (
         seat.working_rule_version_ref in scenario_version.rule_stack
@@ -112,17 +117,23 @@ def _node_ready_error(
     return None if exact_rule_version else "card_version_mismatch"
 
 
-def _source_rule_package_matches(
+def _source_and_working_packages_match(
     session,
     source: CardNodeRecord,
+    working_rule_version_ref: str | None,
     rule_stack: list[str],
 ) -> bool:
     if not rule_stack:
-        return source.rule_version_ref is None
-    if source.rule_version_ref is None:
+        return source.rule_version_ref is None and working_rule_version_ref is None
+    if source.rule_version_ref is None or working_rule_version_ref is None:
         return False
     source_version = session.get(ContentPackageVersionRecord, source.rule_version_ref)
-    if source_version is None:
+    working_version = session.get(ContentPackageVersionRecord, working_rule_version_ref)
+    if (
+        source_version is None
+        or working_version is None
+        or source_version.package_id != working_version.package_id
+    ):
         return False
     return any(
         target is not None and target.package_id == source_version.package_id

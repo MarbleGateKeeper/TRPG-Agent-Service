@@ -373,17 +373,21 @@ def test_direct_ready_and_start_reject_a_node_less_legacy_assignment(tmp_path):
     assert game.snapshots.list_for_table(table.id) == []
 
 
-@pytest.mark.parametrize("invalid_source", ["foreign-series", "foreign-rule-package"])
+@pytest.mark.parametrize(
+    "invalid_source",
+    ["foreign-series", "foreign-rule-package", "cross-package-target"],
+)
 def test_direct_ready_rejects_sources_outside_the_table_card_domain(
     tmp_path,
     invalid_source,
 ):
     game = _game(tmp_path, min_players=1)
-    table = _open_table(game)
     nodes = CardNodeStore(game.cards.engine)
     series_id = None if invalid_source == "foreign-series" else game.series_id
     rule_version_ref = game.rule_v1_id
-    if invalid_source == "foreign-rule-package":
+    working_rule_version_ref = game.rule_v1_id
+    rule_stack = None
+    if invalid_source in {"foreign-rule-package", "cross-package-target"}:
         package = game.library.create_content_package(
             game.author_id,
             name="Unrelated Rules",
@@ -399,6 +403,11 @@ def test_direct_ready_rejects_sources_outside_the_table_card_domain(
             migration_notes=None,
             now=NOW,
         ).id
+        if invalid_source == "cross-package-target":
+            working_rule_version_ref = rule_version_ref
+            rule_version_ref = game.rule_v1_id
+            rule_stack = [game.rule_v1_id, working_rule_version_ref]
+    table = _open_table(game, rule_stack=rule_stack)
     card = game.cards_service.create_card(
         game.host_id,
         series_id=series_id,
@@ -414,7 +423,7 @@ def test_direct_ready_rejects_sources_outside_the_table_card_domain(
         seat.id,
         source_node_id=root.id,
         sheet=root.sheet,
-        rule_version_ref=game.rule_v1_id,
+        rule_version_ref=working_rule_version_ref,
         now=NOW,
     )
 
