@@ -2,16 +2,19 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardNodeRecord,
+    CardSnapshotRecord,
     CharacterCardRecord,
+    ContentPackageVersionRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
+    ScenarioRecord,
     ScenarioVersionRecord,
 )
 
@@ -96,12 +99,36 @@ def _node_ready_error(
         or source.card_id != card.id
     ):
         return "card_not_usable"
+    scenario = session.get(ScenarioRecord, scenario_version.scenario_id)
+    if scenario is None or card.series_id != scenario.series_id:
+        return "card_not_usable"
+    if not _source_rule_package_matches(session, source, scenario_version.rule_stack):
+        return "card_not_usable"
     exact_rule_version = (
         seat.working_rule_version_ref in scenario_version.rule_stack
         if scenario_version.rule_stack
         else seat.working_rule_version_ref is None
     )
     return None if exact_rule_version else "card_version_mismatch"
+
+
+def _source_rule_package_matches(
+    session,
+    source: CardNodeRecord,
+    rule_stack: list[str],
+) -> bool:
+    if not rule_stack:
+        return source.rule_version_ref is None
+    if source.rule_version_ref is None:
+        return False
+    source_version = session.get(ContentPackageVersionRecord, source.rule_version_ref)
+    if source_version is None:
+        return False
+    return any(
+        target is not None and target.package_id == source_version.package_id
+        for version_id in rule_stack
+        if (target := session.get(ContentPackageVersionRecord, version_id)) is not None
+    )
 
 
 def _preparing_table_for_seat(session, seat: PlayTableSeatRecord) -> PlayTableRecord:
@@ -213,6 +240,78 @@ class PlayTableStore:
             session.flush()
             session.refresh(record)
             return _detach(session, record)
+
+    def start_with_snapshots(
+        self,
+        table_id: str,
+        *,
+        now: datetime,
+    ) -> tuple[PlayTableRecord, list[CardSnapshotRecord]]:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table = session.get(PlayTableRecord, table_id)
+            if table is None:
+                raise ValueError("table_not_found")
+            if table.status != "ready":
+                raise ValueError("invalid_table_transition")
+            scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+            if scenario_version is None:
+                raise ValueError("table_not_ready")
+            participants = list(
+                session.scalars(
+                    select(PlayTableSeatRecord).where(
+                        PlayTableSeatRecord.table_id == table.id,
+                        PlayTableSeatRecord.invite_status.in_(("invited", "accepted")),
+                    )
+                )
+            )
+            accepted = [seat for seat in participants if seat.invite_status == "accepted"]
+            if (
+                len(accepted) != len(participants)
+                or (
+                    scenario_version.min_players is not None
+                    and len(accepted) < scenario_version.min_players
+                )
+                or any(
+                    not seat.ready or _node_ready_error(session, seat, scenario_version) is not None
+                    for seat in accepted
+                )
+            ):
+                raise ValueError("table_not_ready")
+            group_occupied = session.scalar(
+                select(PlayTableRecord.id)
+                .where(
+                    PlayTableRecord.id != table.id,
+                    PlayTableRecord.group_id == table.group_id,
+                    PlayTableRecord.status.in_(("active", "suspended")),
+                )
+                .limit(1)
+            )
+            if group_occupied is not None:
+                raise ValueError("group_active_table_conflict")
+            session.execute(
+                delete(CardSnapshotRecord).where(CardSnapshotRecord.table_id == table.id)
+            )
+            snapshots = [
+                CardSnapshotRecord(
+                    card_id=seat.card_id,
+                    table_id=table.id,
+                    sheet=deepcopy(seat.working_sheet),
+                    taken_at=now,
+                )
+                for seat in accepted
+            ]
+            session.add_all(snapshots)
+            table.status = "active"
+            table.started_at = now
+            table.updated_at = now
+            session.flush()
+            session.refresh(table)
+            for snapshot in snapshots:
+                session.refresh(snapshot)
+                session.expunge(snapshot)
+            session.expunge(table)
+            return table, snapshots
 
     def update_config(
         self,

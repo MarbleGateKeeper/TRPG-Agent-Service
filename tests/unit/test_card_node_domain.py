@@ -373,6 +373,58 @@ def test_direct_ready_and_start_reject_a_node_less_legacy_assignment(tmp_path):
     assert game.snapshots.list_for_table(table.id) == []
 
 
+@pytest.mark.parametrize("invalid_source", ["foreign-series", "foreign-rule-package"])
+def test_direct_ready_rejects_sources_outside_the_table_card_domain(
+    tmp_path,
+    invalid_source,
+):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    series_id = None if invalid_source == "foreign-series" else game.series_id
+    rule_version_ref = game.rule_v1_id
+    if invalid_source == "foreign-rule-package":
+        package = game.library.create_content_package(
+            game.author_id,
+            name="Unrelated Rules",
+            kind="rule",
+            overlay=False,
+            series_id=game.series_id,
+            now=NOW,
+        )
+        rule_version_ref = game.library.publish_content_package_version(
+            game.author_id,
+            package.id,
+            artifact_id=None,
+            migration_notes=None,
+            now=NOW,
+        ).id
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=series_id,
+        name="Invalid Legacy Source",
+        sheet={"source": invalid_source},
+        rule_version_ref=rule_version_ref,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    game.seats.assign_card(seat.id, card.id, now=NOW)
+    game.seats.set_working_copy(
+        seat.id,
+        source_node_id=root.id,
+        sheet=root.sheet,
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+
+    with pytest.raises(ValueError, match="card_not_usable"):
+        game.seats.set_ready(seat.id, True, now=NOW)
+
+    assert game.seats.get(seat.id).ready is False
+    assert game.tables.get(table.id).status == "preparing"
+
+
 def test_legacy_working_copy_mutators_reject_active_tables(tmp_path):
     game = _game(tmp_path, min_players=1)
     table = _open_table(game)
@@ -578,6 +630,45 @@ def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path)
         forks[0].id
     ]
     assert nodes.get(forks[0].id).sheet == {"edition": "new"}
+
+
+def test_same_version_major_adaptation_updates_working_copy_without_a_fork(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes="A structural rewrite.",
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Already Upgraded Hero",
+        sheet={"edition": "current"},
+        rule_version_ref=target.id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    updated = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "edited"},
+        target.id,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert updated.source_node_id == root.id
+    assert updated.working_sheet == {"edition": "edited"}
+    assert [node.id for node in nodes.tree_for_card(card.id)] == [root.id]
 
 
 def test_adaptation_rejects_stale_seat_context_without_creating_a_fork(

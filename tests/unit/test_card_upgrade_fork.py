@@ -8,8 +8,9 @@ from sqlalchemy import event, update
 from sqlalchemy.exc import IntegrityError
 
 from tests.unit.test_table_invites_cards import _game
-from trpg_service.storage.cards import CardNodeStore, CardSnapshotStore
+from trpg_service.storage.cards import CardNodeStore
 from trpg_service.storage.models import CharacterCardRecord
+from trpg_service.storage.tables_domain import PlayTableStore
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError
 
@@ -491,13 +492,13 @@ def test_upgrade_card_and_start_cannot_commit_active_with_unready_seat(
             """
         )
 
-    original_delete_for_table = CardSnapshotStore.delete_for_table
+    original_start_with_snapshots = PlayTableStore.start_with_snapshots
 
-    def signal_start_write(store, table_id):
+    def signal_start_write(store, table_id, *, now):
         start_reached_write.set()
-        return original_delete_for_table(store, table_id)
+        return original_start_with_snapshots(store, table_id, now=now)
 
-    monkeypatch.setattr(CardSnapshotStore, "delete_for_table", signal_start_write)
+    monkeypatch.setattr(PlayTableStore, "start_with_snapshots", signal_start_write)
 
     def start_table():
         try:

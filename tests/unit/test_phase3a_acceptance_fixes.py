@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -117,6 +118,69 @@ def test_start_cleans_orphan_snapshots(tmp_path):
     assert result.table.status == "active"
     sheets = [snapshot.sheet for snapshot in result.snapshots]
     assert {"stale": True} not in sheets
+
+
+def test_losing_concurrent_start_cannot_delete_winner_snapshots(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = game.tables_service.open_table(
+        game.host_id,
+        "group-1",
+        game.scenario_code,
+        now=NOW,
+    )
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Concurrent Host",
+        sheet={"resolve": 7},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+
+    nested_results = []
+
+    class CoordinatedTableStore:
+        def __init__(self, base):
+            self.base = base
+            self.inside_nested_start = False
+            self.start_other = None
+
+        def __getattr__(self, name):
+            return getattr(self.base, name)
+
+        def _interleave_start(self):
+            if self.inside_nested_start:
+                return
+            self.inside_nested_start = True
+            try:
+                nested_results.append(self.start_other())
+            finally:
+                self.inside_nested_start = False
+
+        def transition(self, table_id, target_status, *, now):
+            if target_status == "active":
+                self._interleave_start()
+            return self.base.transition(table_id, target_status, now=now)
+
+        def start_with_snapshots(self, table_id, *, now):
+            self._interleave_start()
+            return self.base.start_with_snapshots(table_id, now=now)
+
+    coordinated = CoordinatedTableStore(game.tables)
+    service = replace(game.tables_service, tables=coordinated)
+    coordinated.start_other = lambda: service.start(game.host_id, table.id, now=NOW)
+
+    with pytest.raises(TableError):
+        service.start(game.host_id, table.id, now=NOW)
+
+    assert len(nested_results) == 1
+    assert nested_results[0].table.status == "active"
+    stored = game.snapshots.list_for_table(table.id)
+    assert len(stored) == 1
+    assert stored[0].card_id == card.id
+    assert stored[0].sheet == {"resolve": 7}
 
 
 class _ExplodingNotifier:

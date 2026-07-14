@@ -256,7 +256,9 @@ class CardService:
                 player_account_id=player_account_id,
                 sheet=sheet,
                 target_version_ref=target.id,
-                create_major_fork=target.major_upgrade and target.preserve_previous,
+                create_major_fork=(
+                    target.id != current.id and target.major_upgrade and target.preserve_previous
+                ),
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,

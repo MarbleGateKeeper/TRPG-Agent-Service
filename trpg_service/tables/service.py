@@ -267,29 +267,11 @@ class TableService:
             raise TableError("group_active_table_conflict")
         if self.cards is None or self.snapshots is None:
             raise RuntimeError("table_card_stores_not_configured")
-        # 清掉上一次失败 start 留下的孤儿快照,避免 (card, table) 唯一索引卡死重试。
-        self.snapshots.delete_for_table(table.id)
-        snapshots = []
-        for seat in accepted:
-            card = self.cards.get(seat.card_id or "")
-            if card is None:
-                raise TableError("table_not_ready")
-            snapshots.append(
-                self.snapshots.create(
-                    card_id=card.id,
-                    table_id=table.id,
-                    sheet=seat.working_sheet,
-                    now=now,
-                )
-            )
         try:
-            started = self.tables.transition(table.id, "active", now=now)
+            started, snapshots = self.tables.start_with_snapshots(table.id, now=now)
         except ValueError as exc:
-            self.snapshots.delete_for_table(table.id)
             raise TableError(str(exc)) from exc
         except IntegrityError as exc:
-            # 并发双开:数据库部分唯一索引兜底,后到者清快照并回并发冲突语义。
-            self.snapshots.delete_for_table(table.id)
             raise TableError("group_active_table_conflict") from exc
         return StartResult(started, snapshots)
 
