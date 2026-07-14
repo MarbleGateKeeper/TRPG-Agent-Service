@@ -186,14 +186,20 @@ def test_migration_chain_rejects_missing_or_foreign_cards(tmp_path):
 
 class RecordingValidator:
     def __init__(self) -> None:
-        self.calls: list[tuple[dict, str]] = []
+        self.calls: list[tuple[dict, list[str]]] = []
 
-    def validate(self, sheet: dict, target_version_id: str) -> None:
-        self.calls.append((deepcopy(sheet), target_version_id))
+    def validate(
+        self,
+        session,
+        sheet: dict,
+        rule_stack: list[str],
+        **_context,
+    ) -> None:
+        self.calls.append((deepcopy(sheet), list(rule_stack)))
 
 
 def test_upgrade_card_compatibility_wrapper_adapts_working_copy_only(tmp_path):
-    game, table, _, rule_v3, _ = _upgrade_game(tmp_path)
+    game, table, _, rule_v3, alternate_v1 = _upgrade_game(tmp_path)
     source_sheet = {"stats": {"resolve": 4}}
     lineage_root = game.cards_service.create_card(
         game.host_id,
@@ -242,7 +248,7 @@ def test_upgrade_card_compatibility_wrapper_adapts_working_copy_only(tmp_path):
     assert validator.calls == [
         (
             {"stats": {"resolve": 5}, "talents": ["Watchful"]},
-            rule_v3.id,
+            [game.rule_v1_id, game.rule_v2_id, rule_v3.id, alternate_v1.id],
         )
     ]
     assert upgraded.id == game.seats.get_by_player(table.id, game.host_id).id

@@ -903,6 +903,31 @@ class PlayTableSeatRecord(Base):
     )
 
 
+class PlayTableAuditRecord(Base):
+    __tablename__ = "play_table_audits"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("pta"),
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    seat_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("play_table_seats.id"),
+        nullable=True,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class CardAssistMessageRecord(Base):
     __tablename__ = "card_assist_messages"
 

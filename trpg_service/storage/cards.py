@@ -1,10 +1,12 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from sqlalchemy import delete, func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
@@ -15,6 +17,7 @@ from trpg_service.storage.models import (
     ContentPackageVersionRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
+    ScenarioVersionRecord,
 )
 from trpg_service.storage.tables_domain import set_seat_ready_state
 
@@ -28,6 +31,19 @@ CARD_NODE_KINDS = {
     "major-fork",
 }
 TERMINAL_CARD_NODE_KINDS = {"settled", "aborted", "departed", "died"}
+
+
+class CardValidationCallback(Protocol):
+    def __call__(
+        self,
+        session: Session,
+        sheet: dict,
+        rule_stack: list[str],
+        *,
+        table_id: str,
+        seat_id: str | None,
+        now: datetime,
+    ) -> None: ...
 
 
 def _detach(session, record):
@@ -307,6 +323,7 @@ class CardNodeStore:
         expected_source_node_id: str,
         expected_working_rule_version_ref: str,
         expected_working_revision: int,
+        validate: CardValidationCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -343,8 +360,6 @@ class CardNodeStore:
             )
             if not exact_context and not idempotent_major_context:
                 raise ValueError("card_adaptation_context_changed")
-            if idempotent_major_context:
-                return _detach(session, seat)
             current_version = session.get(
                 ContentPackageVersionRecord,
                 seat.working_rule_version_ref,
@@ -356,6 +371,23 @@ class CardNodeStore:
                 or current_version.package_id != target_version.package_id
             ):
                 raise ValueError("card_adaptation_package_mismatch")
+            scenario_version = session.get(
+                ScenarioVersionRecord,
+                table.scenario_version_id,
+            )
+            if scenario_version is None or target_version_ref not in scenario_version.rule_stack:
+                raise ValueError("card_upgrade_target_invalid")
+            if validate is not None:
+                validate(
+                    session,
+                    deepcopy(sheet),
+                    list(scenario_version.rule_stack),
+                    table_id=table.id,
+                    seat_id=seat.id,
+                    now=now,
+                )
+            if idempotent_major_context:
+                return _detach(session, seat)
             if create_major_fork and not _is_current_major_fork(
                 source,
                 table_id=table_id,
@@ -407,6 +439,7 @@ class CardNodeStore:
         table_id: str,
         player_account_id: str,
         ready: bool,
+        validate: CardValidationCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -418,6 +451,21 @@ class CardNodeStore:
                 player_account_id=player_account_id,
             )
             set_seat_ready_state(session, table, seat, ready=ready, now=now)
+            if ready and validate is not None:
+                scenario_version = session.get(
+                    ScenarioVersionRecord,
+                    table.scenario_version_id,
+                )
+                if scenario_version is None:
+                    raise ValueError("not_found")
+                validate(
+                    session,
+                    deepcopy(seat.working_sheet),
+                    list(scenario_version.rule_stack),
+                    table_id=table.id,
+                    seat_id=seat.id,
+                    now=now,
+                )
             session.flush()
             session.refresh(seat)
             return _detach(session, seat)

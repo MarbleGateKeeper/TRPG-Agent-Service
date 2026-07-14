@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from sqlalchemy.orm import Session
+
 from trpg_service.storage.cards import CardNodeStore, CharacterCardStore
 from trpg_service.storage.models import (
     CardNodeRecord,
@@ -11,8 +13,17 @@ from trpg_service.storage.models import (
 from trpg_service.tables.service import TableError, TableService
 
 
-class CardSheetValidator(Protocol):
-    def validate(self, sheet: dict, target_version_id: str) -> None: ...
+class CardMechanicsValidatorProtocol(Protocol):
+    def validate(
+        self,
+        session: Session,
+        sheet: dict,
+        rule_stack: list[str],
+        *,
+        table_id: str,
+        seat_id: str | None,
+        now: datetime,
+    ) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -26,7 +37,7 @@ class UsableCardNode:
 class CardService:
     cards: CharacterCardStore
     table_service: TableService
-    validator: CardSheetValidator | None = None
+    validator: CardMechanicsValidatorProtocol | None = None
     nodes: CardNodeStore | None = None
 
     def __post_init__(self) -> None:
@@ -247,8 +258,6 @@ class CardService:
             raise TableError("invalid_card_sheet")
         if current.package_id != target.package_id:
             raise TableError("card_adaptation_package_mismatch")
-        if self.validator is not None:
-            self.validator.validate(sheet, target_version_id)
         try:
             return self.node_store.adapt_seat_working_copy(
                 seat_id=seat.id,
@@ -263,6 +272,7 @@ class CardService:
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,
                 expected_working_revision=seat.working_revision,
+                validate=self.validator.validate if self.validator is not None else None,
                 now=now,
             )
         except ValueError as exc:
@@ -358,6 +368,9 @@ class CardService:
                 table_id=table.id,
                 player_account_id=player_account_id,
                 ready=ready,
+                validate=(
+                    self.validator.validate if ready and self.validator is not None else None
+                ),
                 now=now,
             )
         except ValueError as exc:

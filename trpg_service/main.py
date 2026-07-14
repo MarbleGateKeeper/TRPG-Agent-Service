@@ -101,8 +101,10 @@ from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
+from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.tables.card_assist import CardAssistService
+from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
@@ -201,6 +203,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.card_node_store = CardNodeStore(app.state.engine)
     app.state.card_snapshot_store = CardSnapshotStore(app.state.engine)
     app.state.card_assist_message_store = CardAssistMessageStore(app.state.engine)
+    app.state.play_table_audit_store = PlayTableAuditStore(app.state.engine)
     app.state.library_service = LibraryService(
         accounts=app.state.account_store,
         series=app.state.series_store,
@@ -223,6 +226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.card_service = CardService(
         cards=app.state.character_card_store,
         table_service=app.state.table_service,
+        validator=CardMechanicsValidator(app.state.play_table_audit_store),
         nodes=app.state.card_node_store,
     )
     app.state.outbox = SqliteOutbox(app.state.engine)

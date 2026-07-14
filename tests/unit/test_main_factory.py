@@ -35,6 +35,10 @@ def test_create_app_wires_operator_build_model_profile(tmp_path):
     assert profile["contextWindowTokens"] == 353_400
     assert profile["requestTokenCap"] == 300_000
     assert profile["maxOutputTokens"] == 12_000
+    from trpg_service.tables.card_validation import CardMechanicsValidator
+
+    assert isinstance(app.state.card_service.validator, CardMechanicsValidator)
+    assert app.state.play_table_audit_store.engine is app.state.engine
 
 
 def test_provider_context_window_traverses_wrappers_and_uses_explicit_value():
