@@ -29,6 +29,11 @@ test("host participants keep console and preparation controls on one detail page
   assert.match(stylesSource, /\.platform-table-detail-stack/);
 });
 
+test("table cards keep long identifiers inside the mobile viewport", () => {
+  assert.match(stylesSource, /\.platform-table-card\s*>\s*\*\s*\{[^}]*min-width:\s*0/s);
+  assert.match(stylesSource, /\.platform-table-card\s+p\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+});
+
 test("TableConsolePage covers readiness, configuration, invitation, decisions, and start", () => {
   for (const operation of ["console", "configure", "invite", "decide", "start"]) {
     assert.match(consoleSource, new RegExp(`platformTables\\.${operation}`));

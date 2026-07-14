@@ -395,9 +395,14 @@ button {
   padding: var(--sp-4);
 }
 
+.platform-table-card > * {
+  min-width: 0;
+}
+
 .platform-table-card h2,
 .platform-table-card p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .platform-table-card > a {
