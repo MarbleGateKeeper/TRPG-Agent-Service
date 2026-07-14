@@ -307,6 +307,7 @@ class PlayTableSeatStore:
                 record.working_sheet = None
                 record.working_rule_version_ref = None
                 record.working_revision += 1
+                record.working_context_revision += 1
             record.card_id = card_id
             record.ready = False
             record.updated_at = now
@@ -336,6 +337,7 @@ class PlayTableSeatStore:
             record.working_sheet = deepcopy(sheet)
             record.working_rule_version_ref = rule_version_ref
             record.working_revision += 1
+            record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
             session.flush()
@@ -359,6 +361,7 @@ class PlayTableSeatStore:
             record.working_sheet = deepcopy(sheet)
             record.working_rule_version_ref = rule_version_ref
             record.working_revision += 1
+            record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
             session.flush()
@@ -379,6 +382,7 @@ class PlayTableSeatStore:
             record.working_sheet = None
             record.working_rule_version_ref = None
             record.working_revision += 1
+            record.working_context_revision += 1
             record.ready = False
             record.updated_at = now
             session.flush()

@@ -245,6 +245,7 @@ class CardNodeStore:
             seat.working_sheet = deepcopy(node.sheet)
             seat.working_rule_version_ref = node.rule_version_ref
             seat.working_revision += 1
+            seat.working_context_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -287,6 +288,7 @@ class CardNodeStore:
             seat.working_sheet = deepcopy(sheet)
             seat.working_rule_version_ref = rule_version_ref
             seat.working_revision += 1
+            seat.working_context_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -390,6 +392,7 @@ class CardNodeStore:
             seat.working_sheet = deepcopy(sheet)
             seat.working_rule_version_ref = target_version_ref
             seat.working_revision += 1
+            seat.working_context_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -652,6 +655,7 @@ class CardAssistMessageStore:
         expected_card_id: str | None,
         expected_source_node_id: str | None,
         expected_working_rule_version_ref: str | None,
+        expected_working_context_revision: int,
         now: datetime,
     ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
         if card_draft is not None and not isinstance(card_draft, dict):
@@ -676,6 +680,7 @@ class CardAssistMessageStore:
                 seat.card_id != expected_card_id
                 or seat.source_node_id != expected_source_node_id
                 or seat.working_rule_version_ref != expected_working_rule_version_ref
+                or seat.working_context_revision != expected_working_context_revision
             ):
                 raise ValueError("card_assist_context_changed")
             user_rounds = session.scalar(

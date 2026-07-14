@@ -356,8 +356,10 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     root = nodes.tree_for_card(card.id)[0]
     memorial_node_ids = [node.id for node in nodes.tree_for_card(card.id)]
     assert seat.working_revision == 0
+    assert seat.working_context_revision == 0
     assigned = seats.assign_card(seat.id, card.id, now=NOW)
     assert assigned.working_revision == 1
+    assert assigned.working_context_revision == 1
     seats.set_ready(seat.id, True, now=NOW)
     working_sheet = {"stats": {"resolve": 4}, "notes": ["prepared"]}
 
@@ -377,6 +379,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     }
     assert written.working_rule_version_ref is None
     assert written.working_revision == 2
+    assert written.working_context_revision == 2
     assert written.ready is False
     written.working_sheet["stats"]["resolve"] = 0
     assert seats.get(seat.id).working_sheet == {
@@ -395,6 +398,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     assert updated.source_node_id == root.id
     assert updated.working_sheet == {"stats": {"resolve": 5}}
     assert updated.working_revision == 3
+    assert updated.working_context_revision == 3
     assert updated.ready is False
     assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
 
@@ -404,6 +408,7 @@ def test_seat_working_copy_can_be_set_updated_read_and_cleared(tmp_path):
     assert cleared.working_sheet is None
     assert cleared.working_rule_version_ref is None
     assert cleared.working_revision == 4
+    assert cleared.working_context_revision == 4
     assert cleared.ready is False
     assert [node.id for node in nodes.tree_for_card(card.id)] == memorial_node_ids
     with pytest.raises(ValueError, match="seat_working_copy_not_set"):
@@ -514,10 +519,12 @@ def test_card_node_and_seat_working_copy_schema(tmp_path):
     assert isinstance(seat_columns["working_sheet"]["type"], JSON)
     assert isinstance(seat_columns["working_rule_version_ref"]["type"], String)
     assert isinstance(seat_columns["working_revision"]["type"], Integer)
+    assert isinstance(seat_columns["working_context_revision"]["type"], Integer)
     assert seat_columns["source_node_id"]["nullable"] is True
     assert seat_columns["working_sheet"]["nullable"] is True
     assert seat_columns["working_rule_version_ref"]["nullable"] is True
     assert seat_columns["working_revision"]["nullable"] is False
+    assert seat_columns["working_context_revision"]["nullable"] is False
     seat_foreign_keys = {
         foreign_key["constrained_columns"][0]: foreign_key["referred_table"]
         for foreign_key in inspector.get_foreign_keys("play_table_seats")

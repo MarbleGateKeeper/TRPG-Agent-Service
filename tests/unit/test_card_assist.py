@@ -523,6 +523,9 @@ async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
     game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
     initial_revision = game.seats.get_by_player(table.id, game.host_id).working_revision
+    initial_context_revision = game.seats.get_by_player(
+        table.id, game.host_id
+    ).working_context_revision
 
     await service.send(game.host_id, table.id, "Review it.", now=NOW)
     await service.send(game.host_id, table.id, "Save a draft.", now=NOW)
@@ -537,6 +540,7 @@ async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     assert seat.card_draft is None
     assert seat.working_sheet == {"source": "draft"}
     assert seat.working_revision == initial_revision + 1
+    assert seat.working_context_revision == initial_context_revision
     assert seat.ready is False
     assert game.cards.get(card.id).sheet == {"source": "assigned"}
 
@@ -598,6 +602,111 @@ async def test_delayed_response_rejects_node_switch_without_messages_or_overwrit
     assert seat.card_id == second.id
     assert seat.source_node_id == second_root.id
     assert seat.working_sheet == {"source": "second"}
+
+
+async def test_delayed_response_rejects_same_node_manual_edit_without_messages(tmp_path):
+    class DelayedProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            self.started.set()
+            await self.release.wait()
+            return ModelResponse(
+                text="Save delayed draft.",
+                tool_calls=[
+                    ModelToolCall(
+                        id="save",
+                        name="save_card_draft",
+                        arguments={"sheet": {"source": "delayed"}},
+                    )
+                ],
+            )
+
+    provider = DelayedProvider()
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Manual Hero",
+        sheet={"source": "initial"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    send_task = asyncio.create_task(
+        service.send(game.host_id, table.id, "Revise this card.", now=NOW)
+    )
+    await asyncio.wait_for(provider.started.wait(), timeout=1)
+    game.cards_service.update_working_copy(
+        game.host_id,
+        table.id,
+        {"source": "manual"},
+        now=NOW,
+    )
+    provider.release.set()
+
+    with pytest.raises(TableError, match="card_assist_context_changed"):
+        await send_task
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert messages.list_for_seat(seat.id) == []
+    assert seat.working_sheet == {"source": "manual"}
+
+
+async def test_same_context_assist_completions_remain_last_completion_wins(tmp_path):
+    class CompletionProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = [asyncio.Event(), asyncio.Event()]
+            self.release = [asyncio.Event(), asyncio.Event()]
+
+        async def complete(self, request):
+            index = len(self.requests)
+            self.requests.append(request)
+            self.started[index].set()
+            await self.release[index].wait()
+            return ModelResponse(
+                text=f"Saved {index}.",
+                tool_calls=[
+                    ModelToolCall(
+                        id=f"save-{index}",
+                        name="save_card_draft",
+                        arguments={"sheet": {"completion": index}},
+                    )
+                ],
+            )
+
+    provider = CompletionProvider()
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Concurrent Hero",
+        sheet={"completion": "initial"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    initial = game.seats.get_by_player(table.id, game.host_id)
+    first = asyncio.create_task(service.send(game.host_id, table.id, "First.", now=NOW))
+    await asyncio.wait_for(provider.started[0].wait(), timeout=1)
+    second = asyncio.create_task(service.send(game.host_id, table.id, "Second.", now=NOW))
+    await asyncio.wait_for(provider.started[1].wait(), timeout=1)
+
+    provider.release[1].set()
+    await second
+    provider.release[0].set()
+    await first
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert len(messages.list_for_seat(seat.id)) == 4
+    assert seat.working_sheet == {"completion": 0}
+    assert seat.working_revision == initial.working_revision + 2
+    assert seat.working_context_revision == initial.working_context_revision
 
 
 async def test_delayed_response_rejects_ordinary_adaptation_without_messages(tmp_path):
@@ -782,6 +891,7 @@ def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path)
             expected_card_id=seat.card_id,
             expected_source_node_id=seat.source_node_id,
             expected_working_rule_version_ref=seat.working_rule_version_ref,
+            expected_working_context_revision=seat.working_context_revision,
             now=NOW,
         )
 
