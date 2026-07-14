@@ -283,6 +283,15 @@ class PlayTableSeatStore:
     ) -> PlayTableSeatRecord:
         return self._update(seat_id, now=now, reachable=reachable)
 
+    def set_safety_notes(
+        self,
+        seat_id: str,
+        safety_notes: str | None,
+        *,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        return self._update(seat_id, now=now, safety_notes=safety_notes)
+
     def assign_card(
         self,
         seat_id: str,

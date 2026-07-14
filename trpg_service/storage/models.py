@@ -4,6 +4,7 @@ from uuid import uuid4
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -815,6 +816,7 @@ class PlayTableSeatRecord(Base):
         nullable=True,
         index=True,
     )
+    safety_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -828,6 +830,33 @@ class PlayTableSeatRecord(Base):
             "table_id",
             "player_account_id",
             unique=True,
+        ),
+    )
+
+
+class CardAssistMessageRecord(Base):
+    __tablename__ = "card_assist_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cam"))
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    seat_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_table_seats.id"),
+        nullable=False,
+        index=True,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user', 'assistant')",
+            name="ck_card_assist_messages_role",
         ),
     )
 

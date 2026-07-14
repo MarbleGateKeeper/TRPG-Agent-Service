@@ -2,11 +2,16 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import CardSnapshotRecord, CharacterCardRecord
+from trpg_service.storage.models import (
+    CardAssistMessageRecord,
+    CardSnapshotRecord,
+    CharacterCardRecord,
+    PlayTableSeatRecord,
+)
 
 
 def _detach(session, record):
@@ -51,6 +56,24 @@ class CharacterCardStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(CharacterCardRecord, card_id))
 
+    def update_sheet(
+        self,
+        card_id: str,
+        sheet: dict,
+        rule_version_ref: str | None,
+        now: datetime,
+    ) -> CharacterCardRecord:
+        with session_scope(self.engine) as session:
+            record = session.get(CharacterCardRecord, card_id)
+            if record is None:
+                raise ValueError("card_not_found")
+            record.sheet = deepcopy(sheet)
+            record.rule_version_ref = rule_version_ref
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
     def list_by_owner(self, owner_account_id: str) -> list[CharacterCardRecord]:
         return self._list(CharacterCardRecord.owner_account_id == owner_account_id)
 
@@ -80,6 +103,65 @@ class CharacterCardStore:
             for record in records:
                 session.expunge(record)
             return records
+
+
+@dataclass(frozen=True)
+class CardAssistMessageStore:
+    engine: Engine
+
+    def append(
+        self,
+        *,
+        table_id: str,
+        seat_id: str,
+        role: str,
+        text: str,
+        now: datetime,
+    ) -> CardAssistMessageRecord:
+        if role not in {"user", "assistant"}:
+            raise ValueError("invalid_card_assist_role")
+        with session_scope(self.engine) as session:
+            seat = session.get(PlayTableSeatRecord, seat_id)
+            if seat is None:
+                raise ValueError("card_assist_seat_not_found")
+            if seat.table_id != table_id:
+                raise ValueError("card_assist_seat_table_mismatch")
+            record = CardAssistMessageRecord(
+                table_id=table_id,
+                seat_id=seat_id,
+                role=role,
+                text=text,
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def list_for_seat(self, seat_id: str) -> list[CardAssistMessageRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(CardAssistMessageRecord)
+                    .where(CardAssistMessageRecord.seat_id == seat_id)
+                    .order_by(
+                        CardAssistMessageRecord.created_at,
+                        CardAssistMessageRecord.id,
+                    )
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def count_for_seat(self, seat_id: str) -> int:
+        with session_scope(self.engine) as session:
+            count = session.scalar(
+                select(func.count(CardAssistMessageRecord.id)).where(
+                    CardAssistMessageRecord.seat_id == seat_id
+                )
+            )
+            return int(count or 0)
 
 
 @dataclass(frozen=True)

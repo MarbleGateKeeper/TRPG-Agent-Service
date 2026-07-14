@@ -7,6 +7,7 @@ EXPECTED_EXPORTS = {
     "AccountStore",
     "AchievementDefinitionStore",
     "CanonNodeStore",
+    "CardAssistMessageStore",
     "CardSnapshotStore",
     "CharacterCardStore",
     "ContentEntryStore",
