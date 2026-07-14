@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Clock3, Play, Send, UsersRound } from "lucide-react";
+import { Clock3, Play, Send, ShieldCheck, UsersRound } from "lucide-react";
 
 import { platformTables, type TableConsole } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
@@ -8,9 +8,21 @@ import { workbenchCopy } from "../../copy";
 type TableConsolePageProps = {
   tableId: string;
   onLoggedOut: () => void;
+  reloadToken?: number;
+  onChanged?: () => void;
 };
 
-export default function TableConsolePage({ tableId, onLoggedOut }: TableConsolePageProps) {
+function VersionSpectrum({ table }: { table: TableConsole["table"] }) {
+  return (
+    <div className="platform-version-spectrum" aria-label="Pinned version spectrum">
+      <strong>{`Scenario v${table.scenarioVersion.version}`}</strong>
+      {table.ruleStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
+      {table.backgroundStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
+    </div>
+  );
+}
+
+export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0, onChanged }: TableConsolePageProps) {
   const copy = workbenchCopy.platform.tables;
   const [data, setData] = useState<TableConsole | null>(null);
   const [busy, setBusy] = useState(false);
@@ -18,6 +30,7 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
   const [inviteQq, setInviteQq] = useState("");
   const [deadline, setDeadline] = useState("");
   const [hostPlays, setHostPlays] = useState(true);
+  const [safetyItems, setSafetyItems] = useState<string[]>([]);
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -33,6 +46,9 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
       }
       if (cause.message === "table_full") {
         return copy.errors.tableFull;
+      }
+      if (cause.message === "card_unfit") {
+        return copy.errors.cardUnfit;
       }
       if (cause.status === 404) {
         return copy.errors.notFound;
@@ -52,8 +68,12 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
 
   async function load() {
     try {
-      const next = await platformTables.console(tableId);
+      const [next, safety] = await Promise.all([
+        platformTables.console(tableId),
+        platformTables.safetyMerged(tableId),
+      ]);
       setData(next);
+      setSafetyItems(safety.items);
       setDeadline(toLocalInputValue(next.table.deadlineAt));
       setHostPlays(next.table.hostPlays);
       setError(null);
@@ -68,7 +88,7 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
 
   useEffect(() => {
     void load();
-  }, [tableId]);
+  }, [tableId, reloadToken]);
 
   async function run(operation: () => Promise<unknown>): Promise<boolean> {
     if (busy) {
@@ -78,6 +98,7 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
     setError(null);
     try {
       await operation();
+      onChanged?.();
       await load();
       return true;
     } catch (cause) {
@@ -107,6 +128,8 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
     }
   }
 
+  const terminal = Boolean(data && ["active", "suspended", "settled", "cancelled"].includes(data.table.status));
+
   if (!data && !error) {
     return <section className="platform-workspace"><p>{copy.loading}</p></section>;
   }
@@ -120,21 +143,37 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
       {data ? (
         <div className="platform-table-grid">
           <article className="platform-table-card">
+            <h2>{copy.versionSpectrumTitle}</h2>
+            <VersionSpectrum table={data.table} />
+            <span className="platform-status-badge">{copy.tableStatusLabel(data.table.status)}</span>
+          </article>
+          <article className="platform-table-card">
             <h2>{copy.readinessTitle}</h2>
             <ul className="platform-table-list">
-              {data.seats.map((seat) => <li key={seat.id}><span>{seat.qqUserId || copy.unknownPlayer}</span><span>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</span></li>)}
+              {data.seats.map((seat) => <li key={seat.id}>
+                <span>{seat.qqUserId || copy.unknownPlayer}<small>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</small></span>
+                <span className="platform-actions">
+                  {seat.fitnessBlocked ? <span className="platform-error">{copy.fitnessBlocked}</span> : null}
+                  {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
+                </span>
+              </li>)}
             </ul>
+          </article>
+          <article className="platform-table-card">
+            <h2>{copy.safetyMergedTitle}</h2>
+            {safetyItems.length ? <ul className="platform-table-list">{safetyItems.map((item) => <li key={item}><span>{item}</span></li>)}</ul> : <p>{copy.noSafety}</p>}
+            <p>{copy.safetyAnonymous}</p>
           </article>
           <form className="platform-table-card platform-form" onSubmit={submitInvite}>
             <h2>{copy.inviteTitle}</h2>
-            <label className="platform-field"><span>{copy.inviteQq}</span><input disabled={busy} inputMode="numeric" onChange={(event) => setInviteQq(event.target.value)} pattern="\d+" required value={inviteQq} /></label>
-            <button className="platform-secondary-button" disabled={busy} type="submit"><Send aria-hidden="true" size={16} />{copy.inviteAction}</button>
+            <label className="platform-field"><span>{copy.inviteQq}</span><input disabled={busy || terminal} inputMode="numeric" onChange={(event) => setInviteQq(event.target.value)} pattern="\d+" required value={inviteQq} /></label>
+            <button className="platform-secondary-button" disabled={busy || terminal} type="submit"><Send aria-hidden="true" size={16} />{copy.inviteAction}</button>
           </form>
           <form className="platform-table-card platform-form" onSubmit={submitConfig}>
             <h2>{copy.configTitle}</h2>
-            <label className="platform-field"><span>{copy.deadline}</span><input disabled={busy} onChange={(event) => setDeadline(event.target.value)} required type="datetime-local" value={deadline} /></label>
-            <label className="platform-checkbox"><input checked={hostPlays} disabled={busy} onChange={(event) => setHostPlays(event.target.checked)} type="checkbox" /><span>{copy.hostPlays}</span></label>
-            <button className="platform-secondary-button" disabled={busy} type="submit"><Clock3 aria-hidden="true" size={16} />{copy.saveConfig}</button>
+            <label className="platform-field"><span>{copy.deadline}</span><input disabled={busy || terminal} onChange={(event) => setDeadline(event.target.value)} required type="datetime-local" value={deadline} /></label>
+            <label className="platform-checkbox"><input checked={hostPlays} disabled={busy || terminal} onChange={(event) => setHostPlays(event.target.checked)} type="checkbox" /><span>{copy.hostPlays}</span></label>
+            <button className="platform-secondary-button" disabled={busy || terminal} type="submit"><Clock3 aria-hidden="true" size={16} />{copy.saveConfig}</button>
           </form>
           {data.table.decisionRequestedAt ? (
             <article className="platform-table-card">

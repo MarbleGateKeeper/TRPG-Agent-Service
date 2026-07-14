@@ -18,6 +18,13 @@ export type EntityVersion = {
   version: number;
   artifactId: string | null;
   migrationNotes: string | null;
+  ruleStackPackages?: Array<{ id: string; packageId?: string; name: string; version: number | null; majorUpgrade: boolean }>;
+  backgroundStackPackages?: Array<{ id: string; packageId?: string; name: string; version: number | null; majorUpgrade: boolean }>;
+  versionSpectrum?: {
+    scenarioVersion: { id: string; version: number };
+    ruleStack: Array<{ id: string; name: string; version: number | null; majorUpgrade: boolean }>;
+    backgroundStack: Array<{ id: string; name: string; version: number | null; majorUpgrade: boolean }>;
+  };
 };
 
 export type SeriesWork = {

@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const platformDirectory = new URL(".", import.meta.url);
+const platformPath = fileURLToPath(platformDirectory);
+const source = (name) => readFileSync(new URL(name, platformDirectory), "utf8");
+const tablesSource = source("TablesPage.tsx");
+const consoleSource = source("TableConsolePage.tsx");
+const worksSource = source("WorksPage.tsx");
+const authorApiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
+const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
+const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
+
+test("preparation source exposes the node workflow and synchronous assist", () => {
+  for (const operation of ["usableNodes", "enterWithNode", "updateWorkingCopy", "upgradeOptions", "adapt", "cardAssistHistory", "sendCardAssist", "saveSafety", "forkCard"]) {
+    assert.match(apiSource, new RegExp(`function ${operation}`));
+  }
+  for (const operation of ["enterWithNode", "updateWorkingCopy", "upgradeOptions", "adapt", "sendCardAssist", "saveSafety", "forkCard"]) {
+    assert.match(tablesSource, new RegExp(`platformTables\\.${operation}`));
+  }
+  assert.match(tablesSource, /needsAdaptation/);
+  assert.match(tablesSource, /expectedRevision/);
+  assert.match(tablesSource, /migrationSteps/);
+  assert.match(consoleSource, /safetyMerged/);
+  assert.match(consoleSource, /reloadToken/);
+  assert.match(worksSource, /versionSpectrum/);
+  assert.match(authorApiSource, /versionSpectrum/);
+});
+
+test("platform TSX sources contain no hardcoded CJK text", () => {
+  const files = readdirSync(new URL(".", import.meta.url)).filter((name) => name.endsWith(".tsx"));
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(join(platformPath, file), "utf8"), HARDCODED_CJK, file);
+  }
+});

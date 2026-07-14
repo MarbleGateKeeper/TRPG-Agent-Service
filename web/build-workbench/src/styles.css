@@ -420,6 +420,18 @@ button {
   padding-top: var(--sp-2);
 }
 
+.platform-status-badge { display: inline-flex; width: fit-content; border-radius: 999px; background: var(--paper-inset); color: var(--ink-soft); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-caption); }
+.platform-version-spectrum { display: flex; flex-wrap: wrap; gap: var(--sp-2); color: var(--ink-soft); font-size: var(--fs-caption); }
+.platform-version-spectrum span, .platform-version-spectrum strong { border: var(--line-w) solid var(--line); border-radius: var(--r-s); padding: var(--sp-1) var(--sp-2); }
+.platform-node-tree, .platform-migration-list { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.platform-node-button { display: grid; width: 100%; gap: var(--sp-1); border: var(--line-w) solid var(--line); border-radius: var(--r-s); background: var(--paper-inset); color: var(--ink); padding: var(--sp-2); text-align: start; cursor: pointer; }
+.platform-node-button span, .platform-node-button small, .platform-node-button em { color: var(--ink-soft); font-size: var(--fs-caption); font-style: normal; }
+.platform-node-button em { color: var(--vermilion); }
+.platform-node-selected { border-color: var(--vermilion); }
+.platform-assist-history { display: grid; max-height: 18rem; gap: var(--sp-2); overflow: auto; }
+.platform-assist-history p { display: grid; gap: var(--sp-1); margin: 0; border-bottom: var(--line-w) solid var(--line); padding-bottom: var(--sp-2); }
+.platform-table-list small { display: block; color: var(--ink-soft); font-size: var(--fs-caption); }
+
 .platform-field input[type="file"] {
   width: 100%;
   min-width: 0;

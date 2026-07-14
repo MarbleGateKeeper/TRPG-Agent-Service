@@ -107,6 +107,10 @@ function VersionList({ versions }: { versions: EntityVersion[] }) {
             <div>
               <strong>{copy.versionLabel(version.version)}</strong>
               <span>{version.migrationNotes || copy.noMigrationNotes}</span>
+              {version.versionSpectrum ? <div className="platform-version-spectrum" aria-label="Pinned version spectrum">
+                <strong>{`Scenario v${version.versionSpectrum.scenarioVersion.version}`}</strong>
+                {[...version.versionSpectrum.ruleStack, ...version.versionSpectrum.backgroundStack].map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
+              </div> : null}
             </div>
             <a
               className="platform-secondary-button"

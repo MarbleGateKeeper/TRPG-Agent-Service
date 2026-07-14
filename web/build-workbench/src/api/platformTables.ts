@@ -12,6 +12,58 @@ export type TableSeat = {
   cardId: string | null;
   cardName: string | null;
   ready: boolean;
+  sourceNodeId: string | null;
+  workingRuleVersionRef: string | null;
+  workingRevision: number;
+  workingContextRevision: number;
+  fitnessBlocked?: boolean;
+  fitnessIssues?: string[];
+};
+
+export type VersionPackage = {
+  id: string;
+  packageId?: string;
+  name: string;
+  version: number | null;
+  majorUpgrade: boolean;
+  preservePrevious?: boolean;
+};
+
+export type VersionSpectrum = {
+  scenarioVersion: {
+    id: string;
+    version: number;
+    migrationNotes?: string | null;
+    majorUpgrade?: boolean;
+    preservePrevious?: boolean;
+  };
+  ruleStack: VersionPackage[];
+  backgroundStack: VersionPackage[];
+};
+
+export type CardNode = {
+  id: string;
+  cardId: string;
+  cardName: string | null;
+  parentId: string | null;
+  kind: string;
+  sheet: Record<string, unknown>;
+  ruleVersionRef: string | null;
+  sourceTableId: string | null;
+  experience: unknown[];
+  needsAdaptation: boolean;
+  isLeaf: boolean;
+  childIds: string[];
+};
+
+export type WorkingCopy = {
+  cardId: string | null;
+  sourceNodeId: string;
+  sourceNode: CardNode | null;
+  sheet: Record<string, unknown>;
+  ruleVersionRef: string | null;
+  revision: number;
+  contextRevision: number;
 };
 
 export type CharacterCard = {
@@ -31,6 +83,11 @@ export type TableSummary = {
   scenarioName: string;
   scenarioVersionId: string;
   ruleStack: string[];
+  backgroundStack: string[];
+  scenarioVersion: VersionSpectrum["scenarioVersion"];
+  ruleStackPackages: VersionPackage[];
+  backgroundStackPackages: VersionPackage[];
+  versionSpectrum: VersionSpectrum;
   canonNodeId: string | null;
   hostAccountId: string;
   hostPlays: boolean;
@@ -51,11 +108,25 @@ export type TablePreparation = {
   table: TableSummary;
   seat: TableSeat;
   usableCards: CharacterCard[];
+  usableNodes: CardNode[];
+  workingCopy: WorkingCopy | null;
 };
 
 export type TableConsole = {
   table: TableSummary;
   seats: TableSeat[];
+};
+
+export type CardAssistMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: string;
+};
+
+export type CardAssistHistory = {
+  messages: CardAssistMessage[];
+  cardDraft: Record<string, unknown> | null;
 };
 
 export type StartResult = {
@@ -99,6 +170,55 @@ export function preparation(tableId: string): Promise<TablePreparation> {
   return request<TablePreparation>(`/platform/api/tables/${encodeURIComponent(tableId)}/preparation`);
 }
 
+export function usableNodes(tableId: string): Promise<{ table: TableSummary; seat: TableSeat; nodes: CardNode[] }> {
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/usable-nodes`);
+}
+
+export function enterWithNode(tableId: string, nodeId: string): Promise<{ seat: TableSeat; workingCopy: WorkingCopy }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/enter-with-node`, { nodeId });
+}
+
+export function readWorkingCopy(tableId: string): Promise<{ table: TableSummary; seat: TableSeat; workingCopy: WorkingCopy | null }> {
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/working-copy`);
+}
+
+export function updateWorkingCopy(tableId: string, sheet: Record<string, unknown>, expectedRevision?: number): Promise<{ seat: TableSeat; workingCopy: WorkingCopy }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/working-copy`, { sheet, expectedRevision });
+}
+
+export function adapt(tableId: string, payload: { sheet: Record<string, unknown>; targetVersionId: string; expectedRevision?: number }): Promise<{ seat: TableSeat; workingCopy: WorkingCopy; targetVersion: VersionPackage; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/adapt`, payload);
+}
+
+export function upgradeOptions(tableId: string, targetVersionId?: string): Promise<{ options: Array<{ targetVersion: VersionPackage; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } }>; targetVersion: VersionPackage | null; migrationChain: { crossPackage: boolean; steps: Array<{ version: number; migrationNotes: string | null }> } | null; workingRevision: number }> {
+  const query = targetVersionId ? `?targetVersionId=${encodeURIComponent(targetVersionId)}` : "";
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/upgrade-options${query}`);
+}
+
+export function saveSafety(tableId: string, text: string): Promise<{ seatId: string; text: string | null; notes: string | null }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/safety`, { text });
+}
+
+export function readSafety(tableId: string): Promise<{ seatId: string; text: string | null; notes: string | null }> {
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/safety`);
+}
+
+export function safetyMerged(tableId: string): Promise<{ items: string[]; entries: string[] }> {
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/safety-merged`);
+}
+
+export function cardAssistHistory(tableId: string): Promise<CardAssistHistory> {
+  return request(`/platform/api/tables/${encodeURIComponent(tableId)}/card-assist`);
+}
+
+export function sendCardAssist(tableId: string, text: string): Promise<{ message: CardAssistMessage; text: string; cardDraft: Record<string, unknown> | null }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/card-assist`, { text });
+}
+
+export function forkCard(tableId: string, payload: { sourceCardId: string; seriesId?: string | null; ruleVersionRef?: string | null; name: string; sheet: Record<string, unknown> }): Promise<{ card: CharacterCard; forkedFrom: string | null }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/fork-card`, payload);
+}
+
 export function respond(tableId: string, accept: boolean): Promise<TableSeat> {
   return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/respond`, { accept });
 }
@@ -116,6 +236,10 @@ export function assignCard(tableId: string, cardId: string): Promise<TableSeat> 
 
 export function setReady(tableId: string, ready: boolean): Promise<TableSeat> {
   return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/ready`, { ready });
+}
+
+export function overrideFitness(tableId: string, seatId: string): Promise<TableSeat> {
+  return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/override-fitness`, { seatId });
 }
 
 export function console(tableId: string): Promise<TableConsole> {
@@ -148,10 +272,23 @@ export function start(tableId: string): Promise<StartResult> {
 export const platformTables = {
   mine,
   preparation,
+  usableNodes,
+  enterWithNode,
+  readWorkingCopy,
+  updateWorkingCopy,
+  adapt,
+  upgradeOptions,
+  saveSafety,
+  readSafety,
+  safetyMerged,
+  cardAssistHistory,
+  sendCardAssist,
+  forkCard,
   respond,
   createCard,
   assignCard,
   setReady,
+  overrideFitness,
   console,
   configure,
   invite,
