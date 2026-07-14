@@ -1,7 +1,9 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from tests.support.packages import (
     write_v2_background_package,
@@ -11,6 +13,8 @@ from tests.support.packages import (
 )
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import VersionContentEntryRecord
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -125,6 +129,68 @@ def test_rule_and_background_imports_materialize_content_package_versions(tmp_pa
         version = app.state.content_package_store.latest_version(package.id)
         assert version.version == 1
         assert version.artifact_id == imported["artifactId"]
+
+
+def test_imported_noncanonical_rule_manifest_role_drives_card_registry(tmp_path):
+    app = _app(tmp_path)
+    password = _provision(app, "52011")
+    client = _client(app, "52011", password)
+    rule_source = write_v2_rule_package(
+        tmp_path / "rule-registry-incoming",
+        package_id="rule.registry-imported",
+        manifest_path="content/rules/rule-manifest.json",
+        manifest_content={
+            "id": "rule.registry-imported",
+            "kind": "rule-package",
+            "contentSchema": "content-schema.json",
+            "vocab": "vocab.json",
+        },
+        additional_json_members={
+            "content/rules/content-schema.json": {
+                "types": {"spell": {"vocabRefs": [{"path": "school", "vocab": "schools"}]}}
+            },
+            "content/rules/vocab.json": {"schools": ["lunar"]},
+            "content/spells.json": [
+                {"id": "spell.moon", "type": "spell", "school": "lunar"},
+                {"id": "spell.sun", "type": "spell", "school": "solar"},
+            ],
+        },
+    )
+
+    imported = _import(client, rule_source)
+
+    assert imported.status_code == 201
+    package = app.state.content_package_store.get(imported.json()["entity"]["id"])
+    version = app.state.content_package_store.latest_version(package.id)
+    with session_scope(app.state.engine) as session:
+        manifest_roles = set(
+            session.scalars(
+                select(VersionContentEntryRecord.document_role).where(
+                    VersionContentEntryRecord.version_ref == version.id,
+                    VersionContentEntryRecord.document == "rules/rule-manifest.json",
+                )
+            )
+        )
+    assert manifest_roles == {"rule-package-manifest"}
+    with session_scope(app.state.engine) as session:
+        app.state.card_service.validator.validate(
+            session,
+            {"mechanics": [{"contentRef": "spell.moon", "params": {}}]},
+            [version.id],
+            table_id="tbl_imported_registry",
+            seat_id=None,
+            now=NOW,
+        )
+    with session_scope(app.state.engine) as session:
+        with pytest.raises(ValueError, match="card_sheet_invalid"):
+            app.state.card_service.validator.validate(
+                session,
+                {"mechanics": [{"contentRef": "spell.sun", "params": {}}]},
+                [version.id],
+                table_id="tbl_imported_registry",
+                seat_id=None,
+                now=NOW,
+            )
 
 
 def test_import_rejects_unsupported_domain_and_non_v2_payload(tmp_path):

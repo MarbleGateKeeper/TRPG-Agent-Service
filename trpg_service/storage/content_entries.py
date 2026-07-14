@@ -79,6 +79,7 @@ class ContentEntryStore:
         entry_id: str,
         audience: list[str],
         position: int,
+        document_role: str | None = None,
     ) -> VersionContentEntryRecord:
         if not audience:
             raise ValueError("empty_content_entry_audience")
@@ -92,6 +93,7 @@ class ContentEntryStore:
             document=document,
             document_key=document_key,
             entry_id=entry_id,
+            document_role=document_role,
             audience=list(audience),
             position=position,
         )

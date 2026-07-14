@@ -18,6 +18,7 @@ from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2046, 5, 6, tzinfo=UTC)
+_NO_VOCAB = object()
 
 
 def _persist_document(game, version_id: str, document: str, payload) -> None:
@@ -39,12 +40,16 @@ def _persist_registry(
     *,
     manifest_document: str = "rules/rule-package.json",
     content_schema_ref="content-schema.json",
+    vocab_payload=_NO_VOCAB,
 ) -> None:
+    manifest = {"meta": {"id": version_id}, "contentSchema": content_schema_ref}
+    if vocab_payload is not _NO_VOCAB:
+        manifest["vocab"] = "vocab.json"
     _persist_document(
         game,
         version_id,
         manifest_document,
-        {"meta": {"id": version_id}, "contentSchema": content_schema_ref},
+        manifest,
     )
     if content_schema_ref == "content-schema.json":
         _persist_document(
@@ -52,6 +57,13 @@ def _persist_registry(
             version_id,
             "rules/content-schema.json",
             {"types": {"career": type_definition}},
+        )
+    if vocab_payload is not _NO_VOCAB:
+        _persist_document(
+            game,
+            version_id,
+            "rules/vocab.json",
+            vocab_payload,
         )
 
 
@@ -136,6 +148,75 @@ def test_content_reference_passes_when_the_stack_has_no_registry(tmp_path):
         game,
         {"mechanics": [{"contentRef": "career.watcher", "params": {"rank": 99}}]},
         [game.rule_v1_id],
+    )
+
+    _validate(
+        game,
+        {"mechanics": [{"contentRef": "career.not-installed", "params": {}}]},
+        [game.rule_v1_id],
+    )
+
+
+def test_array_backed_catalog_resolves_logical_ids_and_validates_items(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        [
+            {"id": "career.watcher", "type": "career", "rank": 1},
+            {"id": "career.novice", "type": "career", "rank": 0},
+        ],
+    )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        {
+            "shape": {
+                "required": ["rank"],
+                "fields": {"rank": {"type": "integer", "min": 1}},
+            }
+        },
+    )
+
+    _validate(
+        game,
+        {"mechanics": [{"contentRef": "career.watcher", "params": {}}]},
+        [game.rule_v1_id],
+    )
+    with pytest.raises(ValueError, match="card_sheet_invalid"):
+        _validate(
+            game,
+            {"mechanics": [{"contentRef": "career.novice", "params": {}}]},
+            [game.rule_v1_id],
+        )
+
+
+def test_array_backed_catalog_matching_typeless_item_is_unknown(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        [{"id": "career.typeless", "rank": 1}],
+    )
+    _persist_registry(game, game.rule_v1_id, {"shape": {}})
+
+    with pytest.raises(ValueError, match="card_content_type_unknown"):
+        _validate(
+            game,
+            {"mechanics": [{"contentRef": "career.typeless", "params": {}}]},
+            [game.rule_v1_id],
+        )
+
+
+def test_unresolved_reference_in_array_catalog_passes_without_registry(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        [{"id": "career.watcher", "type": "career", "rank": 1}],
     )
 
     _validate(
@@ -381,6 +462,154 @@ def test_corrupt_type_declaration_fails_open_and_is_audited(tmp_path):
         "reason": "content_type_declaration_invalid",
     }
     assert "CORRUPT-DECLARATION-CANARY" not in json.dumps(audit.payload)
+
+
+@pytest.mark.parametrize(
+    ("type_definition", "vocab_payload"),
+    [
+        pytest.param({"shape": []}, _NO_VOCAB, id="shape-not-object"),
+        pytest.param(
+            {"shape": {"required": "rank"}},
+            _NO_VOCAB,
+            id="required-not-list",
+        ),
+        pytest.param(
+            {"shape": {"required": ["rank", 1]}},
+            _NO_VOCAB,
+            id="required-item-not-string",
+        ),
+        pytest.param(
+            {"shape": {"fields": []}},
+            _NO_VOCAB,
+            id="fields-not-object",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"rank": "CORRUPT-FIELD-CANARY"}}},
+            _NO_VOCAB,
+            id="field-spec-not-object",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"rank": {"type": "uuid"}}}},
+            _NO_VOCAB,
+            id="field-type-unsupported",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"rank": {"min": True}}}},
+            _NO_VOCAB,
+            id="field-min-boolean",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"rank": {"max": "ten"}}}},
+            _NO_VOCAB,
+            id="field-max-not-number",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"tags": {"minItems": -1}}}},
+            _NO_VOCAB,
+            id="field-min-items-negative",
+        ),
+        pytest.param(
+            {"shape": {"fields": {"tags": {"minItems": True}}}},
+            _NO_VOCAB,
+            id="field-min-items-boolean",
+        ),
+        pytest.param(
+            {"vocabRefs": {}},
+            _NO_VOCAB,
+            id="vocab-refs-not-list",
+        ),
+        pytest.param(
+            {"vocabRefs": ["CORRUPT-VOCAB-REF-CANARY"]},
+            _NO_VOCAB,
+            id="vocab-ref-not-object",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"vocab": "schools"}]},
+            {"schools": []},
+            id="vocab-ref-path-missing",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school", "vocab": "schools", "keysIn": "schools"}]},
+            {"schools": []},
+            id="vocab-ref-selector-ambiguous",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school"}]},
+            {"schools": []},
+            id="vocab-ref-selector-missing",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school", "vocab": ""}]},
+            {"schools": []},
+            id="vocab-ref-name-empty",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school", "vocab": "schools", "when": 1}]},
+            {"schools": []},
+            id="vocab-ref-when-not-string",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school", "vocab": "schools"}]},
+            {"schools": "CORRUPT-VOCAB-CANARY"},
+            id="vocab-not-list",
+        ),
+        pytest.param(
+            {"vocabRefs": [{"path": "school", "vocab": "schools"}]},
+            {"other": []},
+            id="vocab-name-missing",
+        ),
+    ],
+)
+def test_nested_corrupt_declaration_fails_open_once_and_readiness_commits(
+    tmp_path,
+    type_definition,
+    vocab_payload,
+):
+    game = _game(tmp_path, min_players=1)
+    table = _open_single_player_table(game)
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        {
+            "watcher": {
+                "id": "career.watcher",
+                "type": "career",
+                "rank": 1,
+                "school": "lunar",
+                "private": "CARD-CONTENT-CANARY",
+            }
+        },
+    )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        type_definition,
+        vocab_payload=vocab_payload,
+    )
+    _assigned_card(
+        game,
+        table,
+        {
+            "mechanics": [{"contentRef": "career.watcher", "params": {}}],
+            "private": "CARD-SHEET-CANARY",
+        },
+    )
+
+    service = CardService(game.cards, game.tables_service, _validator(game))
+    ready = service.set_ready(game.host_id, table.id, True, now=NOW)
+
+    assert ready.ready is True
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_registry_invalid"
+    assert audit.payload == {
+        "ruleVersionId": game.rule_v1_id,
+        "reason": "content_type_declaration_invalid",
+    }
+    encoded = json.dumps(audit.payload)
+    assert "CANARY" not in encoded
+    assert "exception" not in encoded.casefold()
+    assert "prompt" not in encoded.casefold()
 
 
 def test_first_valid_owner_is_not_bypassed_by_a_later_corrupt_registry(tmp_path):

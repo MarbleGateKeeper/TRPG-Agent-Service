@@ -108,6 +108,7 @@ def test_version_bindings_are_unique_and_audience_filtered(tmp_path):
         entry_id=public_entry.id,
         audience=["public"],
         position=0,
+        document_role="scenario",
     )
     secret_binding = store.bind(
         version_ref="scv_test",
@@ -125,6 +126,8 @@ def test_version_bindings_are_unique_and_audience_filtered(tmp_path):
         public_binding.id,
         secret_binding.id,
     ]
+    assert all_entries[0].binding.document_role == "scenario"
+    assert all_entries[1].binding.document_role is None
     assert [(item.binding.document_key, item.entry.payload_text) for item in public_entries] == [
         ("meta", "public")
     ]
@@ -159,4 +162,3 @@ def test_version_binding_rejects_unknown_audiences(tmp_path, audience):
             audience=[audience],
             position=0,
         )
-

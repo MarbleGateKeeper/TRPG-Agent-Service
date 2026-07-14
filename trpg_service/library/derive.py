@@ -136,7 +136,7 @@ def _member_from_entry(domain_type: str, row: BoundContentEntry) -> ArtifactMemb
     return ArtifactMember(
         id=f"entry.{binding.id}",
         path=f"content/{binding.id}.{extension}",
-        role=_member_role(domain_type, binding.document),
+        role=binding.document_role or _member_role(domain_type, binding.document),
         media_type=media_type,
         schema=None,
         sha256="",

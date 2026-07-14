@@ -337,6 +337,9 @@ def write_v2_rule_package(
     package_id: str = "test-d6",
     engine_source: str | None = None,
     controlled_paths: tuple[str, ...] = (),
+    manifest_path: str = "content/rule-package.json",
+    manifest_content: dict[str, Any] | None = None,
+    additional_json_members: dict[str, Any] | None = None,
 ) -> Path:
     content_members: list[ArtifactMember] = []
     content_by_id: dict[str, Any] = {}
@@ -353,6 +356,22 @@ def write_v2_rule_package(
             )
         )
         content_by_id[member_id] = f"controlled content for {member_path}"
+    for index, (member_path, payload) in enumerate(
+        (additional_json_members or {}).items(),
+        start=1,
+    ):
+        member_id = f"rule.json.{index}"
+        content_members.append(
+            _member(
+                member_id,
+                member_path,
+                "rule-schema",
+                f"Rule package JSON document {member_path}.",
+                audiences=_group(),
+                media_type="application/json",
+            )
+        )
+        content_by_id[member_id] = payload
 
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
@@ -384,7 +403,7 @@ def write_v2_rule_package(
         members=[
             _member(
                 "rule.manifest",
-                "content/rule-package.json",
+                manifest_path,
                 "rule-package-manifest",
                 "Rule package manifest.",
                 audiences=_group(),
@@ -481,7 +500,11 @@ def write_v2_rule_package(
         },
         provenance={"producingStage": "build", "packageId": package_id},
         member_contents={
-            "rule.manifest": {"id": package_id, "kind": "rule-package"},
+            "rule.manifest": (
+                manifest_content
+                if manifest_content is not None
+                else {"id": package_id, "kind": "rule-package"}
+            ),
             "rule.entry": engine_source or _default_engine_source(),
             "rule.doc": "# Rules\n",
             "rule.resolve-request-schema": {"type": "object"},

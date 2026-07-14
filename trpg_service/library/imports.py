@@ -54,6 +54,7 @@ class AuthorDownload:
 class ImportedContentEntry:
     document: str
     document_key: str
+    document_role: str
     position: int
     audience: list[str]
     payload: Any
@@ -240,6 +241,7 @@ class LibraryImportService:
                 ImportedContentEntry(
                     document=document,
                     document_key=document_key,
+                    document_role=member.role,
                     position=position,
                     audience=entry_audiences_from_members(member.audiences),
                     payload=payload,
@@ -263,6 +265,7 @@ class LibraryImportService:
                     payload=entry.payload,
                     audience=audience,
                     position=entry.position,
+                    document_role=entry.document_role,
                 )
                 continue
             audience_by_key = (
@@ -275,6 +278,7 @@ class LibraryImportService:
                 entry.document,
                 entry.payload,
                 audience_by_key=audience_by_key,
+                document_role=entry.document_role,
             )
 
     def _discard_artifact(self, artifact_id: str) -> None:

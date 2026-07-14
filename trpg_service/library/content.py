@@ -25,6 +25,7 @@ class ContentEntryService:
         payload: Any,
         *,
         audience_by_key: Mapping[str, Sequence[str]],
+        document_role: str | None = None,
     ) -> None:
         items = list(payload.items()) if isinstance(payload, dict) else [("$", payload)]
         for position, (document_key, value) in enumerate(items):
@@ -35,6 +36,7 @@ class ContentEntryService:
                 audience=list(audience_by_key.get(document_key, ("owner",))),
                 position=position,
                 payload=value,
+                document_role=document_role,
             )
 
     def persist_entry(
@@ -46,6 +48,7 @@ class ContentEntryService:
         payload: Any,
         audience: Sequence[str],
         position: int,
+        document_role: str | None = None,
     ) -> None:
         payload_kind, payload_values, content_bytes = _normalize_payload(payload)
         hash_input = payload_kind.encode("ascii") + b"\x00" + content_bytes
@@ -62,6 +65,7 @@ class ContentEntryService:
             entry_id=entry.id,
             audience=list(audience),
             position=position,
+            document_role=document_role,
         )
 
     def reassemble(

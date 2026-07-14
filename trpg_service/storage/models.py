@@ -637,6 +637,7 @@ class VersionContentEntryRecord(Base):
         nullable=False,
         index=True,
     )
+    document_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     audience: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 

@@ -86,9 +86,10 @@ def test_row_native_version_exports_deterministically_and_imports_all_payload_ki
     )
     content.persist_document(
         version.id,
-        "lobby",
+        "custom-lobby",
         "从酒馆开始。",
         audience_by_key={"$": ["group"]},
+        document_role="scenario-lobby",
     )
     content.persist_document(
         version.id,
@@ -125,6 +126,13 @@ def test_row_native_version_exports_deterministically_and_imports_all_payload_ki
     assert reader.read_member(truth_member.id, SERVICE_AUDIENCE).json == scenario_document[
         "truth"
     ]
+    custom_lobby_member = next(
+        member
+        for member in members
+        if member.chunking
+        and member.chunking.get("document") == "custom-lobby"
+    )
+    assert custom_lobby_member.role == "scenario-lobby"
 
     imported = author.post(
         "/platform/api/author/import",
@@ -142,6 +150,10 @@ def test_row_native_version_exports_deterministically_and_imports_all_payload_ki
     binary_entry = next(
         item for item in imported_entries if item.binding.document == "binary-appendix"
     )
+    imported_lobby = next(
+        item for item in imported_entries if item.binding.document == "custom-lobby"
+    )
+    assert imported_lobby.binding.document_role == "scenario-lobby"
     assert binary_entry.entry.payload_kind == "blob"
     assert binary_entry.entry.payload_blob == b"\x00\xff\x10"
 
@@ -153,4 +165,3 @@ def test_row_native_version_exports_deterministically_and_imports_all_payload_ki
     assert other.get(
         f"/platform/api/author/artifacts/by-version/{version.id}/download"
     ).status_code == 404
-

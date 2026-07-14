@@ -71,6 +71,27 @@ def test_non_mapping_documents_use_the_whole_document_key(tmp_path):
     assert service.reassemble("cpv_blob", "binary-fixture") == b"\x89PNG"
 
 
+def test_persist_document_copies_document_role_to_every_binding(tmp_path):
+    service, store = _service(tmp_path)
+
+    service.persist_document(
+        "cpv_rule",
+        "rules/rule-manifest.json",
+        {"contentSchema": "content-schema.json", "vocab": "vocab.json"},
+        audience_by_key={
+            "contentSchema": ["service"],
+            "vocab": ["service"],
+        },
+        document_role="rule-package-manifest",
+    )
+
+    entries = store.entries_for_version("cpv_rule")
+    assert [item.binding.document_role for item in entries] == [
+        "rule-package-manifest",
+        "rule-package-manifest",
+    ]
+
+
 def test_reassemble_applies_audience_filter_before_building_document(tmp_path):
     service, _ = _service(tmp_path)
     service.persist_document(
@@ -145,4 +166,3 @@ def test_unchanged_keys_share_entries_across_versions(tmp_path):
     }
     assert first_entries["meta"] == second_entries["meta"]
     assert first_entries["chapter"] != second_entries["chapter"]
-

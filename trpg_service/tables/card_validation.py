@@ -21,6 +21,7 @@ class CardMechanicsValidationError(ValueError):
 class _ContentRow:
     document: str
     document_key: str
+    document_role: str | None
     payload: Any
 
 
@@ -161,6 +162,7 @@ def _rows_for_version(session: Session, version_id: str) -> list[_ContentRow]:
         _ContentRow(
             document=binding.document,
             document_key=binding.document_key,
+            document_role=binding.document_role,
             payload=_entry_payload(entry),
         )
         for binding, entry in rows
@@ -176,12 +178,12 @@ def _resolve_content_item(
         raise CardMechanicsValidationError("card_content_type_unknown")
     for version_id in rule_stack:
         for row in rows_by_version[version_id]:
-            if isinstance(row.payload, dict) and row.payload.get("id") == content_ref:
-                if isinstance(row.payload, dict) and isinstance(
-                    row.payload.get("type"),
-                    str,
-                ):
-                    return row.payload
+            candidates = row.payload if isinstance(row.payload, list) else [row.payload]
+            for candidate in candidates:
+                if not isinstance(candidate, dict) or candidate.get("id") != content_ref:
+                    continue
+                if isinstance(candidate.get("type"), str):
+                    return candidate
                 raise CardMechanicsValidationError("card_content_type_unknown")
     raise CardMechanicsValidationError("card_content_type_unknown")
 
@@ -189,11 +191,14 @@ def _resolve_content_item(
 def _registry_for_version(
     rows: list[_ContentRow],
 ) -> _Registry | _CorruptRegistry | None:
-    documents = sorted({row.document for row in rows})
+    role_documents = list(
+        dict.fromkeys(row.document for row in rows if row.document_role == "rule-package-manifest")
+    )
+    documents = role_documents or sorted(
+        {row.document for row in rows if _is_rule_manifest_document(row.document)}
+    )
     manifests = []
     for document in documents:
-        if not _is_rule_manifest_document(document):
-            continue
         payload = _reassemble(rows, document)
         if isinstance(payload, dict) and "contentSchema" in payload:
             manifests.append((document, payload))
@@ -277,14 +282,68 @@ def _entry_payload(entry: ContentEntryRecord) -> Any:
 
 
 def _validate_item(item: dict, declaration: dict, vocab: dict) -> list[str]:
+    if not _declaration_structure_is_valid(declaration, vocab):
+        raise ValueError("invalid declaration")
     shape = declaration.get("shape") or {}
     vocab_refs = declaration.get("vocabRefs") or []
-    if not isinstance(shape, dict) or not isinstance(vocab_refs, list):
-        raise ValueError("invalid declaration")
     return [
         *check_shape(item, shape),
         *check_vocab_refs(item, vocab_refs, vocab),
     ]
+
+
+_SUPPORTED_FIELD_TYPES = frozenset({"integer", "number", "string", "array", "object", "boolean"})
+
+
+def _declaration_structure_is_valid(declaration: dict, vocab: dict) -> bool:
+    shape = declaration.get("shape", {})
+    if not isinstance(shape, dict):
+        return False
+
+    required = shape.get("required", [])
+    if not isinstance(required, list) or not all(isinstance(field, str) for field in required):
+        return False
+
+    fields = shape.get("fields", {})
+    if not isinstance(fields, dict):
+        return False
+    for field_name, spec in fields.items():
+        if not isinstance(field_name, str) or not isinstance(spec, dict):
+            return False
+        if "type" in spec and spec["type"] not in _SUPPORTED_FIELD_TYPES:
+            return False
+        for bound in ("min", "max"):
+            if bound in spec and (
+                isinstance(spec[bound], bool) or not isinstance(spec[bound], (int, float))
+            ):
+                return False
+        if "minItems" in spec and (
+            isinstance(spec["minItems"], bool)
+            or not isinstance(spec["minItems"], int)
+            or spec["minItems"] < 0
+        ):
+            return False
+
+    vocab_refs = declaration.get("vocabRefs", [])
+    if not isinstance(vocab_refs, list):
+        return False
+    for ref in vocab_refs:
+        if not isinstance(ref, dict):
+            return False
+        path = ref.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return False
+        selectors = [key for key in ("vocab", "keysIn") if key in ref]
+        if len(selectors) != 1:
+            return False
+        vocab_name = ref[selectors[0]]
+        if not isinstance(vocab_name, str) or not vocab_name.strip():
+            return False
+        if "when" in ref and not isinstance(ref["when"], str):
+            return False
+        if not isinstance(vocab.get(vocab_name), list):
+            return False
+    return True
 
 
 __all__ = ["CardMechanicsValidator", "PlayTableAuditStore"]
