@@ -344,24 +344,12 @@ class TableService:
         return self.start(host_account_id, table.id, now=now)
 
     def sync_readiness(self, table_id: str, *, now: datetime) -> PlayTableRecord:
-        table = self.tables.get(table_id)
-        if table is None:
-            raise TableError("not_found")
-        if table.status not in {"preparing", "ready"}:
-            return table
-        participants = [
-            seat
-            for seat in self.seats.seats_for(table.id)
-            if seat.invite_status in {"invited", "accepted"}
-        ]
-        all_ready = bool(participants) and all(
-            seat.invite_status == "accepted" and seat.ready and seat.card_id is not None
-            for seat in participants
-        )
-        target = "ready" if all_ready else "preparing"
-        if table.status != target:
-            return self.tables.transition(table.id, target, now=now)
-        return table
+        try:
+            return self.seats.sync_readiness(table_id, now=now)
+        except ValueError as exc:
+            if str(exc) == "table_not_found":
+                raise TableError("not_found") from exc
+            raise TableError(str(exc)) from exc
 
     def update_config(
         self,

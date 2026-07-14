@@ -8,7 +8,7 @@ from sqlalchemy import update
 from tests.unit.test_table_invites_cards import _game
 from trpg_service.storage.cards import CardNodeStore
 from trpg_service.storage.models import PlayTableRecord
-from trpg_service.tables.service import TableError
+from trpg_service.tables.service import TableError, TableService
 
 NOW = datetime(2044, 6, 7, tzinfo=UTC)
 
@@ -305,6 +305,39 @@ def test_needs_adaptation_node_cannot_ready_or_start_until_exact_version(tmp_pat
     )
     game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
     assert game.tables_service.start(game.host_id, table.id, now=NOW).table.status == "active"
+
+
+def test_set_ready_updates_seat_and_table_aggregate_in_one_storage_call(
+    tmp_path,
+    monkeypatch,
+):
+    game = _game(tmp_path, min_players=2)
+    table = _open_table(game)
+    game.tables_service.invite(game.host_id, table.id, "40003", now=NOW)
+    game.tables_service.respond(game.player_id, table.id, accept=True, now=NOW)
+    for account_id, name in ((game.host_id, "Host"), (game.player_id, "Player")):
+        card = game.cards_service.create_card(
+            account_id,
+            series_id=game.series_id,
+            name=name,
+            sheet={},
+            rule_version_ref=game.rule_v1_id,
+            now=NOW,
+        )
+        game.cards_service.assign_card(account_id, table.id, card.id, now=NOW)
+
+    def forbid_detached_followup(*args, **kwargs):
+        raise AssertionError("detached readiness follow-up called")
+
+    monkeypatch.setattr(TableService, "sync_readiness", forbid_detached_followup)
+
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    assert game.tables.get(table.id).status == "preparing"
+    game.cards_service.set_ready(game.player_id, table.id, True, now=NOW)
+    assert game.tables.get(table.id).status == "ready"
+    game.cards_service.set_ready(game.host_id, table.id, False, now=NOW)
+    assert game.tables.get(table.id).status == "preparing"
+    assert game.seats.get_by_player(table.id, game.host_id).ready is False
 
 
 def test_adaptation_uses_same_package_migration_chain_and_keeps_memorials_immutable(tmp_path):
@@ -607,6 +640,64 @@ def test_concurrent_major_upgrade_confirmation_does_not_duplicate_forks(tmp_path
     forks = [node for node in nodes.tree_for_card(card.id) if node.kind == "major-fork"]
     assert len(forks) == 1
     assert {seat.source_node_id for seat in results} == {forks[0].id}
+
+
+def test_identical_stale_major_retry_is_a_readiness_preserving_noop(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    target = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes=None,
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    table = _open_table(game, rule_stack=[target.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Retry Hero",
+        sheet={"edition": "old"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    entered = game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    first = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "new"},
+        target.id,
+        now=NOW,
+    )
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    before = game.seats.get(first.id)
+    assert game.tables.get(table.id).status == "ready"
+
+    replayed = nodes.adapt_seat_working_copy(
+        seat_id=entered.id,
+        table_id=table.id,
+        player_account_id=game.host_id,
+        sheet={"edition": "new"},
+        target_version_ref=target.id,
+        create_major_fork=True,
+        expected_card_id=card.id,
+        expected_source_node_id=root.id,
+        expected_working_rule_version_ref=game.rule_v1_id,
+        expected_working_revision=entered.working_revision,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert replayed.source_node_id == first.source_node_id
+    assert replayed.working_revision == before.working_revision
+    assert replayed.working_context_revision == before.working_context_revision
+    assert replayed.ready is True
+    assert game.tables.get(table.id).status == "ready"
+    assert len([node for node in nodes.tree_for_card(card.id) if node.kind == "major-fork"]) == 1
 
 
 @pytest.mark.parametrize(

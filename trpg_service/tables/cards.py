@@ -357,7 +357,6 @@ class CardService:
             )
         except ValueError as exc:
             raise TableError(str(exc)) from exc
-        self.table_service.sync_readiness(table.id, now=now)
         return updated
 
     def _validate_card_values(

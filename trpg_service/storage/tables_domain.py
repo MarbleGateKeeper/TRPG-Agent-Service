@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
@@ -19,6 +20,27 @@ def _detach(session, record):
     if record is not None:
         session.expunge(record)
     return record
+
+
+def sync_table_readiness(session, table: PlayTableRecord, *, now: datetime) -> None:
+    if table.status not in {"preparing", "ready"}:
+        return
+    participants = list(
+        session.scalars(
+            select(PlayTableSeatRecord).where(
+                PlayTableSeatRecord.table_id == table.id,
+                PlayTableSeatRecord.invite_status.in_(("invited", "accepted")),
+            )
+        )
+    )
+    all_ready = bool(participants) and all(
+        seat.invite_status == "accepted" and seat.ready and seat.card_id is not None
+        for seat in participants
+    )
+    target = "ready" if all_ready else "preparing"
+    if table.status != target:
+        table.status = target
+        table.updated_at = now
 
 
 @dataclass(frozen=True)
@@ -261,6 +283,17 @@ class PlayTableSeatStore:
             for record in records:
                 session.expunge(record)
             return records
+
+    def sync_readiness(self, table_id: str, *, now: datetime) -> PlayTableRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table = session.get(PlayTableRecord, table_id)
+            if table is None:
+                raise ValueError("table_not_found")
+            sync_table_readiness(session, table, now=now)
+            session.flush()
+            session.refresh(table)
+            return _detach(session, table)
 
     def set_invite_status(
         self,

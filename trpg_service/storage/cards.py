@@ -17,6 +17,7 @@ from trpg_service.storage.models import (
     PlayTableSeatRecord,
     ScenarioVersionRecord,
 )
+from trpg_service.storage.tables_domain import sync_table_readiness
 
 CARD_ASSIST_MAX_USER_ROUNDS = 30
 CARD_NODE_KINDS = {
@@ -343,6 +344,8 @@ class CardNodeStore:
             )
             if not exact_context and not idempotent_major_context:
                 raise ValueError("card_adaptation_context_changed")
+            if idempotent_major_context:
+                return _detach(session, seat)
             current_version = session.get(
                 ContentPackageVersionRecord,
                 seat.working_rule_version_ref,
@@ -447,6 +450,8 @@ class CardNodeStore:
                     raise ValueError("card_version_mismatch")
             seat.ready = ready
             seat.updated_at = now
+            session.flush()
+            sync_table_readiness(session, table, now=now)
             session.flush()
             session.refresh(seat)
             return _detach(session, seat)
