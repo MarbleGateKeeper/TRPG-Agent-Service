@@ -186,11 +186,12 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   }
 
   async function saveWorkingCopy() {
-    if (!tableId || !preparation?.workingCopy) return;
+    const workingCopy = preparation?.workingCopy;
+    if (!tableId || !workingCopy) return;
     try {
       const parsed = JSON.parse(workingDraft) as unknown;
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("invalid_sheet");
-      await run(() => platformTables.updateWorkingCopy(tableId, parsed as Record<string, unknown>, preparation.workingCopy?.revision));
+      await run(() => platformTables.updateWorkingCopy(tableId, parsed as Record<string, unknown>, workingCopy.revision));
     } catch (cause) {
       if (cause instanceof SyntaxError || (cause instanceof Error && cause.message === "invalid_sheet")) setError(copy.invalidJson);
     }
@@ -221,11 +222,12 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   }
 
   async function confirmAdaptation() {
-    if (!tableId || !preparation?.workingCopy || !targetVersionId) return;
+    const workingCopy = preparation?.workingCopy;
+    if (!tableId || !workingCopy || !targetVersionId) return;
     try {
       const parsed = JSON.parse(workingDraft) as unknown;
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("invalid_sheet");
-      await run(() => platformTables.adapt(tableId, { sheet: parsed as Record<string, unknown>, targetVersionId, expectedRevision: preparation.workingCopy?.revision }));
+      await run(() => platformTables.adapt(tableId, { sheet: parsed as Record<string, unknown>, targetVersionId, expectedRevision: workingCopy.revision }));
     } catch (cause) {
       if (cause instanceof SyntaxError || (cause instanceof Error && cause.message === "invalid_sheet")) setError(copy.invalidJson);
     }
@@ -283,10 +285,10 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         {fitnessIssues.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
         <article className="platform-table-card">
           <h2>{copy.versionSpectrumTitle}</h2>
-          <div className="platform-version-spectrum" aria-label="Pinned version spectrum">
-            <strong>{`Scenario v${preparation.table.scenarioVersion.version}`}</strong>
-            {preparation.table.ruleStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
-            {preparation.table.backgroundStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
+          <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
+            <strong>{copy.scenarioVersionLabel(preparation.table.scenarioVersion.version)}</strong>
+            {preparation.table.ruleStackPackages.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
+            {preparation.table.backgroundStackPackages.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
           </div>
         </article>
         {preparation.seat.inviteStatus === "invited" ? (
@@ -310,7 +312,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               <ul className="platform-node-tree">
                 {[...preparation.usableNodes].sort((left, right) => nodeDepth(preparation.usableNodes, left) - nodeDepth(preparation.usableNodes, right)).map((node) => <li key={node.id} style={{ paddingInlineStart: `${nodeDepth(preparation.usableNodes, node) * 1.25}rem` }}>
                   <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
-                    <strong>{node.cardName || copy.unknownCard}</strong><span>{`${node.kind} · ${node.isLeaf ? copy.leafNode : copy.branchNode}`}</span>
+                    <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
                     {node.needsAdaptation ? <em>{copy.needsAdaptation}</em> : null}
                     {node.parentId ? <small>{copy.derivedNode}</small> : null}
                   </button>

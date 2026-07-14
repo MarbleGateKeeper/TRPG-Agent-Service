@@ -12,6 +12,7 @@ const consoleSource = source("TableConsolePage.tsx");
 const worksSource = source("WorksPage.tsx");
 const authorApiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
+const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 test("preparation source exposes the node workflow and synchronous assist", () => {
@@ -35,6 +36,16 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.match(tablesSource, /setFitnessIssues\(nextPreparation\?\.seat\.fitnessBlocked/);
   assert.match(worksSource, /versionSpectrum/);
   assert.match(authorApiSource, /versionSpectrum/);
+  for (const literal of ["Pinned version spectrum", "Scenario v", " · major"]) {
+    assert.doesNotMatch(tablesSource, new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(consoleSource, new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(worksSource, new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  }
+  for (const kind of ["created", "settled", "aborted", "departed", "died", "major-fork"]) {
+    assert.doesNotMatch(tablesSource, new RegExp(`node\\.kind[^\\n]*${kind}`));
+  }
+  assert.match(copySource, /packageVersionLabel/);
+  assert.match(copySource, /nodeMetadataLabel/);
 });
 
 test("platform TSX sources contain no hardcoded CJK text", () => {

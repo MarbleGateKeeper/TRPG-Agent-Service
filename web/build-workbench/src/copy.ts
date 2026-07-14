@@ -1,6 +1,21 @@
 import { JOURNEY_MILESTONES } from "./components/doc/journeyModel.ts";
 import type { ProductType, Readiness } from "./types";
 
+const versionSpectrumAriaLabel = "固定版本谱";
+const scenarioVersionLabel = (version: number) => `剧本 v${version}`;
+const packageVersionLabel = (name: string, version: number | null, majorUpgrade: boolean) =>
+  `${name} v${version ?? "?"}${majorUpgrade ? " · 大版本" : ""}`;
+const cardNodeKindLabels: Record<string, string> = {
+  created: "初始卡",
+  settled: "结团节点",
+  aborted: "中止节点",
+  departed: "离桌节点",
+  died: "角色死亡节点",
+  "major-fork": "大版本分支",
+};
+const nodeMetadataLabel = (kind: string, isLeaf: boolean) =>
+  `${cardNodeKindLabels[kind] ?? "卡片节点"} · ${isLeaf ? "叶节点" : "分支节点"}`;
+
 export const workbenchCopy = {
   appTitle: "手稿工坊",
   appSubtitle: "对话主导创作台",
@@ -124,6 +139,9 @@ export const workbenchCopy = {
       versionLabel: (version: number) => `版本 ${version}`,
       noMigrationNotes: "未填写迁移说明",
       versionSpectrumTitle: "固定版本谱",
+      versionSpectrumAriaLabel,
+      scenarioVersionLabel,
+      packageVersionLabel,
       downloadVersion: "导出",
       publishNew: "发布新版",
       openWorkbench: "打开创作会话",
@@ -211,11 +229,15 @@ export const workbenchCopy = {
       startTitle: "开始桌",
       startAction: "开始",
       versionSpectrumTitle: "固定版本谱",
+      versionSpectrumAriaLabel,
+      scenarioVersionLabel,
+      packageVersionLabel,
       cardTreeTitle: "纪念卡树",
       cardTreeBody: "选择任意已保存节点,包括仍可继续发展的分支。",
       unknownCard: "未命名卡",
       leafNode: "叶节点",
       branchNode: "分支节点",
+      nodeMetadataLabel,
       needsAdaptation: "需要适配",
       derivedNode: "来自既有经历",
       enterWithNode: "用此节点入桌",

@@ -13,11 +13,12 @@ type TableConsolePageProps = {
 };
 
 function VersionSpectrum({ table }: { table: TableConsole["table"] }) {
+  const copy = workbenchCopy.platform.tables;
   return (
-    <div className="platform-version-spectrum" aria-label="Pinned version spectrum">
-      <strong>{`Scenario v${table.scenarioVersion.version}`}</strong>
-      {table.ruleStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
-      {table.backgroundStackPackages.map((entry) => <span key={entry.id}>{`${entry.name} v${entry.version ?? "?"}${entry.majorUpgrade ? " · major" : ""}`}</span>)}
+    <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
+      <strong>{copy.scenarioVersionLabel(table.scenarioVersion.version)}</strong>
+      {table.ruleStackPackages.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
+      {table.backgroundStackPackages.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
     </div>
   );
 }
