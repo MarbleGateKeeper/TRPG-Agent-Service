@@ -345,6 +345,9 @@ class CardNodeStore:
                 or seat.working_sheet is None
             ):
                 raise ValueError("seat_working_copy_not_set")
+            table = session.get(PlayTableRecord, seat.table_id)
+            if table is None or table.status not in {"active", "suspended"}:
+                raise ValueError("card_node_settlement_unavailable")
             existing = session.scalar(
                 select(CardNodeRecord)
                 .where(

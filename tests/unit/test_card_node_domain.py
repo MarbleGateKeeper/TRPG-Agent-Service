@@ -3,9 +3,11 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 
 from tests.unit.test_table_invites_cards import _game
 from trpg_service.storage.cards import CardNodeStore
+from trpg_service.storage.models import PlayTableRecord
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2044, 6, 7, tzinfo=UTC)
@@ -494,6 +496,8 @@ def test_settle_card_node_creates_one_terminal_child_and_is_idempotent(tmp_path,
         {"resolve": 6},
         now=NOW + timedelta(minutes=1),
     )
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    game.tables_service.start(game.host_id, table.id, now=NOW)
     experience = [{"summary": "Closed the gate."}]
 
     first = game.cards_service.settle_card_node(
@@ -550,6 +554,68 @@ def test_settle_card_node_rejects_non_terminal_kinds(tmp_path):
         game.cards_service.settle_card_node(seat, "major-fork", [], now=NOW)
 
     assert len(nodes.tree_for_card(card.id)) == 1
+
+
+@pytest.mark.parametrize("table_status", ["preparing", "ready", "cancelled"])
+def test_settle_card_node_rejects_non_running_table_states(tmp_path, table_status):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Premature Memorial Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    seat = game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    if table_status == "ready":
+        game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    elif table_status == "cancelled":
+        game.tables_service.cancel(game.host_id, table.id, now=NOW)
+
+    with pytest.raises(TableError, match="card_node_settlement_unavailable"):
+        game.cards_service.settle_card_node(seat, "settled", [], now=NOW)
+
+    assert game.tables.get(table.id).status == table_status
+    assert nodes.children_of(root.id) == []
+
+
+def test_settle_card_node_allows_suspended_tables(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Suspended Memorial Hero",
+        sheet={},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    seat = game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    game.tables_service.start(game.host_id, table.id, now=NOW)
+    with game.cards.engine.begin() as connection:
+        connection.execute(
+            update(PlayTableRecord)
+            .where(PlayTableRecord.id == table.id)
+            .values(status="suspended", updated_at=NOW)
+        )
+
+    settled = game.cards_service.settle_card_node(
+        seat,
+        "aborted",
+        [],
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert settled.parent_id == root.id
+    assert settled.kind == "aborted"
+    assert game.tables.get(table.id).status == "suspended"
 
 
 def test_cancelling_preparation_does_not_create_a_memorial_node(tmp_path):
