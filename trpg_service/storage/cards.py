@@ -2,7 +2,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
@@ -10,6 +10,7 @@ from trpg_service.storage.models import (
     CardAssistMessageRecord,
     CardSnapshotRecord,
     CharacterCardRecord,
+    PlayTableRecord,
     PlayTableSeatRecord,
 )
 
@@ -70,6 +71,61 @@ class CharacterCardStore:
             record.sheet = deepcopy(sheet)
             record.rule_version_ref = rule_version_ref
             record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def upgrade_for_table(
+        self,
+        card_id: str,
+        sheet: dict,
+        rule_version_ref: str,
+        *,
+        player_account_id: str,
+        table_id: str,
+        now: datetime,
+    ) -> CharacterCardRecord:
+        with session_scope(self.engine) as session:
+            ready_table = PlayTableRecord.status == "ready"
+            table_result = session.execute(
+                update(PlayTableRecord)
+                .where(
+                    PlayTableRecord.id == table_id,
+                    PlayTableRecord.status.in_(("preparing", "ready")),
+                )
+                .values(
+                    status=case(
+                        (ready_table, "preparing"),
+                        else_=PlayTableRecord.status,
+                    ),
+                    updated_at=case(
+                        (ready_table, now),
+                        else_=PlayTableRecord.updated_at,
+                    ),
+                )
+            )
+            if not table_result.rowcount:
+                if session.get(PlayTableRecord, table_id) is None:
+                    raise ValueError("not_found")
+                raise ValueError("table_not_preparing")
+            seat = session.scalar(
+                select(PlayTableSeatRecord).where(
+                    PlayTableSeatRecord.table_id == table_id,
+                    PlayTableSeatRecord.player_account_id == player_account_id,
+                )
+            )
+            if seat is None:
+                raise ValueError("not_found")
+            if seat.invite_status != "accepted":
+                raise ValueError("invite_not_accepted")
+            record = session.get(CharacterCardRecord, card_id)
+            if record is None or record.owner_account_id != player_account_id or record.retired:
+                raise ValueError("card_not_usable")
+            record.sheet = deepcopy(sheet)
+            record.rule_version_ref = rule_version_ref
+            record.updated_at = now
+            seat.ready = False
+            seat.updated_at = now
             session.flush()
             session.refresh(record)
             return _detach(session, record)
