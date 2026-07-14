@@ -30,9 +30,7 @@ class Base(DeclarativeBase):
 
 class ArtifactRecord(Base):
     __tablename__ = "artifacts"
-    __table_args__ = (
-        Index("ix_artifacts_kind_domain_type", "kind", "domain_type"),
-    )
+    __table_args__ = (Index("ix_artifacts_kind_domain_type", "kind", "domain_type"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("art"))
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -60,6 +58,7 @@ class ArtifactRecord(Base):
     )
     source: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 
 class ArtifactDeliveryRecord(Base):
     __tablename__ = "artifact_deliveries"
@@ -244,9 +243,7 @@ class StageRouteBindingRecord(Base):
 
 class OutboxRecord(Base):
     __tablename__ = "outbox"
-    __table_args__ = (
-        Index("ix_outbox_status_next_retry_at", "status", "next_retry_at"),
-    )
+    __table_args__ = (Index("ix_outbox_status_next_retry_at", "status", "next_retry_at"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("out"))
     delivery: Mapped[dict] = mapped_column(JSON, nullable=False)
@@ -427,7 +424,9 @@ class WebSessionRecord(Base):
         index=True,
     )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -817,6 +816,7 @@ class PlayTableSeatRecord(Base):
         index=True,
     )
     safety_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    card_draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

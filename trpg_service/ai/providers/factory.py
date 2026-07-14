@@ -29,6 +29,7 @@ def create_model_provider(settings: Settings) -> ModelProvider:
                     "run-world": settings.fake_run_response,
                     "build": settings.fake_build_response,
                     "build-world": settings.fake_build_response,
+                    "card-assist": settings.fake_build_response,
                     "prepare-world": "",
                 }
             ),
@@ -86,9 +87,7 @@ def create_model_provider(settings: Settings) -> ModelProvider:
             ),
             settings,
         )
-    raise ProviderConfigurationError(
-        f"unsupported model provider: {settings.model_provider}"
-    )
+    raise ProviderConfigurationError(f"unsupported model provider: {settings.model_provider}")
 
 
 def _run_openai_provider(settings: Settings) -> OpenAICompatibleProvider | None:

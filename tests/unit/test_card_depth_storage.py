@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Text, inspect
+from sqlalchemy import JSON, Text, inspect
 
 from trpg_service.storage import cards as cards_storage
 from trpg_service.storage.accounts import AccountStore
@@ -261,11 +261,11 @@ def test_card_depth_schema_preserves_columns_constraints_and_foreign_keys(tmp_pa
     storage = _storage(tmp_path)
     inspector = inspect(storage["engine"])
 
-    seat_columns = {
-        column["name"]: column for column in inspector.get_columns("play_table_seats")
-    }
+    seat_columns = {column["name"]: column for column in inspector.get_columns("play_table_seats")}
     assert isinstance(seat_columns["safety_notes"]["type"], Text)
     assert seat_columns["safety_notes"]["nullable"] is True
+    assert isinstance(seat_columns["card_draft"]["type"], JSON)
+    assert seat_columns["card_draft"]["nullable"] is True
 
     message_columns = {
         column["name"]: column for column in inspector.get_columns("card_assist_messages")

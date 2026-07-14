@@ -23,9 +23,7 @@ ACCOUNT_PROVISIONED_PRIVATE_TEMPLATE = (
     "首次登录后请立即修改密码。"
 )
 ACCOUNT_LOGIN_INFO_TEMPLATE = "用户名：{qq_user_id}\n登录地址：{platform_url}"
-ACCOUNT_PASSWORD_RESET_TEMPLATE = (
-    "新密码：{password}\n首次使用新密码登录后请立即修改密码。"
-)
+ACCOUNT_PASSWORD_RESET_TEMPLATE = "新密码：{password}\n首次使用新密码登录后请立即修改密码。"
 ACCOUNT_NOT_PROVISIONED_GUIDANCE = "请先在已开通本服务的 QQ 群里发一句话以开通账号。"
 ACCOUNT_BANNED_NOTICE = "账号已被封禁，请联系管理员。"
 PREPARE_SEAL_NOTIFICATION_TEMPLATE = "《{title}》已准备完成。发送 /enter world 即可开团。"
@@ -79,9 +77,7 @@ NAPCAT_UNBOUND_PRIVATE_GUIDANCE = (
     "或在开团后使用 /enter world 进入跑团，再来私聊我。\n"
     "如需网页登录信息，请发送 /登录。"
 )
-RUN_WITHHELD_PUBLIC_NOTICE = (
-    "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
-)
+RUN_WITHHELD_PUBLIC_NOTICE = "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
 TABLE_HALFWAY_REMINDER_TEMPLATE = "桌 {table_id} 的筹备时间已过一半，请尽快完成选卡并就绪。"
 TABLE_FINAL_REMINDER_TEMPLATE = "桌 {table_id} 距离筹备截止只剩 24 小时，请尽快完成选卡并就绪。"
 TABLE_DECISION_PRIVATE_TEMPLATE = (
@@ -92,9 +88,7 @@ TABLE_DECISION_GROUP_TEMPLATE = (
     "桌 {table_id} 已到筹备时限，请发起者处理：延长、踢除未就绪者并开团，或取消。"
 )
 TABLE_HARD_CANCEL_TEMPLATE = "桌 {table_id} 在裁决期内无人处理，现已自动取消并归档。"
-TABLE_OPENED_GROUP_TEMPLATE = (
-    "桌号：{table_id}\n剧本：{scenario_name}\n筹备时限：{deadline}"
-)
+TABLE_OPENED_GROUP_TEMPLATE = "桌号：{table_id}\n剧本：{scenario_name}\n筹备时限：{deadline}"
 TABLE_CONSOLE_LINK_TEMPLATE = "桌控制台：{url}"
 TABLE_INVITE_DISCLOSURE = "私线内容将在结团后公开"
 TABLE_INVITE_PRIVATE_TEMPLATE = (
@@ -102,8 +96,7 @@ TABLE_INVITE_PRIVATE_TEMPLATE = (
     "{disclosure}。\n筹备页面：{url}{credentials}"
 )
 TABLE_INVITE_CREDENTIALS_TEMPLATE = (
-    "\n黑门账号已自动开通。\n用户名：{qq_user_id}\n初始密码：{password}\n"
-    "首次登录后请立即修改密码。"
+    "\n黑门账号已自动开通。\n用户名：{qq_user_id}\n初始密码：{password}\n首次登录后请立即修改密码。"
 )
 TABLE_INVITE_FALLBACK_TEMPLATE = (
     "@{qq_user_id} 暂时无法接收私聊邀请，请先私聊 bot 一句话以接收邀请。"
@@ -111,6 +104,7 @@ TABLE_INVITE_FALLBACK_TEMPLATE = (
 TABLE_INVITE_ACK_TEMPLATE = "已向 @{qq_user_id} 发出桌 {table_id} 的邀请。"
 TABLE_STARTED_TEMPLATE = "桌 {table_id} 已正式开始，所有参与角色卡快照已保存。"
 TABLE_CANCELLED_TEMPLATE = "桌 {table_id} 已取消并归档。"
+CARD_ASSIST_DRAFT_SAVED = "角色卡草稿已保存。"
 TABLE_ONLY_HOST_MESSAGE = "只有发起者可以执行这个桌操作。"
 TABLE_NOT_FOUND_MESSAGE = "当前群里没有可操作的筹备桌。"
 TABLE_INVITE_TARGET_REQUIRED = "请在 /邀请 后 @ 一位群成员。"
@@ -133,10 +127,7 @@ TABLE_ERROR_MESSAGES = {
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
-    return (
-        f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n"
-        f"{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"
-    )
+    return f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"
 
 
 def account_provisioned_private_message(

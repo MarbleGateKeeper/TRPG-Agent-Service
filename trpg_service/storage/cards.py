@@ -1,8 +1,9 @@
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
@@ -13,6 +14,8 @@ from trpg_service.storage.models import (
     PlayTableRecord,
     PlayTableSeatRecord,
 )
+
+CARD_ASSIST_MAX_USER_ROUNDS = 30
 
 
 def _detach(session, record):
@@ -218,6 +221,101 @@ class CardAssistMessageStore:
                 )
             )
             return int(count or 0)
+
+    def count_user_for_seat(self, seat_id: str) -> int:
+        with session_scope(self.engine) as session:
+            count = session.scalar(
+                select(func.count(CardAssistMessageRecord.id)).where(
+                    CardAssistMessageRecord.seat_id == seat_id,
+                    CardAssistMessageRecord.role == "user",
+                )
+            )
+            return int(count or 0)
+
+    def append_exchange(
+        self,
+        *,
+        table_id: str,
+        seat_id: str,
+        player_account_id: str,
+        user_text: str,
+        assistant_text: str,
+        card_draft: dict | None,
+        now: datetime,
+    ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
+        if card_draft is not None and not isinstance(card_draft, dict):
+            raise ValueError("invalid_card_draft")
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table = session.get(PlayTableRecord, table_id)
+            if table is None:
+                raise ValueError("not_found")
+            if table.status not in {"preparing", "ready"}:
+                raise ValueError("table_not_preparing")
+            seat = session.get(PlayTableSeatRecord, seat_id)
+            if (
+                seat is None
+                or seat.table_id != table_id
+                or seat.player_account_id != player_account_id
+            ):
+                raise ValueError("not_found")
+            if seat.invite_status != "accepted":
+                raise ValueError("invite_not_accepted")
+            user_rounds = session.scalar(
+                select(func.count(CardAssistMessageRecord.id)).where(
+                    CardAssistMessageRecord.seat_id == seat_id,
+                    CardAssistMessageRecord.role == "user",
+                )
+            )
+            if int(user_rounds or 0) >= CARD_ASSIST_MAX_USER_ROUNDS:
+                raise ValueError("card_assist_exhausted")
+            last_created_at = session.scalar(
+                select(func.max(CardAssistMessageRecord.created_at)).where(
+                    CardAssistMessageRecord.seat_id == seat_id
+                )
+            )
+            user_created_at = _next_message_time(now, last_created_at)
+            assistant_created_at = user_created_at + timedelta(microseconds=1)
+            user_message = CardAssistMessageRecord(
+                table_id=table_id,
+                seat_id=seat_id,
+                role="user",
+                text=user_text,
+                created_at=user_created_at,
+            )
+            assistant_message = CardAssistMessageRecord(
+                table_id=table_id,
+                seat_id=seat_id,
+                role="assistant",
+                text=assistant_text,
+                created_at=assistant_created_at,
+            )
+            session.add_all((user_message, assistant_message))
+            if card_draft is not None:
+                seat.card_draft = deepcopy(card_draft)
+                seat.updated_at = assistant_created_at
+            session.flush()
+            session.refresh(user_message)
+            session.refresh(assistant_message)
+            session.refresh(seat)
+            return (
+                _detach(session, user_message),
+                _detach(session, assistant_message),
+                _detach(session, seat),
+            )
+
+
+def _next_message_time(now: datetime, last_created_at: datetime | None) -> datetime:
+    if last_created_at is None:
+        return now
+    candidate = now
+    if candidate.tzinfo is not None and last_created_at.tzinfo is None:
+        candidate = candidate.replace(tzinfo=None)
+    elif candidate.tzinfo is None and last_created_at.tzinfo is not None:
+        candidate = candidate.replace(tzinfo=last_created_at.tzinfo)
+    if candidate <= last_created_at:
+        return last_created_at + timedelta(microseconds=1)
+    return candidate
 
 
 @dataclass(frozen=True)

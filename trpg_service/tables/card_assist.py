@@ -1,0 +1,442 @@
+import json
+import logging
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime
+
+from trpg_service.ai.providers.base import (
+    ModelProvider,
+    ModelRequest,
+    ModelResponse,
+    ModelToolSpec,
+)
+from trpg_service.storage.cards import (
+    CARD_ASSIST_MAX_USER_ROUNDS,
+    CardAssistMessageStore,
+)
+from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.models import (
+    CardAssistMessageRecord,
+    PlayTableRecord,
+    PlayTableSeatRecord,
+)
+from trpg_service.tables.service import TableError, TableService
+from trpg_service.texts import CARD_ASSIST_DRAFT_SAVED
+
+logger = logging.getLogger(__name__)
+
+CARD_ASSIST_USER_MESSAGE_MAX_CHARS = 8_000
+CARD_ASSIST_PUBLIC_CONTENT_MAX_CHARS = 8_000
+CARD_ASSIST_HISTORY_MAX_MESSAGES = 12
+CARD_ASSIST_HISTORY_MAX_CHARS = 32_000
+CARD_ASSIST_RULE_SUMMARY_MAX_CHARS = 8_000
+CARD_ASSIST_CURRENT_SHEET_MAX_CHARS = 65_536
+CARD_ASSIST_SCENARIO_NAME_MAX_CHARS = 200
+CARD_ASSIST_REQUEST_MAX_CHARS = 122_000
+CARD_ASSIST_JSON_PREVIEW_MAX_DEPTH = 32
+_JSON_SHORT_ESCAPES = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+_SAVE_DRAFT_TOOL = ModelToolSpec(
+    name="save_card_draft",
+    description="Save the complete current character card draft for the player.",
+    input_schema={
+        "type": "object",
+        "properties": {"sheet": {"type": "object"}},
+        "required": ["sheet"],
+        "additionalProperties": False,
+    },
+)
+
+
+@dataclass(frozen=True)
+class CardAssistReply:
+    message: CardAssistMessageRecord
+    text: str
+    card_draft: dict | None
+
+
+@dataclass(frozen=True)
+class CardAssistHistory:
+    messages: list[CardAssistMessageRecord]
+    card_draft: dict | None
+
+
+@dataclass(frozen=True)
+class CardAssistService:
+    provider: ModelProvider
+    table_service: TableService
+    messages: CardAssistMessageStore
+    content_entries: ContentEntryStore
+
+    async def send(
+        self,
+        player_account_id: str,
+        table_id: str,
+        text: str,
+        *,
+        now: datetime,
+    ) -> CardAssistReply:
+        table, seat = self._available_seat(player_account_id, table_id)
+        if not text.strip():
+            raise TableError("invalid_card_assist_message")
+        if len(text) > CARD_ASSIST_USER_MESSAGE_MAX_CHARS:
+            raise TableError("card_assist_message_too_large")
+        if self.messages.count_user_for_seat(seat.id) >= CARD_ASSIST_MAX_USER_ROUNDS:
+            raise TableError("card_assist_exhausted")
+        request = ModelRequest(
+            purpose="card-assist",
+            messages=self._request_messages(table, seat, text),
+            metadata={"cacheEnabled": False, "tableId": table.id, "seatId": seat.id},
+            tools=[_SAVE_DRAFT_TOOL],
+            tool_choice="auto",
+        )
+        try:
+            response = await self.provider.complete(request)
+        except Exception as exc:
+            _log_failure("provider_failure", table.id, seat.id, exc)
+            raise TableError("card_assist_unavailable") from exc
+        try:
+            assistant_text, draft = _content_from_response(response)
+        except Exception as exc:
+            _log_failure("response_invalid", table.id, seat.id, exc)
+            raise TableError("card_assist_unavailable") from exc
+        try:
+            _, assistant_message, stored_seat = self.messages.append_exchange(
+                table_id=table.id,
+                seat_id=seat.id,
+                player_account_id=player_account_id,
+                user_text=text,
+                assistant_text=assistant_text,
+                card_draft=draft,
+                now=now,
+            )
+        except ValueError as exc:
+            reason = str(exc)
+            if reason in {
+                "not_found",
+                "table_not_preparing",
+                "invite_not_accepted",
+                "card_assist_exhausted",
+            }:
+                raise TableError(reason) from exc
+            _log_failure("storage_failure", table.id, seat.id, exc)
+            raise TableError("card_assist_unavailable") from exc
+        except Exception as exc:
+            _log_failure("storage_failure", table.id, seat.id, exc)
+            raise TableError("card_assist_unavailable") from exc
+        return CardAssistReply(
+            message=assistant_message,
+            text=assistant_message.text,
+            card_draft=deepcopy(stored_seat.card_draft),
+        )
+
+    def history(
+        self,
+        player_account_id: str,
+        table_id: str,
+    ) -> CardAssistHistory:
+        _, seat = self._available_seat(player_account_id, table_id)
+        return CardAssistHistory(
+            messages=self.messages.list_for_seat(seat.id),
+            card_draft=deepcopy(seat.card_draft),
+        )
+
+    def _available_seat(
+        self,
+        player_account_id: str,
+        table_id: str,
+    ) -> tuple[PlayTableRecord, PlayTableSeatRecord]:
+        table = self.table_service.tables.get(table_id)
+        seat = self.table_service.seats.get_by_player(table_id, player_account_id)
+        if table is None or seat is None:
+            raise TableError("not_found")
+        if table.status not in {"preparing", "ready"}:
+            raise TableError("table_not_preparing")
+        if seat.invite_status != "accepted":
+            raise TableError("invite_not_accepted")
+        return table, seat
+
+    def _request_messages(
+        self,
+        table: PlayTableRecord,
+        seat: PlayTableSeatRecord,
+        user_text: str,
+    ) -> list[dict]:
+        system = self._system_context(table, seat)
+        history_budget = min(
+            CARD_ASSIST_HISTORY_MAX_CHARS,
+            max(
+                0,
+                CARD_ASSIST_REQUEST_MAX_CHARS - len(system) - len(user_text),
+            ),
+        )
+        history = _bounded_history(
+            self.messages.list_for_seat(seat.id),
+            max_chars=history_budget,
+        )
+        return [
+            {"role": "system", "content": system},
+            *history,
+            {"role": "user", "content": user_text},
+        ]
+
+    def _system_context(
+        self,
+        table: PlayTableRecord,
+        seat: PlayTableSeatRecord,
+    ) -> str:
+        version = self.table_service.scenario_version_for_table(table)
+        scenario = self.table_service._scenario_for_table(table)
+        current_sheet = seat.card_draft
+        if current_sheet is None and seat.card_id and self.table_service.cards is not None:
+            card = self.table_service.cards.get(seat.card_id)
+            current_sheet = card.sheet if card is not None else None
+        return (
+            "You are a synchronous character card assistant. Help the player create or "
+            "revise one valid JSON object card sheet. Ask concise questions and use "
+            "save_card_draft only when a complete draft should be saved.\n"
+            f"Scenario: {scenario.name[:CARD_ASSIST_SCENARIO_NAME_MAX_CHARS]}\n"
+            f"Rule versions and migration notes:\n{self._rule_summary(version.rule_stack)}\n"
+            f"Public scenario content:\n{self._public_content(table.scenario_version_id)}\n"
+            "Current card sheet:\n"
+            f"{_bounded_json(current_sheet, CARD_ASSIST_CURRENT_SHEET_MAX_CHARS)}"
+        )
+
+    def _rule_summary(self, rule_stack: list[str]) -> str:
+        summary = _BoundedText(CARD_ASSIST_RULE_SUMMARY_MAX_CHARS)
+        has_rule = False
+        for version_id in rule_stack:
+            if summary.full:
+                break
+            version = self.table_service.library.content_packages.get_version(version_id)
+            package = (
+                self.table_service.library.content_packages.get(version.package_id)
+                if version is not None
+                else None
+            )
+            if version is None or package is None:
+                continue
+            if has_rule and not summary.append("\n"):
+                break
+            notes = version.migration_notes or "None"
+            if not summary.append(f"- {package.name} v{version.version}: "):
+                break
+            summary.append(notes)
+            has_rule = True
+        if not has_rule:
+            summary.append("- None")
+        return summary.value
+
+    def _public_content(self, scenario_version_id: str) -> str:
+        summary = _BoundedText(CARD_ASSIST_PUBLIC_CONTENT_MAX_CHARS)
+        has_entry = False
+        entries = self.content_entries.entries_for_version(
+            scenario_version_id,
+            audiences={"public"},
+        )
+        for bound in entries:
+            if summary.full:
+                break
+            entry = bound.entry
+            if entry.payload_kind not in {"text", "json"}:
+                continue
+            if has_entry and not summary.append("\n"):
+                break
+            if not summary.append(f"{bound.binding.document}/{bound.binding.document_key}: "):
+                break
+            if entry.payload_kind == "text":
+                summary.append(entry.payload_text or "")
+            else:
+                summary.append_json(entry.payload_json)
+            has_entry = True
+        return summary.value
+
+
+def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:
+    if not isinstance(response.text, str):
+        raise ValueError("invalid_card_assist_response")
+    if not response.tool_calls:
+        if not response.text.strip():
+            raise ValueError("empty_card_assist_response")
+        return response.text, None
+    if len(response.tool_calls) != 1:
+        raise ValueError("invalid_card_assist_tool_calls")
+    call = response.tool_calls[0]
+    if call.parse_error is not None or call.name != _SAVE_DRAFT_TOOL.name:
+        raise ValueError("invalid_card_assist_tool_call")
+    if set(call.arguments) != {"sheet"} or not isinstance(call.arguments["sheet"], dict):
+        raise ValueError("invalid_card_assist_tool_arguments")
+    assistant_text = response.text if response.text.strip() else CARD_ASSIST_DRAFT_SAVED
+    return assistant_text, deepcopy(call.arguments["sheet"])
+
+
+class _BoundedText:
+    def __init__(
+        self,
+        limit: int,
+        fragment_observer: Callable[[str], None] | None = None,
+    ):
+        self.remaining = limit
+        self.parts: list[str] = []
+        self.fragment_observer = fragment_observer
+
+    @property
+    def full(self) -> bool:
+        return self.remaining == 0
+
+    @property
+    def value(self) -> str:
+        return "".join(self.parts)
+
+    def append(self, value: str) -> bool:
+        if self.full:
+            return False
+        if self.fragment_observer is not None:
+            self.fragment_observer(value)
+        bounded = value[: self.remaining]
+        self.parts.append(bounded)
+        self.remaining -= len(bounded)
+        return not self.full
+
+    def append_json(self, value) -> None:
+        _write_json_preview(value, self, depth=0)
+
+
+def _bounded_json(
+    value,
+    limit: int,
+    *,
+    fragment_observer: Callable[[str], None] | None = None,
+) -> str:
+    result = _BoundedText(limit, fragment_observer)
+    result.append_json(value)
+    return result.value
+
+
+def _bounded_history(
+    messages: list[CardAssistMessageRecord],
+    *,
+    max_chars: int,
+) -> list[dict]:
+    remaining = max_chars
+    selected = []
+    for message in reversed(messages[-CARD_ASSIST_HISTORY_MAX_MESSAGES:]):
+        if remaining == 0:
+            break
+        content = message.text
+        if len(content) > remaining:
+            content = content[-remaining:]
+        selected.append({"role": message.role, "content": content})
+        remaining -= len(content)
+    selected.reverse()
+    return selected
+
+
+def _write_json_preview(value, output: _BoundedText, *, depth: int) -> None:
+    if output.full:
+        return
+    if isinstance(value, (dict, list)) and depth >= CARD_ASSIST_JSON_PREVIEW_MAX_DEPTH:
+        _write_json_string("...", output)
+        return
+    if isinstance(value, dict):
+        _write_json_object(value, output, depth=depth)
+        return
+    if isinstance(value, list):
+        _write_json_array(value, output, depth=depth)
+        return
+    if isinstance(value, str):
+        _write_json_string(value, output)
+        return
+    if value is None or isinstance(value, (bool, int, float)):
+        output.append(json.dumps(value, ensure_ascii=False))
+        return
+    raise TypeError("unsupported_json_preview_value")
+
+
+def _write_json_object(value: dict, output: _BoundedText, *, depth: int) -> None:
+    if not output.append("{"):
+        return
+    iterator = iter(value.items())
+    first = True
+    while not output.full:
+        try:
+            key, item = next(iterator)
+        except StopIteration:
+            output.append("}")
+            return
+        if not first and not output.append(", "):
+            return
+        _write_json_string(_json_key(key), output)
+        if not output.append(": "):
+            return
+        _write_json_preview(item, output, depth=depth + 1)
+        first = False
+
+
+def _write_json_array(value: list, output: _BoundedText, *, depth: int) -> None:
+    if not output.append("["):
+        return
+    iterator = iter(value)
+    first = True
+    while not output.full:
+        try:
+            item = next(iterator)
+        except StopIteration:
+            output.append("]")
+            return
+        if not first and not output.append(", "):
+            return
+        _write_json_preview(item, output, depth=depth + 1)
+        first = False
+
+
+def _write_json_string(value: str, output: _BoundedText) -> None:
+    if not output.append('"'):
+        return
+    for character in value:
+        escaped = _JSON_SHORT_ESCAPES.get(character)
+        codepoint = ord(character)
+        if escaped is None and (codepoint < 0x20 or 0xD800 <= codepoint <= 0xDFFF):
+            escaped = f"\\u{codepoint:04x}"
+        if not output.append(escaped or character):
+            return
+    output.append('"')
+
+
+def _json_key(value) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (int, float)):
+        return json.dumps(value, ensure_ascii=False)
+    raise TypeError("unsupported_json_preview_key")
+
+
+def _log_failure(
+    category: str,
+    table_id: str,
+    seat_id: str,
+    error: Exception,
+) -> None:
+    logger.warning(
+        "card_assist_failure",
+        extra={
+            "category": category,
+            "tableId": table_id,
+            "seatId": seat_id,
+            "exceptionType": type(error).__name__,
+        },
+    )

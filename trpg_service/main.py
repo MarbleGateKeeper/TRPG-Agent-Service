@@ -78,7 +78,11 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
-from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
+from trpg_service.storage.cards import (
+    CardAssistMessageStore,
+    CardSnapshotStore,
+    CharacterCardStore,
+)
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
@@ -97,6 +101,7 @@ from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextReso
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
+from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
@@ -193,6 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.play_table_seat_store = PlayTableSeatStore(app.state.engine)
     app.state.character_card_store = CharacterCardStore(app.state.engine)
     app.state.card_snapshot_store = CardSnapshotStore(app.state.engine)
+    app.state.card_assist_message_store = CardAssistMessageStore(app.state.engine)
     app.state.library_service = LibraryService(
         accounts=app.state.account_store,
         series=app.state.series_store,
@@ -287,6 +293,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.model_provider = model_provider
     app.state.model_metrics = model_metrics
+    app.state.card_assist_service = CardAssistService(
+        provider=model_provider,
+        table_service=app.state.table_service,
+        messages=app.state.card_assist_message_store,
+        content_entries=app.state.content_entry_store,
+    )
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(
         provider=settings.web_search_provider,
@@ -377,9 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stage_profiles=stage_profile_provider,
         build_model_profile=build_model_profile,
     )
-    app.state.build_workbench_session_service = BuildWorkbenchSessionService(
-        app.state.engine
-    )
+    app.state.build_workbench_session_service = BuildWorkbenchSessionService(app.state.engine)
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,
         outbox=app.state.outbox,
@@ -461,9 +471,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "enabled": _web_search_enabled(settings),
                 "apiKeyConfigured": bool(settings.web_search_api_key),
                 "openaiApiKeyConfigured": bool(web_search_openai_config.api_key),
-                "usesDedicatedOpenAIConfig": (
-                    web_search_openai_config.uses_dedicated_config
-                ),
+                "usesDedicatedOpenAIConfig": (web_search_openai_config.uses_dedicated_config),
             },
             "napcat": {
                 "accessTokenConfigured": bool(settings.napcat_access_token),
@@ -488,11 +496,7 @@ def _provider_context_window(provider) -> int | None:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         value = getattr(current, "context_window_tokens", None)
-        if (
-            isinstance(value, int)
-            and not isinstance(value, bool)
-            and value > 0
-        ):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return value
         current = getattr(current, "inner", None) or getattr(
             current,
@@ -525,5 +529,3 @@ def _web_search_enabled(settings: Settings) -> bool:
         config = resolve_web_search_openai_config(settings)
         return bool(config.api_key and config.model)
     return bool(settings.web_search_endpoint_url)
-
-

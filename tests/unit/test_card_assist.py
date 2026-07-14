@@ -1,0 +1,855 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+
+import pytest
+from sqlalchemy import update
+
+from tests.support.providers import FailingProvider, SequentialProvider
+from tests.unit.test_table_invites_cards import _game
+from trpg_service import texts
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse, ModelToolCall
+from trpg_service.ai.providers.factory import create_model_provider
+from trpg_service.config import Settings
+from trpg_service.storage.cards import CardAssistMessageStore
+from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.models import (
+    ContentPackageVersionRecord,
+    ScenarioRecord,
+)
+from trpg_service.tables.card_assist import CardAssistService
+from trpg_service.tables.service import TableError
+
+NOW = datetime(2042, 2, 3, 4, 5, tzinfo=UTC)
+
+
+def _service(tmp_path, provider=None):
+    game = _game(tmp_path, min_players=1)
+    table = game.tables_service.open_table(
+        game.host_id,
+        "group-1",
+        game.scenario_code,
+        now=NOW,
+    )
+    provider = provider or SequentialProvider(
+        responses_by_purpose={"card-assist": ["Start with a defining motive."]}
+    )
+    messages = CardAssistMessageStore(game.cards.engine)
+    content_entries = ContentEntryStore(game.cards.engine)
+    service = CardAssistService(
+        provider=provider,
+        table_service=game.tables_service,
+        messages=messages,
+        content_entries=content_entries,
+    )
+    return game, table, provider, messages, content_entries, service
+
+
+def _bind_entry(
+    store,
+    version_ref,
+    value,
+    *,
+    audience,
+    position,
+    document_key,
+):
+    if isinstance(value, str):
+        payload_kind = "text"
+        payload_text = value
+        payload_json = None
+    else:
+        payload_kind = "json"
+        payload_text = None
+        payload_json = value
+    encoded = repr((value, audience, position, document_key)).encode()
+    entry = store.ensure_entry(
+        content_hash=sha256(encoded).hexdigest(),
+        payload_kind=payload_kind,
+        payload_text=payload_text,
+        payload_json=payload_json,
+    )
+    store.bind(
+        version_ref=version_ref,
+        document="scenario",
+        document_key=document_key,
+        entry_id=entry.id,
+        audience=[audience],
+        position=position,
+    )
+
+
+async def test_send_records_one_synchronous_text_exchange_and_history(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+
+    first = await service.send(game.host_id, table.id, "Help me begin.", now=NOW)
+    second = await service.send(game.host_id, table.id, "Give me a flaw.", now=NOW)
+
+    assert first.text == "Start with a defining motive."
+    assert first.card_draft is None
+    assert second.text == "Start with a defining motive."
+    assert [request.purpose for request in provider.requests] == [
+        "card-assist",
+        "card-assist",
+    ]
+    assert all(len(request.tools) == 1 for request in provider.requests)
+    assert all(request.tools[0].name == "save_card_draft" for request in provider.requests)
+    stored = messages.list_for_seat(game.seats.get_by_player(table.id, game.host_id).id)
+    assert [(item.role, item.text) for item in stored] == [
+        ("user", "Help me begin."),
+        ("assistant", "Start with a defining motive."),
+        ("user", "Give me a flaw."),
+        ("assistant", "Start with a defining motive."),
+    ]
+    assert all(
+        left.created_at < right.created_at for left, right in zip(stored, stored[1:], strict=False)
+    )
+    history = service.history(game.host_id, table.id)
+    assert [item.id for item in history.messages] == [item.id for item in stored]
+    assert history.card_draft is None
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\r\n\t"])
+async def test_send_rejects_blank_user_message_before_provider(tmp_path, text):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with pytest.raises(TableError, match="invalid_card_assist_message"):
+        await service.send(game.host_id, table.id, text, now=NOW)
+
+    assert provider.requests == []
+    assert messages.list_for_seat(seat.id) == []
+
+
+async def test_send_rejects_user_message_over_eight_thousand_characters(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with pytest.raises(TableError, match="card_assist_message_too_large"):
+        await service.send(game.host_id, table.id, "x" * 8_001, now=NOW)
+
+    assert provider.requests == []
+    assert messages.list_for_seat(seat.id) == []
+
+
+async def test_send_preserves_nonblank_user_message_whitespace(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    original = "  Keep my spacing.  \n"
+
+    await service.send(game.host_id, table.id, original, now=NOW)
+
+    assert provider.requests[0].messages[-1]["content"] == original
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert messages.list_for_seat(seat.id)[0].text == original
+
+
+async def test_blank_plain_provider_response_is_unavailable_and_not_persisted(tmp_path):
+    provider = SequentialProvider(responses_by_purpose={"card-assist": ["  \r\n"]})
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with pytest.raises(TableError, match="card_assist_unavailable"):
+        await service.send(game.host_id, table.id, "Help me.", now=NOW)
+
+    assert messages.list_for_seat(seat.id) == []
+    assert messages.count_user_for_seat(seat.id) == 0
+
+
+async def test_blank_tool_response_uses_centralized_saved_confirmation(tmp_path):
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                ModelResponse(
+                    text=" \n",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="save",
+                            name="save_card_draft",
+                            arguments={"sheet": {"resolve": 4}},
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    reply = await service.send(game.host_id, table.id, "Save it.", now=NOW)
+
+    assert reply.text == texts.CARD_ASSIST_DRAFT_SAVED
+    assert messages.list_for_seat(seat.id)[1].text == texts.CARD_ASSIST_DRAFT_SAVED
+    assert reply.card_draft == {"resolve": 4}
+
+
+async def test_send_applies_one_valid_save_card_draft_and_echoes_it(tmp_path):
+    draft = {"name": "Mara", "stats": {"resolve": 4}}
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                ModelResponse(
+                    text="Draft saved.",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="call_save",
+                            name="save_card_draft",
+                            arguments={"sheet": draft},
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    game, table, _, _, _, service = _service(tmp_path, provider)
+
+    reply = await service.send(game.host_id, table.id, "Save this version.", now=NOW)
+    draft["stats"]["resolve"] = 99
+
+    assert reply.text == "Draft saved."
+    assert reply.card_draft == {"name": "Mara", "stats": {"resolve": 4}}
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.card_draft == {"name": "Mara", "stats": {"resolve": 4}}
+    assert service.history(game.host_id, table.id).card_draft == {
+        "name": "Mara",
+        "stats": {"resolve": 4},
+    }
+
+
+async def test_request_uses_only_public_content_with_an_8k_budget(
+    tmp_path,
+    monkeypatch,
+):
+    game, table, provider, _, entries, service = _service(tmp_path)
+    huge_public_json = {"aCanary": "PUBLIC_JSON_CANARY", "zBlob": "j" * 200_000}
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "PUBLIC_CANARY " + ("p" * 100),
+        audience="public",
+        position=0,
+        document_key="publicText",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        huge_public_json,
+        audience="public",
+        position=1,
+        document_key="publicJson",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "PRIVATE_CANARY",
+        audience="gm",
+        position=2,
+        document_key="secret",
+    )
+    from trpg_service.tables import card_assist as card_assist_module
+
+    original_dumps = card_assist_module.json.dumps
+
+    def reject_eager_huge_json(value, *args, **kwargs):
+        if isinstance(value, dict) and len(str(value.get("zBlob", ""))) > 100_000:
+            raise AssertionError("huge public JSON must be streamed")
+        return original_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(card_assist_module.json, "dumps", reject_eager_huge_json)
+
+    await service.send(game.host_id, table.id, "Use the scenario.", now=NOW)
+
+    system = provider.requests[0].messages[0]["content"]
+    public_summary = system.split("Public scenario content:\n", 1)[1].split(
+        "\nCurrent card sheet:", 1
+    )[0]
+    assert "The Long Crossing" in system
+    assert "Night Rules" in system
+    assert "Rule versions and migration notes:" in system
+    assert "Night Rules v1: None" in system
+    assert "PUBLIC_JSON_CANARY" in public_summary
+    assert "PUBLIC_CANARY" in public_summary
+    assert "PRIVATE_CANARY" not in system
+    assert len(public_summary) == 8_000
+
+
+def test_bounded_json_streams_large_strings_in_fixed_small_fragments():
+    from trpg_service.tables import card_assist as card_assist_module
+
+    fragments = []
+
+    preview = card_assist_module._bounded_json(
+        {"blob": "x" * 200_000},
+        8_000,
+        fragment_observer=fragments.append,
+    )
+
+    assert len(preview) == 8_000
+    assert max(map(len, fragments)) <= 6
+    assert sum(fragment == "x" for fragment in fragments) > 7_000
+
+
+def test_bounded_json_preserves_insertion_order_and_stops_before_later_values():
+    from trpg_service.tables import card_assist as card_assist_module
+
+    visited = []
+
+    class LazyPreviewDict(dict):
+        def items(self):
+            visited.append("z-first")
+            yield "z-first", "x" * 100
+            visited.append("sentinel")
+            raise AssertionError("budget-full preview accessed a later item")
+
+    preview = card_assist_module._bounded_json(
+        LazyPreviewDict({"placeholder": None}),
+        13,
+    )
+
+    assert preview == '{"z-first": "'
+    assert visited == ["z-first"]
+
+
+def test_bounded_json_stops_list_iteration_when_budget_is_full():
+    from trpg_service.tables import card_assist as card_assist_module
+
+    visited = []
+
+    class LazyPreviewList(list):
+        def __iter__(self):
+            visited.append("first")
+            yield "x" * 100
+            visited.append("sentinel")
+            raise AssertionError("budget-full preview advanced the list iterator")
+
+    preview = card_assist_module._bounded_json(
+        LazyPreviewList(["placeholder"]),
+        3,
+    )
+
+    assert preview == '["x'
+    assert visited == ["first"]
+
+
+def test_bounded_json_keeps_small_json_standard_and_readable():
+    from trpg_service.tables import card_assist as card_assist_module
+
+    value = {
+        "z-first": [1, True, None, 'line\nquote"'],
+        "a-second": {"nested": 2.5},
+    }
+
+    assert card_assist_module._bounded_json(value, 2_000) == json.dumps(
+        value,
+        ensure_ascii=False,
+    )
+
+
+def test_bounded_json_caps_deep_container_traversal():
+    from trpg_service.tables import card_assist as card_assist_module
+
+    value = []
+    cursor = value
+    for _ in range(100):
+        nested = []
+        cursor.append(nested)
+        cursor = nested
+
+    preview = card_assist_module._bounded_json(value, 2_000)
+
+    assert len(preview) <= 2_000
+    assert '"..."' in preview
+
+
+async def test_request_includes_only_latest_twelve_messages(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    for index in range(14):
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user" if index % 2 == 0 else "assistant",
+            text=f"history-{index:02d}",
+            now=NOW + timedelta(seconds=index),
+        )
+
+    await service.send(game.host_id, table.id, "current-message", now=NOW)
+
+    request_messages = provider.requests[0].messages
+    assert [item["content"] for item in request_messages[1:-1]] == [
+        f"history-{index:02d}" for index in range(2, 14)
+    ]
+    assert request_messages[-1] == {"role": "user", "content": "current-message"}
+
+
+async def test_history_uses_recent_messages_with_a_thirty_two_thousand_char_budget(
+    tmp_path,
+):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    contents = []
+    for index in range(14):
+        content = f"history-{index:02d}:" + (str(index % 10) * (4_500 - 11))
+        assert len(content) == 4_500
+        contents.append(content)
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user" if index % 2 == 0 else "assistant",
+            text=content,
+            now=NOW + timedelta(seconds=index),
+        )
+
+    await service.send(game.host_id, table.id, "bounded history", now=NOW)
+
+    request_history = provider.requests[0].messages[1:-1]
+    assert [message["role"] for message in request_history] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert request_history[0]["content"] == contents[6][-500:]
+    assert [message["content"] for message in request_history[1:]] == contents[7:14]
+    assert sum(len(message["content"]) for message in request_history) == 32_000
+
+
+async def test_rule_sheet_history_and_total_request_context_are_bounded(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    with game.cards.engine.begin() as connection:
+        connection.execute(
+            update(ContentPackageVersionRecord)
+            .where(ContentPackageVersionRecord.id == game.rule_v1_id)
+            .values(migration_notes="m" * 100_000)
+        )
+        scenario_version = game.library.scenarios.get_version(table.scenario_version_id)
+        connection.execute(
+            update(ScenarioRecord)
+            .where(ScenarioRecord.id == scenario_version.scenario_id)
+            .values(name="s" * 1_000)
+        )
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Huge Hero",
+        sheet={"biography": "c" * 100_000},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    entries = ContentEntryStore(game.cards.engine)
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "p" * 9_000,
+        audience="public",
+        position=0,
+        document_key="fullBudget",
+    )
+    for index in range(12):
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user" if index % 2 == 0 else "assistant",
+            text=str(index) * 4_000,
+            now=NOW + timedelta(seconds=index),
+        )
+
+    await service.send(game.host_id, table.id, "u" * 8_000, now=NOW)
+
+    request = provider.requests[0]
+    system = request.messages[0]["content"]
+    rule_summary = system.split("Rule versions and migration notes:\n", 1)[1].split(
+        "\nPublic scenario content:", 1
+    )[0]
+    current_sheet = system.split("Current card sheet:\n", 1)[1]
+    public_summary = system.split("Public scenario content:\n", 1)[1].split(
+        "\nCurrent card sheet:", 1
+    )[0]
+    history = request.messages[1:-1]
+    from trpg_service.tables import card_assist as card_assist_module
+
+    assert len(rule_summary) == 8_000
+    assert len(public_summary) == 8_000
+    assert len(current_sheet) == 65_536
+    expected_history_budget = min(
+        32_000,
+        card_assist_module.CARD_ASSIST_REQUEST_MAX_CHARS
+        - len(system)
+        - len(request.messages[-1]["content"]),
+    )
+    assert sum(len(message["content"]) for message in history) == expected_history_budget
+    assert len(request.messages[-1]["content"]) == 8_000
+    assert card_assist_module.CARD_ASSIST_REQUEST_MAX_CHARS == 122_000
+    assert sum(len(message["content"]) for message in request.messages) == 122_000
+
+
+async def test_request_prefers_draft_then_falls_back_to_assigned_card(tmp_path):
+    draft = {"source": "draft"}
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                "Review assigned card.",
+                ModelResponse(
+                    text="Saved draft.",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="save",
+                            name="save_card_draft",
+                            arguments={"sheet": draft},
+                        )
+                    ],
+                ),
+                "Review draft.",
+            ]
+        }
+    )
+    game, table, _, _, _, service = _service(tmp_path, provider)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Assigned Hero",
+        sheet={"source": "assigned"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    await service.send(game.host_id, table.id, "Review it.", now=NOW)
+    await service.send(game.host_id, table.id, "Save a draft.", now=NOW)
+    await service.send(game.host_id, table.id, "Review it again.", now=NOW)
+
+    first_system = provider.requests[0].messages[0]["content"]
+    third_system = provider.requests[2].messages[0]["content"]
+    assert '"source": "assigned"' in first_system
+    assert '"source": "draft"' in third_system
+    assert '"source": "assigned"' not in third_system
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_reason"),
+    [
+        ("missing", "not_found"),
+        ("invited", "invite_not_accepted"),
+        ("closed", "table_not_preparing"),
+    ],
+)
+async def test_send_requires_accepted_seat_and_preparation_state(
+    tmp_path,
+    case,
+    expected_reason,
+    caplog,
+):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    player_id = "acc_missing"
+    if case == "invited":
+        game.tables_service.invite(game.host_id, table.id, "40003", now=NOW)
+        player_id = game.player_id
+    elif case == "closed":
+        game.tables.transition(table.id, "cancelled", now=NOW)
+        player_id = game.host_id
+
+    with caplog.at_level("WARNING", logger="trpg_service.tables.card_assist"):
+        with pytest.raises(TableError, match=expected_reason):
+            await service.send(player_id, table.id, "Do not call the model.", now=NOW)
+
+    assert provider.requests == []
+    assert messages.list_for_seat(game.seats.get_by_player(table.id, game.host_id).id) == []
+    assert [
+        record for record in caplog.records if record.name == "trpg_service.tables.card_assist"
+    ] == []
+
+
+async def test_send_allows_ready_tables(tmp_path):
+    game, table, provider, _, _, service = _service(tmp_path)
+    game.tables.transition(table.id, "ready", now=NOW)
+
+    reply = await service.send(game.host_id, table.id, "One more edit.", now=NOW)
+
+    assert reply.text == "Start with a defining motive."
+    assert len(provider.requests) == 1
+
+
+async def test_thirtieth_round_succeeds_and_later_rounds_skip_provider(tmp_path, caplog):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    for index in range(29):
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user",
+            text=f"user-{index}",
+            now=NOW + timedelta(seconds=index),
+        )
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="assistant",
+            text=f"assistant-{index}",
+            now=NOW + timedelta(seconds=index, microseconds=1),
+        )
+
+    await service.send(game.host_id, table.id, "round-30", now=NOW)
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="trpg_service.tables.card_assist"):
+        with pytest.raises(TableError, match="card_assist_exhausted"):
+            await service.send(game.host_id, table.id, "round-31", now=NOW)
+    assert len(provider.requests) == 1
+    assert messages.count_user_for_seat(seat.id) == 30
+    assert [
+        record for record in caplog.records if record.name == "trpg_service.tables.card_assist"
+    ] == []
+
+
+def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path):
+    game, table, _, messages, _, _ = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    for index in range(29):
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user",
+            text=f"user-{index}",
+            now=NOW + timedelta(seconds=index),
+        )
+
+    def append_final_round(index):
+        return messages.append_exchange(
+            table_id=table.id,
+            seat_id=seat.id,
+            player_account_id=game.host_id,
+            user_text=f"concurrent-{index}",
+            assistant_text="reply",
+            card_draft=None,
+            now=NOW,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(append_final_round, index) for index in range(2)]
+        outcomes = []
+        for future in futures:
+            try:
+                outcomes.append(future.result(timeout=5))
+            except ValueError as exc:
+                outcomes.append(str(exc))
+
+    assert sum(not isinstance(outcome, str) for outcome in outcomes) == 1
+    assert "card_assist_exhausted" in outcomes
+    assert messages.count_user_for_seat(seat.id) == 30
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        ModelResponse(
+            text="bad parse",
+            tool_calls=[
+                ModelToolCall(
+                    id="bad",
+                    name="save_card_draft",
+                    arguments={},
+                    parse_error="invalid_json",
+                )
+            ],
+        ),
+        ModelResponse(
+            text="unknown",
+            tool_calls=[ModelToolCall(id="bad", name="unknown_tool", arguments={"sheet": {}})],
+        ),
+        ModelResponse(
+            text="many",
+            tool_calls=[
+                ModelToolCall(id="one", name="save_card_draft", arguments={"sheet": {}}),
+                ModelToolCall(id="two", name="save_card_draft", arguments={"sheet": {}}),
+            ],
+        ),
+        ModelResponse(
+            text="missing sheet",
+            tool_calls=[ModelToolCall(id="bad", name="save_card_draft", arguments={})],
+        ),
+        ModelResponse(
+            text="non-object sheet",
+            tool_calls=[ModelToolCall(id="bad", name="save_card_draft", arguments={"sheet": []})],
+        ),
+        ModelResponse(
+            text="extra argument",
+            tool_calls=[
+                ModelToolCall(
+                    id="bad",
+                    name="save_card_draft",
+                    arguments={"sheet": {"secret": "TOOL_DRAFT_SECRET"}, "extra": True},
+                )
+            ],
+        ),
+    ],
+)
+async def test_invalid_tool_responses_leave_no_messages_or_draft(
+    tmp_path,
+    response,
+    caplog,
+):
+    provider = SequentialProvider(responses_by_purpose={"card-assist": [response]})
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with caplog.at_level("WARNING", logger="trpg_service.tables.card_assist"):
+        with pytest.raises(TableError, match="card_assist_unavailable"):
+            await service.send(game.host_id, table.id, "USER_SECRET", now=NOW)
+
+    assert len(provider.requests) == 1
+    assert messages.list_for_seat(seat.id) == []
+    assert game.seats.get(seat.id).card_draft is None
+    records = [
+        record for record in caplog.records if record.name == "trpg_service.tables.card_assist"
+    ]
+    assert len(records) == 1
+    assert records[0].getMessage() == "card_assist_failure"
+    assert records[0].category == "response_invalid"
+    assert records[0].tableId == table.id
+    assert records[0].seatId == seat.id
+    assert records[0].exceptionType == "ValueError"
+    assert "USER_SECRET" not in repr(records[0].__dict__)
+    assert "TOOL_DRAFT_SECRET" not in repr(records[0].__dict__)
+
+
+async def test_provider_failure_leaves_no_messages_or_draft(tmp_path, caplog):
+    provider = FailingProvider(RuntimeError("MODEL_PROVIDER_SECRET"))
+    game, table, _, messages, entries, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "SCENARIO_CONTEXT_SECRET",
+        audience="public",
+        position=0,
+        document_key="loggingCanary",
+    )
+
+    with caplog.at_level("WARNING", logger="trpg_service.tables.card_assist"):
+        with pytest.raises(TableError, match="card_assist_unavailable"):
+            await service.send(game.host_id, table.id, "USER_MESSAGE_SECRET", now=NOW)
+
+    assert len(provider.requests) == 1
+    assert messages.list_for_seat(seat.id) == []
+    assert game.seats.get(seat.id).card_draft is None
+    records = [
+        record for record in caplog.records if record.name == "trpg_service.tables.card_assist"
+    ]
+    assert len(records) == 1
+    assert records[0].getMessage() == "card_assist_failure"
+    assert records[0].category == "provider_failure"
+    assert records[0].tableId == table.id
+    assert records[0].seatId == seat.id
+    assert records[0].exceptionType == "RuntimeError"
+    serialized_record = repr(records[0].__dict__)
+    assert "MODEL_PROVIDER_SECRET" not in serialized_record
+    assert "USER_MESSAGE_SECRET" not in serialized_record
+    assert "SCENARIO_CONTEXT_SECRET" not in serialized_record
+
+
+async def test_atomic_storage_failure_rolls_back_both_messages_and_draft(tmp_path, caplog):
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [
+                ModelResponse(
+                    text="Save it.",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="save",
+                            name="save_card_draft",
+                            arguments={"sheet": {"resolve": 4}},
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    with game.cards.engine.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER fail_card_assist_assistant_insert
+            BEFORE INSERT ON card_assist_messages
+            WHEN NEW.role = 'assistant'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced assistant failure');
+            END
+            """
+        )
+
+    with caplog.at_level("WARNING", logger="trpg_service.tables.card_assist"):
+        with pytest.raises(TableError, match="card_assist_unavailable"):
+            await service.send(game.host_id, table.id, "STORAGE_USER_SECRET", now=NOW)
+
+    assert messages.list_for_seat(seat.id) == []
+    assert game.seats.get(seat.id).card_draft is None
+    records = [
+        record for record in caplog.records if record.name == "trpg_service.tables.card_assist"
+    ]
+    assert len(records) == 1
+    assert records[0].getMessage() == "card_assist_failure"
+    assert records[0].category == "storage_failure"
+    assert records[0].tableId == table.id
+    assert records[0].seatId == seat.id
+    assert records[0].exceptionType == "IntegrityError"
+    assert "STORAGE_USER_SECRET" not in repr(records[0].__dict__)
+
+
+async def test_success_transaction_revalidates_seat_after_provider_call(tmp_path):
+    game, table, provider, messages, _, service = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    original_complete = provider.complete
+
+    async def remove_seat_then_complete(request):
+        game.seats.remove(seat.id, now=NOW)
+        return await original_complete(request)
+
+    provider.complete = remove_seat_then_complete
+
+    with pytest.raises(TableError, match="invite_not_accepted"):
+        await service.send(game.host_id, table.id, "Too late.", now=NOW)
+
+    assert messages.list_for_seat(seat.id) == []
+
+
+async def test_fake_factory_has_explicit_card_assist_main_response():
+    provider = create_model_provider(
+        Settings(
+            _env_file=None,
+            model_provider="fake",
+            model_response_cache_enabled=False,
+            fake_build_response="fake-main-output",
+        )
+    )
+
+    response = await provider.complete(ModelRequest(purpose="card-assist", messages=[]))
+
+    assert response.text == "fake-main-output"
+
+
+def test_create_app_wires_card_assist_service(tmp_path):
+    from trpg_service.main import create_app
+
+    app = create_app(
+        Settings(
+            _env_file=None,
+            trpg_skill_source=tmp_path / "skill-source",
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_db_url=f"sqlite:///{tmp_path / 'card-assist-main.db'}",
+            model_provider="fake",
+            model_response_cache_enabled=False,
+        )
+    )
+
+    service = app.state.card_assist_service
+    assert service.provider is app.state.model_provider
+    assert service.table_service is app.state.table_service
+    assert service.messages is app.state.card_assist_message_store
+    assert service.content_entries is app.state.content_entry_store

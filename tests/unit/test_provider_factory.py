@@ -95,6 +95,7 @@ def test_openai_compatible_provider_only_routes_run_override():
     assert provider.provider_for_purpose("run").model == "run-model"
     assert provider.provider_for_purpose("build").model == "default-model"
     assert provider.provider_for_purpose("prepare-character").model == "default-model"
+    assert provider.provider_for_purpose("card-assist").model == "default-model"
     assert provider.provider_for_purpose("prepare-menu-selection").model == "default-model"
     assert provider.provider_for_purpose("prepare-safety").model == "default-model"
     assert provider.provider_for_purpose("other").model == "default-model"
