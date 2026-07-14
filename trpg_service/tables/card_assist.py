@@ -118,6 +118,7 @@ class CardAssistService:
                 card_draft=draft,
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
+                expected_working_rule_version_ref=seat.working_rule_version_ref,
                 now=now,
             )
         except ValueError as exc:

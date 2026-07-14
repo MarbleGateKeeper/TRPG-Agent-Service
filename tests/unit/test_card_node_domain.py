@@ -228,6 +228,52 @@ def test_preparation_edit_changes_only_working_copy_and_withdraws_ready(tmp_path
     assert len(nodes.tree_for_card(card.id)) == 1
 
 
+def test_update_working_copy_rejects_same_node_stale_revision(tmp_path, monkeypatch):
+    game = _game(tmp_path, min_players=1)
+    table = _open_table(game)
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Revision Hero",
+        sheet={"source": "root"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    entered = game.cards_service.enter_with_node(
+        game.host_id,
+        table.id,
+        root.id,
+        now=NOW,
+    )
+    original_update = CardNodeStore.update_seat_working_copy
+
+    def race_then_update(store, **kwargs):
+        game.seats.update_working_copy(
+            entered.id,
+            sheet={"source": "racer"},
+            rule_version_ref=game.rule_v1_id,
+            now=NOW,
+        )
+        return original_update(store, **kwargs)
+
+    monkeypatch.setattr(CardNodeStore, "update_seat_working_copy", race_then_update)
+
+    with pytest.raises(TableError, match="card_working_copy_context_changed"):
+        game.cards_service.update_working_copy(
+            game.host_id,
+            table.id,
+            {"source": "stale"},
+            now=NOW,
+        )
+
+    seat = game.seats.get(entered.id)
+    assert seat.source_node_id == root.id
+    assert seat.working_rule_version_ref == game.rule_v1_id
+    assert seat.working_sheet == {"source": "racer"}
+
+
 def test_needs_adaptation_node_cannot_ready_or_start_until_exact_version(tmp_path):
     game = _game(tmp_path, min_players=1)
     table = _open_table(game)
@@ -416,6 +462,24 @@ def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path)
     assert first.source_node_id == forks[0].id
     assert second.source_node_id == forks[0].id
     assert nodes.get(root.id).sheet == {"edition": "old"}
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    with pytest.raises(TableError, match="card_major_fork_conflict"):
+        game.cards_service.adapt_working_copy(
+            game.host_id,
+            table.id,
+            {"edition": "conflict"},
+            target.id,
+            now=NOW + timedelta(minutes=4),
+        )
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.source_node_id == root.id
+    assert seat.working_sheet == {"edition": "old"}
+    assert [node.id for node in nodes.tree_for_card(card.id) if node.kind == "major-fork"] == [
+        forks[0].id
+    ]
+    assert nodes.get(forks[0].id).sheet == {"edition": "new"}
 
 
 def test_adaptation_rejects_stale_seat_context_without_creating_a_fork(

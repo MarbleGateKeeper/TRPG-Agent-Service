@@ -215,6 +215,7 @@ async def test_send_applies_one_valid_save_card_draft_and_echoes_it(tmp_path):
         "name": "Mara",
         "stats": {"resolve": 4},
     }
+    assert seat.working_revision == 0
 
 
 async def test_request_uses_only_public_content_with_an_8k_budget(
@@ -521,6 +522,7 @@ async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     )
     game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
     game.cards_service.set_ready(game.host_id, table.id, True, now=NOW)
+    initial_revision = game.seats.get_by_player(table.id, game.host_id).working_revision
 
     await service.send(game.host_id, table.id, "Review it.", now=NOW)
     await service.send(game.host_id, table.id, "Save a draft.", now=NOW)
@@ -534,6 +536,7 @@ async def test_request_uses_and_updates_the_seat_working_copy(tmp_path):
     seat = game.seats.get_by_player(table.id, game.host_id)
     assert seat.card_draft is None
     assert seat.working_sheet == {"source": "draft"}
+    assert seat.working_revision == initial_revision + 1
     assert seat.ready is False
     assert game.cards.get(card.id).sheet == {"source": "assigned"}
 
@@ -595,6 +598,89 @@ async def test_delayed_response_rejects_node_switch_without_messages_or_overwrit
     assert seat.card_id == second.id
     assert seat.source_node_id == second_root.id
     assert seat.working_sheet == {"source": "second"}
+
+
+async def test_delayed_response_rejects_ordinary_adaptation_without_messages(tmp_path):
+    class DelayedProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            self.started.set()
+            await self.release.wait()
+            return ModelResponse(
+                text="Save delayed draft.",
+                tool_calls=[
+                    ModelToolCall(
+                        id="save",
+                        name="save_card_draft",
+                        arguments={"sheet": {"source": "delayed"}},
+                    )
+                ],
+            )
+
+    game = _game(tmp_path, min_players=1)
+    scenario = game.library.scenarios.get_by_share_code(game.scenario_code)
+    assert scenario is not None
+    game.library.publish_scenario_version(
+        game.author_id,
+        scenario.id,
+        rule_stack=[game.rule_v2_id],
+        background_stack=[],
+        min_players=1,
+        max_players=3,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    table = game.tables_service.open_table(
+        game.host_id,
+        "group-1",
+        game.scenario_code,
+        now=NOW,
+    )
+    provider = DelayedProvider()
+    messages = CardAssistMessageStore(game.cards.engine)
+    service = CardAssistService(
+        provider=provider,
+        table_service=game.tables_service,
+        messages=messages,
+        content_entries=ContentEntryStore(game.cards.engine),
+    )
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Adapting Hero",
+        sheet={"source": "old"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = CardNodeStore(game.cards.engine).tree_for_card(card.id)[0]
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+    send_task = asyncio.create_task(
+        service.send(game.host_id, table.id, "Revise this card.", now=NOW)
+    )
+    await asyncio.wait_for(provider.started.wait(), timeout=1)
+    game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"source": "adapted"},
+        game.rule_v2_id,
+        now=NOW,
+    )
+    provider.release.set()
+
+    with pytest.raises(TableError, match="card_assist_context_changed"):
+        await send_task
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert messages.list_for_seat(seat.id) == []
+    assert seat.source_node_id == root.id
+    assert seat.working_rule_version_ref == game.rule_v2_id
+    assert seat.working_sheet == {"source": "adapted"}
 
 
 @pytest.mark.parametrize(
@@ -695,6 +781,7 @@ def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path)
             card_draft=None,
             expected_card_id=seat.card_id,
             expected_source_node_id=seat.source_node_id,
+            expected_working_rule_version_ref=seat.working_rule_version_ref,
             now=NOW,
         )
 

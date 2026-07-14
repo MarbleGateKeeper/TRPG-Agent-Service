@@ -190,6 +190,10 @@ class CardService:
                 player_account_id=player_account_id,
                 sheet=sheet,
                 rule_version_ref=seat.working_rule_version_ref,
+                expected_card_id=seat.card_id,
+                expected_source_node_id=seat.source_node_id,
+                expected_working_rule_version_ref=seat.working_rule_version_ref,
+                expected_working_revision=seat.working_revision,
                 now=now,
             )
         except ValueError as exc:
@@ -254,6 +258,7 @@ class CardService:
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,
+                expected_working_revision=seat.working_revision,
                 now=now,
             )
         except ValueError as exc:

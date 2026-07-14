@@ -878,6 +878,7 @@ class PlayTableSeatRecord(Base):
         nullable=True,
         index=True,
     )
+    working_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     safety_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     card_draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

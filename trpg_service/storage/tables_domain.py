@@ -306,6 +306,7 @@ class PlayTableSeatStore:
                 record.source_node_id = None
                 record.working_sheet = None
                 record.working_rule_version_ref = None
+                record.working_revision += 1
             record.card_id = card_id
             record.ready = False
             record.updated_at = now
@@ -334,6 +335,7 @@ class PlayTableSeatStore:
             record.source_node_id = source_node_id
             record.working_sheet = deepcopy(sheet)
             record.working_rule_version_ref = rule_version_ref
+            record.working_revision += 1
             record.ready = False
             record.updated_at = now
             session.flush()
@@ -356,6 +358,7 @@ class PlayTableSeatStore:
                 raise ValueError("seat_working_copy_not_set")
             record.working_sheet = deepcopy(sheet)
             record.working_rule_version_ref = rule_version_ref
+            record.working_revision += 1
             record.ready = False
             record.updated_at = now
             session.flush()
@@ -368,14 +371,19 @@ class PlayTableSeatStore:
         *,
         now: datetime,
     ) -> PlayTableSeatRecord:
-        return self._update(
-            seat_id,
-            now=now,
-            source_node_id=None,
-            working_sheet=None,
-            working_rule_version_ref=None,
-            ready=False,
-        )
+        with session_scope(self.engine) as session:
+            record = session.get(PlayTableSeatRecord, seat_id)
+            if record is None:
+                raise ValueError("seat_not_found")
+            record.source_node_id = None
+            record.working_sheet = None
+            record.working_rule_version_ref = None
+            record.working_revision += 1
+            record.ready = False
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
 
     def set_ready(
         self,

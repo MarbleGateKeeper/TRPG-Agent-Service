@@ -244,6 +244,7 @@ class CardNodeStore:
             seat.source_node_id = node.id
             seat.working_sheet = deepcopy(node.sheet)
             seat.working_rule_version_ref = node.rule_version_ref
+            seat.working_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -257,6 +258,10 @@ class CardNodeStore:
         player_account_id: str,
         sheet: dict,
         rule_version_ref: str | None,
+        expected_card_id: str,
+        expected_source_node_id: str,
+        expected_working_rule_version_ref: str | None,
+        expected_working_revision: int,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -269,8 +274,19 @@ class CardNodeStore:
             )
             if seat.source_node_id is None or seat.working_sheet is None:
                 raise ValueError("seat_working_copy_not_set")
+            if (
+                seat.card_id != expected_card_id
+                or seat.source_node_id != expected_source_node_id
+                or seat.working_rule_version_ref != expected_working_rule_version_ref
+                or seat.working_revision != expected_working_revision
+            ):
+                raise ValueError("card_working_copy_context_changed")
+            source = session.get(CardNodeRecord, seat.source_node_id)
+            if source is None or source.card_id != seat.card_id:
+                raise ValueError("seat_source_node_not_found")
             seat.working_sheet = deepcopy(sheet)
             seat.working_rule_version_ref = rule_version_ref
+            seat.working_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -288,6 +304,7 @@ class CardNodeStore:
         expected_card_id: str,
         expected_source_node_id: str,
         expected_working_rule_version_ref: str,
+        expected_working_revision: int,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.engine) as session:
@@ -307,13 +324,20 @@ class CardNodeStore:
                 seat.card_id == expected_card_id
                 and seat.source_node_id == expected_source_node_id
                 and seat.working_rule_version_ref == expected_working_rule_version_ref
+                and seat.working_revision == expected_working_revision
             )
-            idempotent_major_context = create_major_fork and _is_matching_major_fork(
-                source,
-                card_id=expected_card_id,
-                parent_id=expected_source_node_id,
-                table_id=table_id,
-                target_version_ref=target_version_ref,
+            idempotent_major_context = (
+                create_major_fork
+                and _is_matching_major_fork(
+                    source,
+                    card_id=expected_card_id,
+                    parent_id=expected_source_node_id,
+                    table_id=table_id,
+                    target_version_ref=target_version_ref,
+                )
+                and source.sheet == sheet
+                and seat.working_sheet == source.sheet
+                and seat.working_rule_version_ref == target_version_ref
             )
             if not exact_context and not idempotent_major_context:
                 raise ValueError("card_adaptation_context_changed")
@@ -346,6 +370,8 @@ class CardNodeStore:
                     .limit(1)
                 )
                 if existing is not None:
+                    if existing.sheet != sheet:
+                        raise ValueError("card_major_fork_conflict")
                     source = existing
                 else:
                     source = CardNodeRecord(
@@ -363,6 +389,7 @@ class CardNodeStore:
             seat.source_node_id = source.id
             seat.working_sheet = deepcopy(sheet)
             seat.working_rule_version_ref = target_version_ref
+            seat.working_revision += 1
             _withdraw_ready(table, seat, now=now)
             session.flush()
             session.refresh(seat)
@@ -624,6 +651,7 @@ class CardAssistMessageStore:
         card_draft: dict | None,
         expected_card_id: str | None,
         expected_source_node_id: str | None,
+        expected_working_rule_version_ref: str | None,
         now: datetime,
     ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
         if card_draft is not None and not isinstance(card_draft, dict):
@@ -644,7 +672,11 @@ class CardAssistMessageStore:
                 raise ValueError("not_found")
             if seat.invite_status != "accepted":
                 raise ValueError("invite_not_accepted")
-            if seat.card_id != expected_card_id or seat.source_node_id != expected_source_node_id:
+            if (
+                seat.card_id != expected_card_id
+                or seat.source_node_id != expected_source_node_id
+                or seat.working_rule_version_ref != expected_working_rule_version_ref
+            ):
                 raise ValueError("card_assist_context_changed")
             user_rounds = session.scalar(
                 select(func.count(CardAssistMessageRecord.id)).where(
@@ -679,6 +711,7 @@ class CardAssistMessageStore:
             if card_draft is not None:
                 if seat.source_node_id is not None and seat.working_sheet is not None:
                     seat.working_sheet = deepcopy(card_draft)
+                    seat.working_revision += 1
                     if table.status == "ready":
                         table.status = "preparing"
                         table.updated_at = assistant_created_at
