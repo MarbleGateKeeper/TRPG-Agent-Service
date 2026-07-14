@@ -788,11 +788,21 @@ async def test_rule_sheet_history_and_total_request_context_are_bounded(tmp_path
             .where(ScenarioRecord.id == scenario_version.scenario_id)
             .values(name="s" * 1_000)
         )
+    card_sheet = {
+        "biography": "c" * 50_000,
+        "traits": ["x"] * 3_499 + ["SHEET_TAIL_CANARY"],
+    }
+    serialized_sheet = json.dumps(
+        card_sheet,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    assert len(serialized_sheet) < 64 * 1024
     card = game.cards_service.create_card(
         game.host_id,
         series_id=game.series_id,
         name="Huge Hero",
-        sheet={"biography": "c" * 100_000},
+        sheet=card_sheet,
         rule_version_ref=game.rule_v1_id,
         now=NOW,
     )
@@ -833,6 +843,7 @@ async def test_rule_sheet_history_and_total_request_context_are_bounded(tmp_path
     assert len(rule_summary) == 8_000
     assert len(public_summary) == 8_000
     assert len(current_sheet) == 65_536
+    assert "SHEET_TAIL_CANARY" not in current_sheet
     expected_history_budget = min(
         32_000,
         card_assist_module.CARD_ASSIST_REQUEST_MAX_CHARS
