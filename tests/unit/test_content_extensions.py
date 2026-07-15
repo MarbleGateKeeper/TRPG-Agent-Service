@@ -6,7 +6,14 @@ from tests.support.packages import write_v2_scenario_package
 from trpg_service.runners.content_extensions import validate_content_extensions
 
 
-def write_scenario_bundle_with_rule_package(path: Path) -> Path:
+def write_scenario_bundle_with_rule_package(
+    path: Path,
+    *,
+    background_name_type="string",
+    content_schema_path="content-schema.json",
+    content_schema_bytes: bytes | None = None,
+    vocab_bytes: bytes | None = None,
+) -> Path:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
     manifest = {
@@ -46,7 +53,7 @@ def write_scenario_bundle_with_rule_package(path: Path) -> Path:
         "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
         "entry": "engine.py",
         "vocab": "vocab.json",
-        "contentSchema": "content-schema.json",
+        "contentSchema": content_schema_path,
     }
     content_schema = {
         "types": {
@@ -54,7 +61,7 @@ def write_scenario_bundle_with_rule_package(path: Path) -> Path:
                 "shape": {
                     "required": ["name", "features"],
                     "fields": {
-                        "name": {"type": "string"},
+                        "name": {"type": background_name_type},
                         "features": {"type": "array", "minItems": 1},
                     },
                 },
@@ -86,8 +93,16 @@ def write_scenario_bundle_with_rule_package(path: Path) -> Path:
         archive.writestr("observatory.scn.json", json.dumps(scenario))
         archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
         archive.writestr(f"{rule_dir}/engine.py", engine)
-        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
-        archive.writestr(f"{rule_dir}/vocab.json", json.dumps({}))
+        archive.writestr(
+            f"{rule_dir}/content-schema.json",
+            content_schema_bytes
+            if content_schema_bytes is not None
+            else json.dumps(content_schema),
+        )
+        archive.writestr(
+            f"{rule_dir}/vocab.json",
+            vocab_bytes if vocab_bytes is not None else json.dumps({}),
+        )
     return path
 
 
@@ -229,6 +244,102 @@ def test_extension_allowed_without_rule_package_when_scenario_declares_extensibl
     assert result.ok is True
     assert result.errors == []
     assert result.results[0]["mode"] == "lightweight"
+
+
+def test_validate_content_extensions_reports_malformed_field_type(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(
+        tmp_path / "scenario.zip",
+        background_name_type=[],
+    )
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "background",
+                "id": "custom.background.clockmaker",
+                "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+            }
+        ],
+        stage="prepare",
+    )
+
+    assert result.ok is False
+    assert result.errors[0]["message"] == "content type declaration is invalid"
+
+
+def test_validate_content_extensions_rejects_drive_qualified_registry_path(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(
+        tmp_path / "scenario.zip",
+        content_schema_path="C:/content-schema.json",
+    )
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "background",
+                "id": "custom.background.clockmaker",
+                "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+            }
+        ],
+        stage="prepare",
+    )
+
+    assert result.ok is False
+    assert result.errors[0]["message"] == "rule package has no safe contentSchema"
+
+
+def test_validate_content_extensions_reports_invalid_utf8_content_schema(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(
+        tmp_path / "scenario.zip",
+        content_schema_bytes=b"\xff",
+    )
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "background",
+                "id": "custom.background.clockmaker",
+                "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+            }
+        ],
+        stage="prepare",
+    )
+
+    assert result.ok is False
+    assert result.errors[0]["message"].startswith("could not read contentSchema:")
+
+
+def test_validate_content_extensions_reports_invalid_utf8_vocab(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(
+        tmp_path / "scenario.zip",
+        vocab_bytes=b"\xff",
+    )
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "background",
+                "id": "custom.background.clockmaker",
+                "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+            }
+        ],
+        stage="prepare",
+    )
+
+    assert result.ok is False
+    assert result.errors[0]["message"].startswith("could not read vocab:")
 
 
 def test_extension_rejected_without_rule_package_or_declaration(tmp_path):

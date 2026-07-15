@@ -8,7 +8,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from trpg_service.content_validation import check_shape, check_vocab_refs
+from trpg_service.content_validation import ContentRegistry as _Registry
+from trpg_service.content_validation import ContentRegistryError
+from trpg_service.content_validation import build_registry as _build_registry
+from trpg_service.content_validation import declaration_for_type as _declaration_for_type
+from trpg_service.content_validation import registry_documents as _registry_documents
+from trpg_service.content_validation import validate_declared_item as _validate_declared_item
 from trpg_service.storage.models import ContentEntryRecord, VersionContentEntryRecord
 from trpg_service.storage.table_audits import PlayTableAuditStore
 
@@ -23,12 +28,6 @@ class _ContentRow:
     document_key: str
     document_role: str | None
     payload: Any
-
-
-@dataclass(frozen=True)
-class _Registry:
-    types: dict
-    vocab: dict
 
 
 @dataclass(frozen=True)
@@ -108,16 +107,19 @@ class CardMechanicsValidator:
                     break
                 if registry is None or content_type not in registry.types:
                     continue
-                declaration = registry.types[content_type]
-                if not isinstance(declaration, dict):
-                    audit_registry_error(version_id, "content_type_declaration_invalid")
+                try:
+                    declaration = _declaration_for_type(registry, content_type)
+                except ContentRegistryError as exc:
+                    audit_registry_error(version_id, exc.reason)
                     validation_failed_open = True
                     break
+                if declaration is None:
+                    continue
                 declaration_found = True
                 try:
-                    errors = _validate_item(item, declaration, registry.vocab)
-                except (AttributeError, TypeError, ValueError):
-                    audit_registry_error(version_id, "content_type_declaration_invalid")
+                    errors = _validate_declared_item(item, declaration, registry.vocab)
+                except ContentRegistryError as exc:
+                    audit_registry_error(version_id, exc.reason)
                     validation_failed_open = True
                     break
                 if errors:
@@ -197,33 +199,14 @@ def _registry_for_version(
     if len(manifests) != 1:
         return _CorruptRegistry("rule_manifest_ambiguous")
     manifest_document, manifest = manifests[0]
-    schema_document = _resolve_sibling_document(
-        manifest_document,
-        manifest.get("contentSchema"),
-    )
-    if schema_document is None:
-        return _CorruptRegistry("content_schema_path_invalid")
-    content_schema = _reassemble(rows, schema_document)
-    if content_schema is None:
-        return _CorruptRegistry("content_schema_missing")
-    if not isinstance(content_schema, dict) or not isinstance(
-        content_schema.get("types"),
-        dict,
-    ):
-        return _CorruptRegistry("content_schema_invalid")
-
-    vocab = {}
-    if "vocab" in manifest:
-        vocab_document = _resolve_sibling_document(
-            manifest_document,
-            manifest.get("vocab"),
-        )
-        if vocab_document is None:
-            return _CorruptRegistry("vocab_path_invalid")
-        vocab = _reassemble(rows, vocab_document)
-        if not isinstance(vocab, dict):
-            return _CorruptRegistry("vocab_invalid")
-    return _Registry(types=content_schema["types"], vocab=vocab)
+    try:
+        documents = _registry_documents(manifest_document, manifest)
+        content_schema = _reassemble(rows, documents.content_schema)
+        if documents.vocab is None:
+            return _build_registry(content_schema)
+        return _build_registry(content_schema, _reassemble(rows, documents.vocab))
+    except ContentRegistryError as exc:
+        return _CorruptRegistry(exc.reason)
 
 
 def _is_rule_manifest_document(document: str) -> bool:
@@ -236,22 +219,6 @@ def _is_rule_manifest_document(document: str) -> bool:
         return False
     name = path.name.casefold()
     return name == "rule-package.json" or name.endswith(".ruleengine.json")
-
-
-def _resolve_sibling_document(base_document: str, sibling) -> str | None:
-    if not isinstance(sibling, str) or not sibling or "\\" in sibling:
-        return None
-    relative = PurePosixPath(sibling)
-    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
-        return None
-    base = PurePosixPath(base_document)
-    if base.is_absolute() or any(part in {"", ".", ".."} for part in base.parts):
-        return None
-    parent = base.parent
-    resolved = relative if str(parent) == "." else parent / relative
-    if any(part in {"", ".", ".."} for part in resolved.parts):
-        return None
-    return resolved.as_posix()
 
 
 def _reassemble(rows: list[_ContentRow], document: str) -> Any | None:
@@ -269,71 +236,6 @@ def _entry_payload(entry: ContentEntryRecord) -> Any:
     if entry.payload_kind == "blob":
         return entry.payload_blob
     return entry.payload_json
-
-
-def _validate_item(item: dict, declaration: dict, vocab: dict) -> list[str]:
-    if not _declaration_structure_is_valid(declaration, vocab):
-        raise ValueError("invalid declaration")
-    shape = declaration.get("shape") or {}
-    vocab_refs = declaration.get("vocabRefs") or []
-    return [
-        *check_shape(item, shape),
-        *check_vocab_refs(item, vocab_refs, vocab),
-    ]
-
-
-_SUPPORTED_FIELD_TYPES = frozenset({"integer", "number", "string", "array", "object", "boolean"})
-
-
-def _declaration_structure_is_valid(declaration: dict, vocab: dict) -> bool:
-    shape = declaration.get("shape", {})
-    if not isinstance(shape, dict):
-        return False
-
-    required = shape.get("required", [])
-    if not isinstance(required, list) or not all(isinstance(field, str) for field in required):
-        return False
-
-    fields = shape.get("fields", {})
-    if not isinstance(fields, dict):
-        return False
-    for field_name, spec in fields.items():
-        if not isinstance(field_name, str) or not isinstance(spec, dict):
-            return False
-        if "type" in spec and spec["type"] not in _SUPPORTED_FIELD_TYPES:
-            return False
-        for bound in ("min", "max"):
-            if bound in spec and (
-                isinstance(spec[bound], bool) or not isinstance(spec[bound], (int, float))
-            ):
-                return False
-        if "minItems" in spec and (
-            isinstance(spec["minItems"], bool)
-            or not isinstance(spec["minItems"], int)
-            or spec["minItems"] < 0
-        ):
-            return False
-
-    vocab_refs = declaration.get("vocabRefs", [])
-    if not isinstance(vocab_refs, list):
-        return False
-    for ref in vocab_refs:
-        if not isinstance(ref, dict):
-            return False
-        path = ref.get("path")
-        if not isinstance(path, str) or not path.strip():
-            return False
-        selectors = [key for key in ("vocab", "keysIn") if key in ref]
-        if len(selectors) != 1:
-            return False
-        vocab_name = ref[selectors[0]]
-        if not isinstance(vocab_name, str) or not vocab_name.strip():
-            return False
-        if "when" in ref and not isinstance(ref["when"], str):
-            return False
-        if not isinstance(vocab.get(vocab_name), list):
-            return False
-    return True
 
 
 __all__ = ["CardMechanicsValidator", "PlayTableAuditStore"]

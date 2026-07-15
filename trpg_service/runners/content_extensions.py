@@ -7,12 +7,12 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
-from trpg_service.content_validation import (
-    check_shape as _check_shape,
-)
-from trpg_service.content_validation import (
-    check_vocab_refs as _check_vocab_refs,
-)
+from trpg_service.content_validation import ContentRegistryError
+from trpg_service.content_validation import build_registry as _build_registry
+from trpg_service.content_validation import declaration_for_type as _declaration_for_type
+from trpg_service.content_validation import registry_documents as _registry_documents
+from trpg_service.content_validation import resolve_sibling_path as _resolve_sibling_member
+from trpg_service.content_validation import validate_declared_item as _validate_declared_item
 from trpg_service.prompt_safety import contains_unsafe_prompt_string
 from trpg_service.stage_sessions.prepare_state import (
     contains_instruction_like_string as _contains_instruction_like_string,
@@ -87,7 +87,13 @@ def validate_content_extensions(
                         state=state or {},
                     )
                 )
-    except (OSError, KeyError, json.JSONDecodeError, ArtifactPackageError) as exc:
+    except (
+        OSError,
+        KeyError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        ArtifactPackageError,
+    ) as exc:
         errors.append(
             {
                 "id": None,
@@ -246,23 +252,35 @@ def _validate_extension(
         return [_error(extension, index, "rule package manifest path is unsafe")]
     try:
         rule_manifest = _read_json_member(archive, package_file)
-    except (KeyError, json.JSONDecodeError) as exc:
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return [_error(extension, index, f"could not read rule package manifest: {exc}")]
     if not isinstance(rule_manifest, dict):
         return [_error(extension, index, "rule package manifest must be an object")]
 
-    content_schema_member = _resolve_sibling_member(
-        package_file,
-        rule_manifest.get("contentSchema"),
-    )
-    if content_schema_member is None:
-        return [_error(extension, index, "rule package has no contentSchema")]
     try:
-        content_schema = _read_json_member(archive, content_schema_member)
-    except (KeyError, json.JSONDecodeError) as exc:
+        registry_documents = _registry_documents(package_file, rule_manifest)
+    except ContentRegistryError as exc:
+        return [_error(extension, index, _registry_error_message(exc.reason))]
+    try:
+        content_schema = _read_json_member(archive, registry_documents.content_schema)
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return [_error(extension, index, f"could not read contentSchema: {exc}")]
-    type_def = (content_schema.get("types") or {}).get(extension_type)
-    if not isinstance(type_def, dict):
+    vocab = None
+    if registry_documents.vocab is not None:
+        try:
+            vocab = _read_json_member(archive, registry_documents.vocab)
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return [_error(extension, index, f"could not read vocab: {exc}")]
+    try:
+        registry = (
+            _build_registry(content_schema)
+            if registry_documents.vocab is None
+            else _build_registry(content_schema, vocab)
+        )
+        type_def = _declaration_for_type(registry, extension_type)
+    except ContentRegistryError as exc:
+        return [_error(extension, index, _registry_error_message(exc.reason))]
+    if type_def is None:
         return [
             _error(
                 extension,
@@ -280,16 +298,15 @@ def _validate_extension(
             )
         )
 
-    for message in _check_shape(extension_def, type_def.get("shape") or {}):
-        errors.append(_error(extension, index, message))
-
-    vocab = _load_vocab(archive, package_file, rule_manifest)
-    for message in _check_vocab_refs(
-        extension_def,
-        type_def.get("vocabRefs") or [],
-        vocab,
-    ):
-        errors.append(_error(extension, index, message))
+    try:
+        declaration_errors = _validate_declared_item(
+            extension_def,
+            type_def,
+            registry.vocab,
+        )
+    except ContentRegistryError as exc:
+        return [_error(extension, index, _registry_error_message(exc.reason))]
+    errors.extend(_error(extension, index, message) for message in declaration_errors)
 
     entry = _resolve_sibling_member(package_file, rule_manifest.get("entry"))
     if entry is None:
@@ -340,17 +357,6 @@ def _create_gate(runtime_extensible) -> str | None:
     if gate in (None, "fictional"):
         return None
     return gate if isinstance(gate, str) and gate.strip() else None
-
-
-def _load_vocab(archive: ZipFile, package_file: str, rule_manifest: dict) -> dict:
-    vocab_member = _resolve_sibling_member(package_file, rule_manifest.get("vocab"))
-    if vocab_member is None:
-        return {}
-    try:
-        vocab = _read_json_member(archive, vocab_member)
-    except (KeyError, json.JSONDecodeError):
-        return {}
-    return vocab if isinstance(vocab, dict) else {}
 
 
 def _execute_package_content_validation(
@@ -449,16 +455,6 @@ def _safe_member_path(value) -> str | None:
     return path.as_posix()
 
 
-def _resolve_sibling_member(base_member: str, sibling_member) -> str | None:
-    safe_sibling = _safe_member_path(sibling_member)
-    if safe_sibling is None:
-        return None
-    base_parent = PurePosixPath(base_member).parent
-    if str(base_parent) == ".":
-        return safe_sibling
-    return _safe_member_path((base_parent / safe_sibling).as_posix())
-
-
 def _error(extension: dict, index: int, message: str) -> dict:
     return {
         "index": index,
@@ -467,6 +463,19 @@ def _error(extension: dict, index: int, message: str) -> dict:
         "rulePackage": extension.get("rulePackage"),
         "message": message,
     }
+
+
+def _registry_error_message(reason: str) -> str:
+    messages = {
+        "rule_manifest_invalid": "rule package manifest must be an object",
+        "content_schema_path_invalid": "rule package has no safe contentSchema",
+        "content_schema_missing": "rule package contentSchema is missing",
+        "content_schema_invalid": "rule package contentSchema is invalid",
+        "vocab_path_invalid": "rule package has no safe vocab",
+        "vocab_invalid": "rule package vocab is invalid",
+        "content_type_declaration_invalid": "content type declaration is invalid",
+    }
+    return messages.get(reason, f"rule package registry is invalid: {reason}")
 
 
 def _has_unsafe_lightweight_value(value) -> bool:

@@ -648,6 +648,11 @@ def test_corrupt_type_declaration_fails_open_and_is_audited(tmp_path):
             id="field-type-unsupported",
         ),
         pytest.param(
+            {"shape": {"fields": {"rank": {"type": []}}}},
+            _NO_VOCAB,
+            id="field-type-not-string",
+        ),
+        pytest.param(
             {"shape": {"fields": {"rank": {"min": True}}}},
             _NO_VOCAB,
             id="field-min-boolean",
