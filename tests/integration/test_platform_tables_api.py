@@ -7,11 +7,14 @@ from pathlib import Path
 from threading import Event
 
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.api.platform_tables import _node_payload
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.storage.library import ContentPackageStore
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2035, 6, 1, tzinfo=UTC)
@@ -736,11 +739,18 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
     nodes = player_client.get(f"/platform/api/tables/{table.id}/usable-nodes")
     assert nodes.status_code == 200
     root = next(item for item in nodes.json()["nodes"] if item["cardId"] == card.id)
+    rule_package = setup["app"].state.library_service.content_packages.get(
+        setup["rule_v1"].package_id
+    )
+    expected_rule_version = _package_payload(setup["rule_v1"], rule_package)
+    assert root["ruleVersionRef"] == setup["rule_v1"].id
+    assert root["ruleVersion"] == expected_rule_version
     entered = player_client.post(
         f"/platform/api/tables/{table.id}/enter-with-node",
         json={"nodeId": root["id"]},
     )
     assert entered.status_code == 200
+    assert entered.json()["workingCopy"]["sourceNode"]["ruleVersion"] == expected_rule_version
     revision = entered.json()["workingCopy"]["revision"]
     edited = player_client.post(
         f"/platform/api/tables/{table.id}/working-copy",
@@ -766,6 +776,40 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
     )
     assert detail.status_code == 200
     assert detail.json()["versions"][0]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
+
+
+def test_node_payload_memoizes_rule_version_per_request(tmp_path, monkeypatch):
+    setup = _setup(tmp_path)
+    card = setup["app"].state.card_service.create_card(
+        setup["player"].id,
+        series_id=setup["series"].id,
+        name="Cached Node Hero",
+        sheet={"resolve": 2},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+    [root] = setup["app"].state.card_node_store.tree_for_card(card.id)
+    calls = {"versions": 0, "packages": 0}
+    original_get_version = ContentPackageStore.get_version
+    original_get = ContentPackageStore.get
+
+    def counted_get_version(store, version_id):
+        calls["versions"] += 1
+        return original_get_version(store, version_id)
+
+    def counted_get(store, package_id):
+        calls["packages"] += 1
+        return original_get(store, package_id)
+
+    monkeypatch.setattr(ContentPackageStore, "get_version", counted_get_version)
+    monkeypatch.setattr(ContentPackageStore, "get", counted_get)
+    request = Request({"type": "http", "app": setup["app"]})
+
+    first = _node_payload(request, root, card=card)
+    second = _node_payload(request, root, card=card)
+
+    assert first["ruleVersion"] == second["ruleVersion"]
+    assert calls == {"versions": 1, "packages": 1}
 
 
 def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):

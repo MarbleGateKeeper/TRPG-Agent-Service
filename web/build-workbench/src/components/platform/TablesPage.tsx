@@ -314,6 +314,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
                 {[...preparation.usableNodes].sort((left, right) => nodeDepth(preparation.usableNodes, left) - nodeDepth(preparation.usableNodes, right)).map((node) => <li key={node.id} style={{ paddingInlineStart: `${nodeDepth(preparation.usableNodes, node) * 1.25}rem` }}>
                   <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
                     <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
+                    <span>{node.ruleVersion ? copy.packageVersionLabel(node.ruleVersion.name, node.ruleVersion.version, node.ruleVersion.majorUpgrade) : copy.unboundRuleVersion}</span>
                     {node.needsAdaptation ? <em>{copy.needsAdaptation}</em> : null}
                     {node.parentId ? <small>{copy.derivedNode}</small> : null}
                   </button>

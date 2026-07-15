@@ -36,9 +36,12 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.match(tablesSource, /setFitnessIssues\(nextPreparation\?\.seat\.fitnessBlocked/);
   assert.match(tablesSource, /sendCardAssist\(tableId, copy\.adaptationPrompt, \{ targetVersionId, expectedRevision: workingCopy\.revision \}\)/);
   assert.match(tablesSource, /packageVersionLabel\(entry\.name, entry\.version, entry\.majorUpgrade\)/);
+  assert.match(tablesSource, /node\.ruleVersion/);
+  assert.match(tablesSource, /packageVersionLabel\(node\.ruleVersion\.name, node\.ruleVersion\.version, node\.ruleVersion\.majorUpgrade\)/);
   assert.doesNotMatch(tablesSource, /\$\{entry\.name\} v\$\{entry\.version/);
   assert.match(apiSource, /targetVersionId/);
   assert.match(apiSource, /expectedRevision/);
+  assert.match(apiSource, /ruleVersion: VersionPackage \| null/);
   assert.match(worksSource, /versionSpectrum/);
   assert.match(authorApiSource, /versionSpectrum/);
   for (const literal of ["Pinned version spectrum", "Scenario v", " · major"]) {
@@ -51,6 +54,7 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   }
   assert.match(copySource, /packageVersionLabel/);
   assert.match(copySource, /nodeMetadataLabel/);
+  assert.match(copySource, /unboundRuleVersion/);
 });
 
 test("platform TSX sources contain no hardcoded CJK text", () => {

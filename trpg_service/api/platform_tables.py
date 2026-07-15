@@ -258,18 +258,28 @@ def _card_payload(card: CharacterCardRecord) -> dict:
 
 
 def _package_version_payload(request: Request, version_id: str) -> dict:
+    cache = getattr(request.state, "_platform_package_version_payloads", None)
+    if cache is None:
+        cache = {}
+        request.state._platform_package_version_payloads = cache
+    if version_id in cache:
+        return cache[version_id]
+
     version = request.app.state.library_service.content_packages.get_version(version_id)
     if version is None:
-        return {"id": version_id, "name": version_id, "version": None, "majorUpgrade": False}
-    package = request.app.state.library_service.content_packages.get(version.package_id)
-    return {
-        "id": version.id,
-        "packageId": version.package_id,
-        "name": package.name if package is not None else version.package_id,
-        "version": version.version,
-        "majorUpgrade": version.major_upgrade,
-        "preservePrevious": version.preserve_previous,
-    }
+        payload = {"id": version_id, "name": version_id, "version": None, "majorUpgrade": False}
+    else:
+        package = request.app.state.library_service.content_packages.get(version.package_id)
+        payload = {
+            "id": version.id,
+            "packageId": version.package_id,
+            "name": package.name if package is not None else version.package_id,
+            "version": version.version,
+            "majorUpgrade": version.major_upgrade,
+            "preservePrevious": version.preserve_previous,
+        }
+    cache[version_id] = payload
+    return payload
 
 
 def _node_payload(request: Request, node, *, needs_adaptation: bool = False, card=None) -> dict:
@@ -286,6 +296,11 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
         "kind": node.kind,
         "sheet": node.sheet,
         "ruleVersionRef": node.rule_version_ref,
+        "ruleVersion": (
+            _package_version_payload(request, node.rule_version_ref)
+            if node.rule_version_ref is not None
+            else None
+        ),
         "sourceTableId": node.source_table_id,
         "experience": node.experience,
         "needsAdaptation": needs_adaptation,

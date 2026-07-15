@@ -721,6 +721,10 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         if node["id"] == original_root.id
     )
     assert usable_root["needsAdaptation"] is True
+    assert usable_root["ruleVersion"] == _package_spectrum(
+        world["rule_v1"],
+        world["rules"],
+    )
     entered = host_client.post(
         f"/platform/api/tables/{upgraded_table.id}/enter-with-node",
         json={"nodeId": original_root.id},
@@ -901,6 +905,10 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     major_working_copy = major_adapt.json()["workingCopy"]
     assert major_working_copy["ruleVersionRef"] == rule_v2.id
     assert major_working_copy["sourceNode"]["kind"] == "major-fork"
+    assert major_working_copy["sourceNode"]["ruleVersion"] == _package_spectrum(
+        rule_v2,
+        world["rules"],
+    )
     major_node = app.state.card_node_store.get(major_working_copy["sourceNodeId"])
     assert major_node.parent_id == original_root.id
     assert major_node.kind == "major-fork"
@@ -934,6 +942,10 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     assert upgraded.status_code == 200
     assert upgraded.json()["workingCopy"]["ruleVersionRef"] == rule_v3.id
     assert upgraded.json()["workingCopy"]["sourceNodeId"] == major_node.id
+    assert upgraded.json()["workingCopy"]["sourceNode"]["ruleVersion"] == _package_spectrum(
+        rule_v2,
+        world["rules"],
+    )
     assert upgraded.json()["migrationChain"] == {
         "crossPackage": False,
         "steps": [

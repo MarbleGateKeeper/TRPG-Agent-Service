@@ -238,6 +238,7 @@ export const workbenchCopy = {
       leafNode: "叶节点",
       branchNode: "分支节点",
       nodeMetadataLabel,
+      unboundRuleVersion: "未绑定规则版本",
       needsAdaptation: "需要适配",
       derivedNode: "来自既有经历",
       enterWithNode: "用此节点入桌",

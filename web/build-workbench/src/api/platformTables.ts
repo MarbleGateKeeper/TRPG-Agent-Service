@@ -49,6 +49,7 @@ export type CardNode = {
   kind: string;
   sheet: Record<string, unknown>;
   ruleVersionRef: string | null;
+  ruleVersion: VersionPackage | null;
   sourceTableId: string | null;
   experience: unknown[];
   needsAdaptation: boolean;
