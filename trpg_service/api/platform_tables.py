@@ -262,15 +262,40 @@ def _package_version_payload(request: Request, version_id: str) -> dict:
     if cache is None:
         cache = {}
         request.state._platform_package_version_payloads = cache
-    if version_id in cache:
-        return cache[version_id]
+    if version_id not in cache:
+        _prime_package_version_payloads(request, [version_id])
+    return cache[version_id]
 
-    version = request.app.state.library_service.content_packages.get_version(version_id)
-    if version is None:
-        payload = {"id": version_id, "name": version_id, "version": None, "majorUpgrade": False}
-    else:
-        package = request.app.state.library_service.content_packages.get(version.package_id)
-        payload = {
+
+def _prime_package_version_payloads(request: Request, version_ids: list[str]) -> None:
+    cache = getattr(request.state, "_platform_package_version_payloads", None)
+    if cache is None:
+        cache = {}
+        request.state._platform_package_version_payloads = cache
+    missing_ids = [
+        version_id
+        for version_id in dict.fromkeys(version_ids)
+        if version_id not in cache
+    ]
+    if not missing_ids:
+        return
+    store = request.app.state.library_service.content_packages
+    versions = store.versions_by_id(missing_ids)
+    packages = store.packages_by_id(
+        [version.package_id for version in versions.values()]
+    )
+    for version_id in missing_ids:
+        version = versions.get(version_id)
+        if version is None:
+            cache[version_id] = {
+                "id": version_id,
+                "name": version_id,
+                "version": None,
+                "majorUpgrade": False,
+            }
+            continue
+        package = packages.get(version.package_id)
+        cache[version_id] = {
             "id": version.id,
             "packageId": version.package_id,
             "name": package.name if package is not None else version.package_id,
@@ -278,8 +303,28 @@ def _package_version_payload(request: Request, version_id: str) -> dict:
             "majorUpgrade": version.major_upgrade,
             "preservePrevious": version.preserve_previous,
         }
-    cache[version_id] = payload
-    return payload
+
+
+def _prime_node_payloads(request: Request, table: PlayTableRecord, nodes: list) -> None:
+    actual_nodes = [node for node in nodes if node is not None]
+    children_cache = getattr(request.state, "_platform_card_node_children", None)
+    if children_cache is None:
+        children_cache = {}
+        request.state._platform_card_node_children = children_cache
+    missing_node_ids = [
+        node.id for node in actual_nodes if node.id not in children_cache
+    ]
+    children_cache.update(
+        request.app.state.card_node_store.children_by_parent(missing_node_ids)
+    )
+    version = request.app.state.table_service.scenario_version_for_table(table)
+    version_ids = [*version.rule_stack, *version.background_stack]
+    version_ids.extend(
+        node.rule_version_ref
+        for node in actual_nodes
+        if node.rule_version_ref is not None
+    )
+    _prime_package_version_payloads(request, version_ids)
 
 
 def _node_payload(request: Request, node, *, needs_adaptation: bool = False, card=None) -> dict:
@@ -287,7 +332,11 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
         return {}
     if card is None:
         card = request.app.state.character_card_store.get(node.card_id)
-    children = request.app.state.card_node_store.children_of(node.id)
+    children_cache = getattr(request.state, "_platform_card_node_children", None)
+    if children_cache is not None and node.id in children_cache:
+        children = children_cache[node.id]
+    else:
+        children = request.app.state.card_node_store.children_of(node.id)
     return {
         "id": node.id,
         "cardId": node.card_id,
@@ -309,10 +358,16 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
     }
 
 
-def _working_copy_payload(request: Request, seat: PlayTableSeatRecord) -> dict | None:
+def _working_copy_payload(
+    request: Request,
+    seat: PlayTableSeatRecord,
+    *,
+    source=None,
+) -> dict | None:
     if seat.source_node_id is None or seat.working_sheet is None:
         return None
-    source = request.app.state.card_node_store.get(seat.source_node_id)
+    if source is None:
+        source = request.app.state.card_node_store.get(seat.source_node_id)
     return {
         "cardId": seat.card_id,
         "sourceNodeId": seat.source_node_id,
@@ -411,6 +466,16 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
         usable_nodes = request.app.state.card_service.usable_nodes(account.id, table.id)
     except TableError as error:
         _raise_table_http_error(error)
+    source = (
+        request.app.state.card_node_store.get(seat.source_node_id)
+        if seat.source_node_id is not None
+        else None
+    )
+    _prime_node_payloads(
+        request,
+        table,
+        [*[item.node for item in usable_nodes], source],
+    )
     return {
         "table": _table_payload(request, table),
         "seat": _seat_payload(request, seat),
@@ -424,7 +489,7 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
             )
             for item in usable_nodes
         ],
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, seat, source=source),
     }
 
 
@@ -435,6 +500,7 @@ def usable_nodes(table_id: str, request: Request, account: PlatformAccount):
         nodes = request.app.state.card_service.usable_nodes(account.id, table.id)
     except TableError as error:
         _raise_table_http_error(error)
+    _prime_node_payloads(request, table, [item.node for item in nodes])
     return {
         "table": _table_payload(request, table),
         "seat": _seat_payload(request, seat),

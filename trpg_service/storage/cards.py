@@ -8,7 +8,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from trpg_service.storage.db import session_scope
+from trpg_service.storage.db import session_scope, unique_id_batches
 from trpg_service.storage.models import (
     CardAssistMessageRecord,
     CardNodeRecord,
@@ -238,30 +238,54 @@ class CardNodeStore:
             return _detach(session, session.get(CardNodeRecord, node_id))
 
     def tree_for_card(self, card_id: str) -> list[CardNodeRecord]:
+        return self.trees_for_cards([card_id]).get(card_id, [])
+
+    def trees_for_cards(
+        self,
+        card_ids: list[str],
+    ) -> dict[str, list[CardNodeRecord]]:
+        batches = unique_id_batches(card_ids)
+        grouped = {card_id: [] for batch in batches for card_id in batch}
+        if not batches:
+            return grouped
         with session_scope(self.engine) as session:
-            records = list(
-                session.scalars(
-                    select(CardNodeRecord)
-                    .where(CardNodeRecord.card_id == card_id)
-                    .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+            for batch in batches:
+                records = list(
+                    session.scalars(
+                        select(CardNodeRecord)
+                        .where(CardNodeRecord.card_id.in_(batch))
+                        .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+                    )
                 )
-            )
-            for record in records:
-                session.expunge(record)
-            return records
+                for record in records:
+                    session.expunge(record)
+                    grouped[record.card_id].append(record)
+            return grouped
 
     def children_of(self, node_id: str) -> list[CardNodeRecord]:
+        return self.children_by_parent([node_id]).get(node_id, [])
+
+    def children_by_parent(
+        self,
+        node_ids: list[str],
+    ) -> dict[str, list[CardNodeRecord]]:
+        batches = unique_id_batches(node_ids)
+        grouped = {node_id: [] for batch in batches for node_id in batch}
+        if not batches:
+            return grouped
         with session_scope(self.engine) as session:
-            records = list(
-                session.scalars(
-                    select(CardNodeRecord)
-                    .where(CardNodeRecord.parent_id == node_id)
-                    .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+            for batch in batches:
+                records = list(
+                    session.scalars(
+                        select(CardNodeRecord)
+                        .where(CardNodeRecord.parent_id.in_(batch))
+                        .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
+                    )
                 )
-            )
-            for record in records:
-                session.expunge(record)
-            return records
+                for record in records:
+                    session.expunge(record)
+                    grouped[record.parent_id].append(record)
+            return grouped
 
     def enter_working_copy(
         self,

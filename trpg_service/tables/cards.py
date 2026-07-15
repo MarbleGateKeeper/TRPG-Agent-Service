@@ -9,6 +9,7 @@ from trpg_service.storage.cards import CardNodeStore, CharacterCardStore
 from trpg_service.storage.models import (
     CardNodeRecord,
     CharacterCardRecord,
+    ContentPackageVersionRecord,
     PlayTableSeatRecord,
 )
 from trpg_service.tables.card_sheet import validate_card_sheet_size
@@ -139,14 +140,32 @@ class CardService:
             raise TableError("not_found")
         scenario = self.table_service.scenario_for_table(table)
         version = self.table_service.scenario_version_for_table(table)
+        cards = [
+            card
+            for card in self.cards.list_for_owner_series(
+                player_account_id,
+                scenario.series_id,
+            )
+            if not card.retired
+        ]
+        nodes_by_card = self.node_store.trees_for_cards([card.id for card in cards])
+        version_ids = list(version.rule_stack)
+        version_ids.extend(
+            node.rule_version_ref
+            for nodes in nodes_by_card.values()
+            for node in nodes
+            if node.rule_version_ref is not None
+        )
+        versions_by_id = self.table_service.library.content_packages.versions_by_id(
+            version_ids
+        )
         usable = []
-        for card in self.cards.list_for_owner_series(player_account_id, scenario.series_id):
-            if card.retired:
-                continue
-            for node in self.node_store.tree_for_card(card.id):
+        for card in cards:
+            for node in nodes_by_card[card.id]:
                 compatible, needs_adaptation = self._node_rule_compatibility(
                     node,
                     version.rule_stack,
+                    versions_by_id=versions_by_id,
                 )
                 if compatible:
                     usable.append(
@@ -531,18 +550,21 @@ class CardService:
         self,
         node: CardNodeRecord,
         rule_stack: list[str],
+        *,
+        versions_by_id: dict[str, ContentPackageVersionRecord] | None = None,
     ) -> tuple[bool, bool]:
         if not rule_stack:
             return node.rule_version_ref is None, False
         if node.rule_version_ref is None:
             return False, False
-        source = self.table_service.library.content_packages.get_version(node.rule_version_ref)
+        if versions_by_id is None:
+            versions_by_id = self.table_service.library.content_packages.versions_by_id(
+                [node.rule_version_ref, *rule_stack]
+            )
+        source = versions_by_id.get(node.rule_version_ref)
         if source is None:
             return False, False
-        target_versions = [
-            self.table_service.library.content_packages.get_version(version_id)
-            for version_id in rule_stack
-        ]
+        target_versions = [versions_by_id.get(version_id) for version_id in rule_stack]
         package_in_stack = any(
             target is not None and target.package_id == source.package_id
             for target in target_versions

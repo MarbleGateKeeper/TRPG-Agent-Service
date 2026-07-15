@@ -8,6 +8,16 @@ from sqlalchemy.orm import Session
 
 from trpg_service.storage.models import Base
 
+SQLITE_ID_BATCH_SIZE = 500
+
+
+def unique_id_batches(values: list[str]) -> list[list[str]]:
+    unique_values = list(dict.fromkeys(values))
+    return [
+        unique_values[offset : offset + SQLITE_ID_BATCH_SIZE]
+        for offset in range(0, len(unique_values), SQLITE_ID_BATCH_SIZE)
+    ]
+
 
 def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:
     from trpg_service.storage.content_entries import _bigram_search_text

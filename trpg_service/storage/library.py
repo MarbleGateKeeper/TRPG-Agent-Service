@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
-from trpg_service.storage.db import session_scope
+from trpg_service.storage.db import session_scope, unique_id_batches
 from trpg_service.storage.models import (
     AchievementDefinitionRecord,
     CanonNodeRecord,
@@ -294,6 +294,28 @@ class ContentPackageStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ContentPackageRecord, package_id))
 
+    def packages_by_id(
+        self,
+        package_ids: list[str],
+    ) -> dict[str, ContentPackageRecord]:
+        batches = unique_id_batches(package_ids)
+        if not batches:
+            return {}
+        with session_scope(self.engine) as session:
+            result = {}
+            for batch in batches:
+                records = list(
+                    session.scalars(
+                        select(ContentPackageRecord).where(
+                            ContentPackageRecord.id.in_(batch)
+                        )
+                    )
+                )
+                for record in records:
+                    session.expunge(record)
+                    result[record.id] = record
+            return result
+
     def list_by_owner(self, owner_account_id: str) -> list[ContentPackageRecord]:
         return self._list(
             ContentPackageRecord.owner_account_id == owner_account_id,
@@ -341,6 +363,28 @@ class ContentPackageStore:
     def get_version(self, version_id: str) -> ContentPackageVersionRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ContentPackageVersionRecord, version_id))
+
+    def versions_by_id(
+        self,
+        version_ids: list[str],
+    ) -> dict[str, ContentPackageVersionRecord]:
+        batches = unique_id_batches(version_ids)
+        if not batches:
+            return {}
+        with session_scope(self.engine) as session:
+            result = {}
+            for batch in batches:
+                records = list(
+                    session.scalars(
+                        select(ContentPackageVersionRecord).where(
+                            ContentPackageVersionRecord.id.in_(batch)
+                        )
+                    )
+                )
+                for record in records:
+                    session.expunge(record)
+                    result[record.id] = record
+            return result
 
     def latest_version(self, package_id: str) -> ContentPackageVersionRecord | None:
         with session_scope(self.engine) as session:

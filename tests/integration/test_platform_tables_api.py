@@ -1,12 +1,14 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from starlette.requests import Request
 
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
@@ -307,6 +309,30 @@ def _package_payload(version, package):
         "majorUpgrade": version.major_upgrade,
         "preservePrevious": version.preserve_previous,
     }
+
+
+@contextmanager
+def _select_statements(engine):
+    statements: list[str] = []
+
+    def record_select(_connection, _cursor, statement, _parameters, _context, _many):
+        normalized = " ".join(statement.lower().split())
+        compiled = getattr(_context, "compiled", None)
+        compiled_statement = getattr(compiled, "statement", None)
+        if getattr(compiled_statement, "is_select", False) or normalized.startswith(
+            ("select", "with")
+        ):
+            statements.append(normalized)
+
+    event.listen(engine, "before_cursor_execute", record_select)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", record_select)
+
+
+def _table_select_count(statements: list[str], table_name: str) -> int:
+    return sum(f" from {table_name} " in statement for statement in statements)
 
 
 def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
@@ -790,19 +816,19 @@ def test_node_payload_memoizes_rule_version_per_request(tmp_path, monkeypatch):
     )
     [root] = setup["app"].state.card_node_store.tree_for_card(card.id)
     calls = {"versions": 0, "packages": 0}
-    original_get_version = ContentPackageStore.get_version
-    original_get = ContentPackageStore.get
+    original_versions_by_id = ContentPackageStore.versions_by_id
+    original_packages_by_id = ContentPackageStore.packages_by_id
 
-    def counted_get_version(store, version_id):
+    def counted_versions_by_id(store, version_ids):
         calls["versions"] += 1
-        return original_get_version(store, version_id)
+        return original_versions_by_id(store, version_ids)
 
-    def counted_get(store, package_id):
+    def counted_packages_by_id(store, package_ids):
         calls["packages"] += 1
-        return original_get(store, package_id)
+        return original_packages_by_id(store, package_ids)
 
-    monkeypatch.setattr(ContentPackageStore, "get_version", counted_get_version)
-    monkeypatch.setattr(ContentPackageStore, "get", counted_get)
+    monkeypatch.setattr(ContentPackageStore, "versions_by_id", counted_versions_by_id)
+    monkeypatch.setattr(ContentPackageStore, "packages_by_id", counted_packages_by_id)
     request = Request({"type": "http", "app": setup["app"]})
 
     first = _node_payload(request, root, card=card)
@@ -810,6 +836,175 @@ def test_node_payload_memoizes_rule_version_per_request(tmp_path, monkeypatch):
 
     assert first["ruleVersion"] == second["ruleVersion"]
     assert calls == {"versions": 1, "packages": 1}
+
+
+def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
+    tmp_path,
+):
+    setup = _setup(tmp_path, min_players=1)
+    app = setup["app"]
+    client = setup["host_client"]
+    first_card = app.state.card_service.create_card(
+        setup["host"].id,
+        series_id=setup["series"].id,
+        name="First Memorial",
+        sheet={"resolve": 1},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+
+    baseline_profiles = {}
+    for route in ("usable-nodes", "preparation"):
+        with _select_statements(app.state.engine) as statements:
+            response = client.get(f"/platform/api/tables/{setup['table'].id}/{route}")
+        assert response.status_code == 200
+        baseline_profiles[route] = statements
+
+    first_package = app.state.library_service.content_packages.get(
+        setup["rule_v1"].package_id
+    )
+    assert first_package is not None
+    historical_rules = [(setup["rule_v1"], first_package)]
+    active_rule_versions = [setup["rule_v2"]]
+    for index in range(8):
+        package = app.state.library_service.create_content_package(
+            setup["author"].id,
+            name=f"Stack Rule {index + 2}",
+            kind="rule",
+            overlay=False,
+            series_id=setup["series"].id,
+            now=NOW + timedelta(minutes=index + 2),
+        )
+        historical = app.state.library_service.publish_content_package_version(
+            setup["author"].id,
+            package.id,
+            artifact_id=None,
+            migration_notes=f"Historical step {index + 2}",
+            now=NOW + timedelta(minutes=index + 10),
+        )
+        active = app.state.library_service.publish_content_package_version(
+            setup["author"].id,
+            package.id,
+            artifact_id=None,
+            migration_notes=f"Active step {index + 2}",
+            now=NOW + timedelta(minutes=index + 20),
+        )
+        historical_rules.append((historical, package))
+        active_rule_versions.append(active)
+
+    roots_and_children = []
+    expected_rule_payloads = {}
+    first_root = app.state.card_node_store.tree_for_card(first_card.id)[0]
+    first_child = app.state.card_node_store.create_child(
+        card_id=first_card.id,
+        parent_id=first_root.id,
+        sheet={"resolve": 2},
+        rule_version_ref=setup["rule_v1"].id,
+        kind="settled",
+        source_table_id=setup["table"].id,
+        experience=[{"summary": "first table"}],
+        now=NOW + timedelta(hours=2),
+    )
+    roots_and_children.append((first_root, first_child))
+    first_rule_payload = _package_payload(setup["rule_v1"], first_package)
+    expected_rule_payloads[first_root.id] = first_rule_payload
+    expected_rule_payloads[first_child.id] = first_rule_payload
+    for index in range(8):
+        historical, package = historical_rules[index + 1]
+        card = app.state.card_service.create_card(
+            setup["host"].id,
+            series_id=setup["series"].id,
+            name=f"Memorial {index + 2}",
+            sheet={"resolve": index + 2},
+            rule_version_ref=historical.id,
+            now=NOW + timedelta(hours=1, minutes=index),
+        )
+        root = app.state.card_node_store.tree_for_card(card.id)[0]
+        child = app.state.card_node_store.create_child(
+            card_id=card.id,
+            parent_id=root.id,
+            sheet={"resolve": index + 3},
+            rule_version_ref=historical.id,
+            kind="settled",
+            source_table_id=setup["table"].id,
+            experience=[{"summary": f"table {index + 2}"}],
+            now=NOW + timedelta(hours=2, minutes=index + 1),
+        )
+        roots_and_children.append((root, child))
+        rule_payload = _package_payload(historical, package)
+        expected_rule_payloads[root.id] = rule_payload
+        expected_rule_payloads[child.id] = rule_payload
+
+    expanded_scenario_version = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        setup["scenario"].id,
+        rule_stack=[version.id for version in active_rule_versions],
+        background_stack=[],
+        min_players=1,
+        max_players=4,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW + timedelta(hours=3),
+    )
+    expanded_table = app.state.table_service.open_table(
+        setup["host"].id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW + timedelta(hours=4),
+    )
+    assert expanded_table.scenario_version_id == expanded_scenario_version.id
+
+    expanded_responses = {}
+    expanded_profiles = {}
+    for route in ("usable-nodes", "preparation"):
+        with _select_statements(app.state.engine) as statements:
+            response = client.get(f"/platform/api/tables/{expanded_table.id}/{route}")
+        assert response.status_code == 200
+        expanded_responses[route] = response.json()
+        expanded_profiles[route] = statements
+
+    usable_payload = expanded_responses["usable-nodes"]
+    preparation_payload = expanded_responses["preparation"]
+    assert usable_payload["nodes"] == preparation_payload["usableNodes"]
+    expected_node_ids = [node.id for pair in roots_and_children for node in pair]
+    assert [node["id"] for node in usable_payload["nodes"]] == expected_node_ids
+    assert [node["id"] for node in preparation_payload["usableNodes"]] == expected_node_ids
+    assert preparation_payload["usableCards"] == []
+    assert [item["id"] for item in usable_payload["table"]["ruleStackPackages"]] == [
+        version.id for version in active_rule_versions
+    ]
+    by_id = {node["id"]: node for node in usable_payload["nodes"]}
+    for root, child in roots_and_children:
+        assert by_id[root.id]["isLeaf"] is False
+        assert by_id[root.id]["childIds"] == [child.id]
+        assert by_id[child.id]["isLeaf"] is True
+        assert by_id[root.id]["needsAdaptation"] is True
+        assert by_id[child.id]["needsAdaptation"] is True
+        assert by_id[root.id]["ruleVersion"] == expected_rule_payloads[root.id]
+        assert by_id[child.id]["ruleVersion"] == expected_rule_payloads[child.id]
+
+    for route in ("usable-nodes", "preparation"):
+        baseline = baseline_profiles[route]
+        expanded = expanded_profiles[route]
+        assert len(expanded) <= len(baseline) + 1, (
+            route,
+            len(baseline),
+            len(expanded),
+        )
+        for table_name in (
+            "card_nodes",
+            "content_package_versions",
+            "content_packages",
+        ):
+            baseline_count = _table_select_count(baseline, table_name)
+            expanded_count = _table_select_count(expanded, table_name)
+            assert baseline_count > 0, (route, table_name, baseline)
+            assert expanded_count <= baseline_count + 1, (
+                route,
+                table_name,
+                baseline_count,
+                expanded_count,
+            )
 
 
 def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):
