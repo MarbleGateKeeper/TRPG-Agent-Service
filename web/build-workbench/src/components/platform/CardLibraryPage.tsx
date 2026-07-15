@@ -34,6 +34,11 @@ function latestVersion(detail: ScenarioDetail | null): ScenarioVersion | null {
 }
 
 
+function reconcileCards(cards: CharacterCard[], card: CharacterCard): CharacterCard[] {
+  return [...cards.filter((candidate) => candidate.id !== card.id), card];
+}
+
+
 export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
   const copy = workbenchCopy.platform.cards;
   const [cards, setCards] = useState<CharacterCard[]>([]);
@@ -45,12 +50,16 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
   const [targetRuleVersionRef, setTargetRuleVersionRef] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [sheetText, setSheetText] = useState("{}");
-  const [busy, setBusy] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [targetLoading, setTargetLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
   const selectedSource = cards.find((card) => card.id === selectedSourceId) ?? null;
   const selectedVersion = scenarioDetail?.versions.find((version) => version.id === targetScenarioVersionId) ?? null;
+  const busy = loading || targetLoading || submitting;
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -74,7 +83,8 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
   }
 
   async function load() {
-    setBusy(true);
+    setLoading(true);
+    setInitialLoadFailed(false);
     try {
       const [nextCards, nextScenarios] = await Promise.all([
         platformCards.list(),
@@ -89,14 +99,16 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
       }
       setTargetScenarioId(nextScenarios.scenarios[0]?.id ?? "");
       setError(null);
+      setInitialLoadFailed(false);
     } catch (cause) {
       if (sessionLost(cause)) {
         onLoggedOut();
         return;
       }
+      setInitialLoadFailed(true);
       setError(failureCopy(cause));
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   }
 
@@ -110,11 +122,12 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
     setTargetScenarioVersionId("");
     setTargetRuleVersionRef(null);
     if (!targetScenarioId) {
+      setTargetLoading(false);
       return () => {
         cancelled = true;
       };
     }
-    setBusy(true);
+    setTargetLoading(true);
     platformCards.scenario(targetScenarioId).then(
       (detail) => {
         if (cancelled) {
@@ -138,7 +151,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
       },
     ).finally(() => {
       if (!cancelled) {
-        setBusy(false);
+        setTargetLoading(false);
       }
     });
     return () => {
@@ -177,32 +190,47 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
       setError(copy.invalidJson);
       return;
     }
-    setBusy(true);
+    setSubmitting(true);
     setError(null);
     setSuccess(false);
     try {
-      await platformCards.fork(sourceCardId, {
-        targetScenarioVersionId,
-        targetRuleVersionRef,
-        name,
-        sheet,
-      });
-      const nextCards = await platformCards.list();
-      setCards(nextCards.cards);
-      setSuccess(true);
-    } catch (cause) {
-      if (sessionLost(cause)) {
-        onLoggedOut();
+      let createdCard: CharacterCard;
+      try {
+        const result = await platformCards.fork(sourceCardId, {
+          targetScenarioVersionId,
+          targetRuleVersionRef,
+          name,
+          sheet,
+        });
+        createdCard = result.card;
+      } catch (cause) {
+        if (sessionLost(cause)) {
+          onLoggedOut();
+          return;
+        }
+        setError(failureCopy(cause));
         return;
       }
-      setError(failureCopy(cause));
+
+      setCards((current) => reconcileCards(current, createdCard));
+      setSuccess(true);
+      try {
+        const nextCards = await platformCards.list();
+        setCards(reconcileCards(nextCards.cards, createdCard));
+      } catch (cause) {
+        if (sessionLost(cause)) {
+          onLoggedOut();
+          return;
+        }
+        setError(copy.errors.refreshFailed);
+      }
     } finally {
-      setBusy(false);
+      setSubmitting(false);
     }
   }
 
   return (
-    <section className="platform-workspace" aria-labelledby="platform-cards-title">
+    <section className="platform-workspace platform-card-library" aria-labelledby="platform-cards-title">
       <header className="platform-workspace-header">
         <span className="platform-icon" aria-hidden="true"><Library size={24} /></span>
         <div>
@@ -217,11 +245,11 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
       <div className="platform-table-grid">
         <section className="platform-table-card" aria-labelledby="platform-card-list-title">
           <h2 id="platform-card-list-title">{copy.listTitle}</h2>
-          {cards.length ? (
+          {loading ? <p role="status">{copy.loading}</p> : initialLoadFailed ? null : cards.length ? (
             <ul className="platform-table-list">
               {cards.map((card) => (
                 <li key={card.id}>
-                  <span>
+                  <span className="platform-card-library-card-meta">
                     <strong>{card.name}</strong>
                     <small>{copy.cardId(card.id)}</small>
                     <small>{copy.forkedFrom(card.forkedFrom)}</small>
@@ -234,31 +262,35 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
         </section>
         <form className="platform-table-card" onSubmit={submit}>
           <h2>{copy.forkTitle}</h2>
+          {targetLoading ? <p role="status">{copy.targetLoading}</p> : null}
           <label className="platform-field">
             <span>{copy.sourceCard}</span>
-            <select disabled={busy || cards.length === 0} onChange={(event) => selectSource(event.target.value)} value={selectedSourceId}>
+            <select className="platform-card-library-select" disabled={busy || cards.length === 0} onChange={(event) => selectSource(event.target.value)} value={selectedSourceId}>
               <option value="">{copy.chooseSource}</option>
               {cards.map((card) => <option key={card.id} value={card.id}>{card.name}</option>)}
             </select>
           </label>
           <label className="platform-field">
             <span>{copy.targetScenario}</span>
-            <select disabled={busy || scenarios.length === 0} onChange={(event) => setTargetScenarioId(event.target.value)} value={targetScenarioId}>
+            <select className="platform-card-library-select" disabled={busy || scenarios.length === 0} onChange={(event) => setTargetScenarioId(event.target.value)} value={targetScenarioId}>
               <option value="">{copy.chooseScenario}</option>
               {scenarios.map((scenario) => <option key={scenario.id} value={scenario.id}>{scenario.name}</option>)}
             </select>
           </label>
           <label className="platform-field">
             <span>{copy.targetScenarioVersion}</span>
-            <select disabled={busy || !scenarioDetail} onChange={(event) => selectVersion(event.target.value)} value={targetScenarioVersionId}>
+            <select className="platform-card-library-select" disabled={busy || !scenarioDetail} onChange={(event) => selectVersion(event.target.value)} value={targetScenarioVersionId}>
               <option value="">{copy.chooseScenarioVersion}</option>
               {scenarioDetail?.versions.map((version) => <option key={version.id} value={version.id}>{copy.versionLabel(version.version)}</option>)}
             </select>
           </label>
           <label className="platform-field">
             <span>{copy.targetRule}</span>
-            <select disabled={busy || !selectedVersion} onChange={(event) => setTargetRuleVersionRef(event.target.value || null)} value={targetRuleVersionRef ?? ""}>
-              {selectedVersion?.ruleStack.length ? selectedVersion.ruleStack.map((ruleId) => <option key={ruleId} value={ruleId}>{ruleId}</option>) : <option value="">{copy.noRule}</option>}
+            <select className="platform-card-library-select" disabled={busy || !selectedVersion} onChange={(event) => setTargetRuleVersionRef(event.target.value || null)} value={targetRuleVersionRef ?? ""}>
+              {selectedVersion?.ruleStack.length ? selectedVersion.ruleStack.map((ruleId) => {
+                const packageVersion = selectedVersion.ruleStackPackages.find((entry) => entry.id === ruleId);
+                return <option key={ruleId} value={ruleId}>{packageVersion ? copy.packageVersionLabel(packageVersion.name, packageVersion.version, packageVersion.majorUpgrade) : copy.ruleVersionUnavailable}</option>;
+              }) : <option value="">{copy.noRule}</option>}
             </select>
           </label>
           <label className="platform-field">
@@ -270,7 +302,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
             <textarea disabled={busy} onChange={(event) => setSheetText(event.target.value)} rows={10} value={sheetText} />
           </label>
           <button className="platform-primary-button" disabled={busy || !selectedSource || !selectedVersion} type="submit">
-            {busy ? copy.busy : copy.submit}
+            {submitting ? copy.busy : copy.submit}
           </button>
         </form>
       </div>

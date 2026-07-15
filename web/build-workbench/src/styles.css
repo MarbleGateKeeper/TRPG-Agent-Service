@@ -436,6 +436,9 @@ button {
 .platform-assist-history { display: grid; max-height: 18rem; gap: var(--sp-2); overflow: auto; }
 .platform-assist-history p { display: grid; gap: var(--sp-1); margin: 0; border-bottom: var(--line-w) solid var(--line); padding-bottom: var(--sp-2); }
 .platform-table-list small { display: block; color: var(--ink-soft); font-size: var(--fs-caption); }
+.platform-card-library-card-meta { display: grid; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.platform-card-library-card-meta strong, .platform-card-library-card-meta small { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.platform-card-library-select { width: 100%; min-width: 0; max-width: 100%; }
 
 .platform-field input[type="file"] {
   width: 100%;

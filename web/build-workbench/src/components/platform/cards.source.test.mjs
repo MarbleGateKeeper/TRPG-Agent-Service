@@ -12,6 +12,7 @@ const pageSource = readOptional(new URL("./CardLibraryPage.tsx", import.meta.url
 const apiSource = readOptional(new URL("../../api/platformCards.ts", import.meta.url));
 const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
+const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 
@@ -111,7 +112,7 @@ test("CardLibraryPage reloads cards after success and preserves platform failure
   const fork = submitSource.indexOf("await platformCards.fork");
   const reload = submitSource.indexOf("await platformCards.list()");
   const success = submitSource.indexOf("setSuccess(true)");
-  assert.ok(fork >= 0 && fork < reload && reload < success);
+  assert.ok(fork >= 0 && fork < success && success < reload);
 
   assert.match(pageSource, /cause instanceof PlatformAuthError && cause\.status === 401/);
   assert.match(pageSource, /onLoggedOut\(\)/);
@@ -122,6 +123,62 @@ test("CardLibraryPage reloads cards after success and preserves platform failure
   assert.match(pageSource, /copy\.errors\.actionFailed/);
   assert.match(copySource, /cards:\s*\{[\s\S]*success:/);
   assert.doesNotMatch(copySource, /cards:\s*\{[\s\S]*success:[^\n]*(adapted|fit|ready|table)/i);
+});
+
+
+test("fork success is reconciled before an independent refresh failure", () => {
+  const submitSource = functionSource("submit");
+  const fork = submitSource.indexOf("await platformCards.fork");
+  const localMerge = submitSource.indexOf("reconcileCards(current, createdCard)");
+  const reload = submitSource.indexOf("await platformCards.list()");
+  assert.ok(fork >= 0 && fork < localMerge && localMerge < reload);
+  assert.match(pageSource, /function reconcileCards/);
+  assert.match(submitSource, /setSuccess\(true\)[\s\S]*await platformCards\.list\(\)/);
+  assert.match(submitSource, /copy\.errors\.refreshFailed/);
+  assert.doesNotMatch(submitSource.slice(reload), /copy\.errors\.actionFailed/);
+  assert.match(submitSource, /sessionLost\(cause\)[\s\S]*onLoggedOut\(\)[\s\S]*refreshFailed/);
+  assert.match(copySource, /refreshFailed:/);
+});
+
+
+test("target rule options retain exact IDs while displaying package labels", () => {
+  assert.match(pageSource, /selectedVersion\.ruleStack\.map/);
+  assert.match(pageSource, /selectedVersion\.ruleStackPackages\.find/);
+  assert.match(pageSource, /value=\{ruleId\}/);
+  assert.match(pageSource, /copy\.packageVersionLabel/);
+  assert.match(pageSource, /copy\.ruleVersionUnavailable/);
+  assert.doesNotMatch(pageSource, /<option[^>]*>\{ruleId\}<\/option>/);
+  assert.match(copySource, /ruleVersionUnavailable:/);
+});
+
+
+test("card-library CSS contains long metadata and control labels", () => {
+  assert.match(pageSource, /className="platform-workspace platform-card-library"/);
+  assert.match(pageSource, /className="platform-card-library-card-meta"/);
+  assert.match(pageSource, /className="platform-card-library-select"/);
+  assert.match(
+    stylesSource,
+    /\.platform-card-library-card-meta\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s,
+  );
+  assert.match(
+    stylesSource,
+    /\.platform-card-library-select\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s,
+  );
+});
+
+
+test("card-library reads and submits use distinct loading states and copy", () => {
+  assert.match(pageSource, /const \[loading, setLoading\]/);
+  assert.match(pageSource, /const \[targetLoading, setTargetLoading\]/);
+  assert.match(pageSource, /const \[submitting, setSubmitting\]/);
+  assert.match(pageSource, /const busy = loading \|\| targetLoading \|\| submitting/);
+  assert.doesNotMatch(pageSource, /const \[busy, setBusy\]/);
+  assert.match(pageSource, /copy\.loading/);
+  assert.match(pageSource, /copy\.targetLoading/);
+  assert.match(pageSource, /submitting \? copy\.busy : copy\.submit/);
+  assert.match(pageSource, /initialLoadFailed/);
+  assert.match(pageSource, /loading \? <p[^>]*>\{copy\.loading\}<\/p> : initialLoadFailed \? null : cards\.length/);
+  assert.match(copySource, /targetLoading:/);
 });
 
 
