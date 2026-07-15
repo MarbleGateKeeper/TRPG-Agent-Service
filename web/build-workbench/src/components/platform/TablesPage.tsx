@@ -340,7 +340,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
                 {[...preparation.usableNodes].sort((left, right) => nodeDepth(preparation.usableNodes, left) - nodeDepth(preparation.usableNodes, right)).map((node) => <li key={node.id} style={{ paddingInlineStart: `${nodeDepth(preparation.usableNodes, node) * 1.25}rem` }}>
                   <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
                     <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
-                    {node.versionSpectrum ? <span className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
+                    {node.versionSpectrum ? <span className="platform-version-spectrum">
                       <strong>{copy.scenarioVersionLabel(node.versionSpectrum.scenarioVersion.version)}</strong>
                       {node.versionSpectrum.ruleStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
                       {node.versionSpectrum.backgroundStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}

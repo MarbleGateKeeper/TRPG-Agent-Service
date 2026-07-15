@@ -937,6 +937,10 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
     setup = _setup(tmp_path, min_players=1)
     app = setup["app"]
     client = setup["host_client"]
+    first_scenario_version = app.state.library_service.scenarios.get_version(
+        setup["table"].scenario_version_id
+    )
+    assert first_scenario_version is not None
     first_card = app.state.card_service.create_card(
         setup["host"].id,
         series_id=setup["series"].id,
@@ -944,6 +948,7 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         sheet={"resolve": 1},
         rule_version_ref=setup["rule_v1"].id,
         now=NOW,
+        source_scenario_version_id=first_scenario_version.id,
     )
 
     baseline_profiles = {}
@@ -957,7 +962,7 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         setup["rule_v1"].package_id
     )
     assert first_package is not None
-    historical_rules = [(setup["rule_v1"], first_package)]
+    historical_rules = [(setup["rule_v1"], first_package, first_scenario_version)]
     active_rule_versions = [setup["rule_v2"]]
     for index in range(8):
         package = app.state.library_service.create_content_package(
@@ -982,11 +987,23 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
             migration_notes=f"Active step {index + 2}",
             now=NOW + timedelta(minutes=index + 20),
         )
-        historical_rules.append((historical, package))
+        historical_scenario_version = app.state.library_service.publish_scenario_version(
+            setup["author"].id,
+            setup["scenario"].id,
+            rule_stack=[historical.id],
+            background_stack=[],
+            min_players=1,
+            max_players=4,
+            artifact_id=None,
+            migration_notes=f"Historical node source {index + 2}",
+            now=NOW + timedelta(minutes=index + 30),
+        )
+        historical_rules.append((historical, package, historical_scenario_version))
         active_rule_versions.append(active)
 
     roots_and_children = []
     expected_rule_payloads = {}
+    expected_scenario_version_ids = {}
     first_root = app.state.card_node_store.tree_for_card(first_card.id)[0]
     first_child = app.state.card_node_store.create_child(
         card_id=first_card.id,
@@ -1002,8 +1019,10 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
     first_rule_payload = _package_payload(setup["rule_v1"], first_package)
     expected_rule_payloads[first_root.id] = first_rule_payload
     expected_rule_payloads[first_child.id] = first_rule_payload
+    expected_scenario_version_ids[first_root.id] = first_scenario_version.id
+    expected_scenario_version_ids[first_child.id] = None
     for index in range(8):
-        historical, package = historical_rules[index + 1]
+        historical, package, historical_scenario_version = historical_rules[index + 1]
         card = app.state.card_service.create_card(
             setup["host"].id,
             series_id=setup["series"].id,
@@ -1011,6 +1030,7 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
             sheet={"resolve": index + 2},
             rule_version_ref=historical.id,
             now=NOW + timedelta(hours=1, minutes=index),
+            source_scenario_version_id=historical_scenario_version.id,
         )
         root = app.state.card_node_store.tree_for_card(card.id)[0]
         child = app.state.card_node_store.create_child(
@@ -1027,6 +1047,8 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         rule_payload = _package_payload(historical, package)
         expected_rule_payloads[root.id] = rule_payload
         expected_rule_payloads[child.id] = rule_payload
+        expected_scenario_version_ids[root.id] = historical_scenario_version.id
+        expected_scenario_version_ids[child.id] = None
 
     expanded_scenario_version = app.state.library_service.publish_scenario_version(
         setup["author"].id,
@@ -1075,6 +1097,12 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         assert by_id[child.id]["needsAdaptation"] is True
         assert by_id[root.id]["ruleVersion"] == expected_rule_payloads[root.id]
         assert by_id[child.id]["ruleVersion"] == expected_rule_payloads[child.id]
+        assert by_id[root.id]["scenarioVersionId"] == expected_scenario_version_ids[root.id]
+        assert by_id[child.id]["scenarioVersionId"] == expected_scenario_version_ids[child.id]
+
+    assert len(
+        {by_id[root.id]["scenarioVersionId"] for root, _child in roots_and_children}
+    ) == len(roots_and_children)
 
     for route in ("usable-nodes", "preparation"):
         baseline = baseline_profiles[route]
@@ -1088,6 +1116,7 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
             "card_nodes",
             "content_package_versions",
             "content_packages",
+            "scenario_versions",
         ):
             baseline_count = _table_select_count(baseline, table_name)
             expanded_count = _table_select_count(expanded, table_name)

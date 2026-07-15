@@ -13,6 +13,7 @@ const worksSource = source("WorksPage.tsx");
 const authorApiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
+const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 function componentFunction(name) {
@@ -21,6 +22,14 @@ function componentFunction(name) {
   assert.notEqual(start, -1, `${name} must exist`);
   const next = tablesSource.indexOf("\n  async function ", start + marker.length);
   return tablesSource.slice(start, next === -1 ? tablesSource.length : next);
+}
+
+function nodeSpectrumMarkup() {
+  const start = tablesSource.indexOf("{node.versionSpectrum ?");
+  assert.notEqual(start, -1, "node spectrum branch must exist");
+  const end = tablesSource.indexOf("{node.needsAdaptation", start);
+  assert.notEqual(end, -1, "node spectrum branch must end before adaptation status");
+  return tablesSource.slice(start, end);
 }
 
 test("preparation source exposes the node workflow and synchronous assist", () => {
@@ -69,6 +78,37 @@ test("preparation source exposes the node workflow and synchronous assist", () =
   assert.match(copySource, /nodeMetadataLabel/);
   assert.match(copySource, /unboundRuleVersion/);
   assert.match(copySource, /versionSpectrumUnavailable/);
+});
+
+test("node spectrum markup keeps accessible text order and a false-branch fallback", () => {
+  const markup = nodeSpectrumMarkup();
+  assert.doesNotMatch(markup, /aria-label=/);
+  assert.match(
+    tablesSource,
+    /<div className="platform-version-spectrum" aria-label=\{copy\.versionSpectrumAriaLabel\}>/,
+  );
+  const scenario = markup.indexOf("node.versionSpectrum.scenarioVersion.version");
+  const rules = markup.indexOf("node.versionSpectrum.ruleStack.map");
+  const backgrounds = markup.indexOf("node.versionSpectrum.backgroundStack.map");
+  const fallback = markup.indexOf("copy.versionSpectrumUnavailable");
+  assert.ok(scenario >= 0 && scenario < rules);
+  assert.ok(rules < backgrounds);
+  assert.ok(backgrounds < fallback);
+  assert.match(
+    markup,
+    /<\/span>\s*:\s*<span>\{copy\.versionSpectrumUnavailable\}<\/span>\}/,
+  );
+});
+
+test("version spectrum styles contain long author-controlled tokens", () => {
+  assert.match(
+    stylesSource,
+    /\.platform-version-spectrum\s*\{[^}]*min-width:\s*0;/s,
+  );
+  assert.match(
+    stylesSource,
+    /\.platform-version-spectrum span,\s*\.platform-version-spectrum strong\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/s,
+  );
 });
 
 test("platform TSX sources contain no hardcoded CJK text", () => {
