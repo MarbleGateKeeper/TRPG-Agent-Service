@@ -969,6 +969,20 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     }
     assert len(app.state.card_node_store.tree_for_card(card_id)) == 2
 
+    fitness_provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [json.dumps({"fit": True, "issues": []})],
+        }
+    )
+    _install_card_provider(app, fitness_provider)
+    ready_after_upgrade = host_client.post(
+        f"/platform/api/tables/{upgraded_table.id}/ready",
+        json={"ready": True},
+    )
+    assert ready_after_upgrade.status_code == 200
+    assert [request.purpose for request in fitness_provider.requests] == ["card-assist"]
+    assert fitness_provider.requests[0].response_format == {"type": "json_object"}
+
     target_series = library.create_series(
         author.id,
         name="Parallel Chronicle",
@@ -1072,6 +1086,16 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
             "majorUpgrade",
             "preservePrevious",
         }
+
+    started_after_upgrade = host_client.post(
+        f"/platform/api/tables/{upgraded_table.id}/start"
+    )
+    assert started_after_upgrade.status_code == 200
+    assert started_after_upgrade.json()["status"] == "active"
+    [upgraded_snapshot] = started_after_upgrade.json()["snapshots"]
+    assert upgraded_snapshot["cardId"] == card_id
+    assert upgraded_snapshot["tableId"] == upgraded_table.id
+    assert upgraded_snapshot["sheet"] == {"focus": 5, "edition": "v3"}
 
 
 def _persist_registry(app, version_id: str, *, shape: dict) -> None:
