@@ -479,3 +479,23 @@ def test_fork_rejects_client_supplied_series_context(tmp_path):
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("alias", "snake_case"),
+    [
+        ("targetScenarioVersionId", "target_scenario_version_id"),
+        ("targetRuleVersionRef", "target_rule_version_ref"),
+    ],
+)
+def test_fork_rejects_snake_case_request_field_names(tmp_path, alias, snake_case):
+    setup = _setup(tmp_path)
+    payload = _fork_payload(setup["scenario_v1"].id, setup["rule_v1"].id)
+    payload[snake_case] = payload.pop(alias)
+
+    response = setup["owner_client"].post(
+        f"/platform/api/cards/{setup['source'].id}/fork",
+        json=payload,
+    )
+
+    assert response.status_code == 422

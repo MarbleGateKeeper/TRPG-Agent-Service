@@ -14,7 +14,7 @@ PlatformAccount = Annotated[AccountRecord, Depends(require_platform_account)]
 
 
 class ForkCardRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(extra="forbid")
 
     target_scenario_version_id: str = Field(
         alias="targetScenarioVersionId",
