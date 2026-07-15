@@ -293,7 +293,11 @@ def test_phase3b_safety_assist_fitness_branching_and_snapshot_isolation(tmp_path
         app,
         table.scenario_version_id,
         "scenario/public.json",
-        {"lore": "PUBLIC_LORE_CANARY"},
+        {
+            "lore": "PUBLIC_LORE_CANARY " + "ordinary public lore " * 500,
+            "hardConstraints": ["HARD_CONSTRAINT_CANARY"],
+            "playerSetup": {"prompt": "PLAYER_SETUP_CANARY"},
+        },
         audience="public",
     )
     _persist_document(
@@ -384,6 +388,17 @@ def test_phase3b_safety_assist_fitness_branching_and_snapshot_isolation(tmp_path
         "reason": "card_unfit",
         "issues": ["Conflicts with the public gate."],
     }
+    assert [request.purpose for request in provider.requests] == [
+        "card-assist",
+        "card-assist",
+        "card-assist",
+    ]
+    fitness_request = provider.requests[2]
+    assert fitness_request.response_format == {"type": "json_object"}
+    encoded_fitness_request = json.dumps(fitness_request.messages)
+    assert "HARD_CONSTRAINT_CANARY" in encoded_fitness_request
+    assert "PLAYER_SETUP_CANARY" in encoded_fitness_request
+    assert "GM_ONLY_CANARY" not in encoded_fitness_request
     current_seat = app.state.play_table_seat_store.get_by_player(table.id, player.id)
     first_revision = current_seat.working_revision
     assert host_client.post(
@@ -1059,7 +1074,7 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         }
 
 
-def _persist_registry(app, version_id: str) -> None:
+def _persist_registry(app, version_id: str, *, shape: dict) -> None:
     _persist_document(
         app,
         version_id,
@@ -1074,11 +1089,7 @@ def _persist_registry(app, version_id: str) -> None:
         {
             "types": {
                 "career": {
-                    "shape": {
-                        "fields": {
-                            "rank": {"type": "integer", "min": 1},
-                        }
-                    }
+                    "shape": shape,
                 }
             }
         },
@@ -1109,20 +1120,27 @@ def test_phase3b_mechanics_stack_order_controls_precedence_and_unknown_types(tmp
         overlay=False,
         now=clock.now,
     )
-    _persist_document(
+    shared_careers = [
+        {"id": "career.safe", "type": "career", "rank": 2},
+        {"id": "career.edge", "type": "career", "rank": 10},
+    ]
+    for version_id in (rules_a_v1.id, rules_b_v1.id):
+        _persist_document(
+            app,
+            version_id,
+            "content/careers.json",
+            shared_careers,
+        )
+    _persist_registry(
         app,
         rules_a_v1.id,
-        "content/careers.json",
-        [{"id": "career.shared", "type": "career", "rank": 2}],
+        shape={"fields": {"rank": {"type": "integer", "min": 1}}},
     )
-    _persist_document(
+    _persist_registry(
         app,
         rules_b_v1.id,
-        "content/careers.json",
-        [{"id": "career.shared", "type": "career", "rank": 0}],
+        shape={"fields": {"rank": {"type": "integer", "max": 5}}},
     )
-    _persist_registry(app, rules_a_v1.id)
-    _persist_registry(app, rules_b_v1.id)
 
     clock.now += timedelta(minutes=1)
     scenario_ab = library.publish_scenario_version(
@@ -1144,7 +1162,10 @@ def test_phase3b_mechanics_stack_order_controls_precedence_and_unknown_types(tmp
     )
     assert table_ab.scenario_version_id == scenario_ab.id
     shared_sheet = {
-        "mechanics": [{"contentRef": "career.shared", "params": {}}],
+        "mechanics": [
+            {"contentRef": "career.safe", "params": {}},
+            {"contentRef": "career.edge", "params": {}},
+        ],
     }
     accepted = _create_assigned_card(
         host_client,
@@ -1193,7 +1214,10 @@ def test_phase3b_mechanics_stack_order_controls_precedence_and_unknown_types(tmp
     assert rejected.status_code == 400
     assert rejected.json() == {"detail": "card_sheet_invalid"}
     assert shared_sheet == {
-        "mechanics": [{"contentRef": "career.shared", "params": {}}],
+        "mechanics": [
+            {"contentRef": "career.safe", "params": {}},
+            {"contentRef": "career.edge", "params": {}},
+        ],
     }
 
     _create_assigned_card(
