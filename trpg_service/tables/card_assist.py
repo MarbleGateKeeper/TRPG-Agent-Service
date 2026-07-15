@@ -104,6 +104,13 @@ class CardFitnessResult:
     issues: list[str]
 
 
+@dataclass(frozen=True)
+class CardFitnessEvaluation:
+    fit: bool | None
+    issues: list[str]
+    failure_reason: str | None
+
+
 class _CardFitnessFailure(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -212,41 +219,74 @@ class CardAssistService:
             _log_failure("fitness_response_invalid", table.id, seat.id, exc)
             raise _CardFitnessFailure("response_invalid") from exc
 
-    def validate_fitness(
+    def has_fitness_override(
         self,
         session: Session,
         seat: PlayTableSeatRecord,
-        *,
-        scenario_version_id: str,
-        now: datetime,
-    ) -> None:
-        if self.audits.has_fitness_override(
+    ) -> bool:
+        return self.audits.has_fitness_override(
             session,
             table_id=seat.table_id,
             seat_id=seat.id,
             working_revision=seat.working_revision,
-        ):
-            return
+        )
+
+    def evaluate_fitness(
+        self,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str,
+    ) -> CardFitnessEvaluation:
         try:
             result = self.check_fitness(
                 seat,
                 scenario_version_id=scenario_version_id,
             )
         except _CardFitnessFailure as exc:
+            return CardFitnessEvaluation(
+                fit=None,
+                issues=[],
+                failure_reason=exc.reason,
+            )
+        return CardFitnessEvaluation(
+            fit=result.fit,
+            issues=result.issues,
+            failure_reason=None,
+        )
+
+    def apply_fitness(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+        *,
+        evaluation: CardFitnessEvaluation | None,
+        now: datetime,
+    ) -> None:
+        if self.has_fitness_override(session, seat):
+            return
+        if evaluation is None:
+            raise RuntimeError("missing_card_fitness_evaluation")
+        if evaluation.failure_reason is not None:
             self.audits.append(
                 session,
                 table_id=seat.table_id,
                 seat_id=seat.id,
                 kind="card_fitness_check_failed",
                 payload={
-                    "reason": exc.reason,
+                    "reason": evaluation.failure_reason,
                     "workingRevision": seat.working_revision,
                 },
                 now=now,
             )
             return
-        if not result.fit:
-            raise TableError("card_unfit", {"issues": result.issues})
+        if evaluation.fit is not True:
+            self.record_fitness_block(
+                session,
+                seat,
+                issues=evaluation.issues,
+                now=now,
+            )
+            raise TableError("card_unfit", {"issues": evaluation.issues})
 
     def record_fitness_block(
         self,

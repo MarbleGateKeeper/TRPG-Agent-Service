@@ -1,8 +1,10 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from threading import Event
 
 import pytest
 from sqlalchemy import update
@@ -25,6 +27,20 @@ from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2042, 2, 3, 4, 5, tzinfo=UTC)
+
+
+class _BlockingFitnessProvider:
+    def __init__(self) -> None:
+        self.started = Event()
+        self.release = Event()
+        self.requests: list[ModelRequest] = []
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        self.started.set()
+        if not self.release.wait(timeout=10):
+            raise RuntimeError("fitness provider release timed out")
+        return ModelResponse(text=json.dumps({"fit": True, "issues": []}))
 
 
 def _service(tmp_path, provider=None):
@@ -268,6 +284,105 @@ def test_check_fitness_prioritizes_player_gates_over_earlier_public_content(tmp_
     request_content = provider.requests[0].messages[1]["content"]
     assert "LATE_HARD_CONSTRAINT_CANARY" in request_content
     assert "LATE_PLAYER_SETUP_CANARY" in request_content
+
+
+def test_ready_releases_sqlite_writer_lock_while_fitness_provider_is_blocked(tmp_path):
+    provider = _BlockingFitnessProvider()
+    game, table, _, _, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Nonblocking Hero",
+        sheet={"background": "A patient archivist."},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+    game.groups.add("group-2")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        ready_future = executor.submit(cards.set_ready, game.host_id, table.id, True, now=NOW)
+        unrelated_table = None
+        write_completed_before_release = False
+        try:
+            assert provider.started.wait(timeout=5)
+            write_future = executor.submit(
+                game.tables_service.open_table,
+                game.host_id,
+                "group-2",
+                game.scenario_code,
+                now=NOW,
+            )
+            try:
+                unrelated_table = write_future.result(timeout=1)
+                write_completed_before_release = True
+            except FutureTimeoutError:
+                pass
+        finally:
+            provider.release.set()
+        ready_seat = ready_future.result(timeout=5)
+        if unrelated_table is None:
+            unrelated_table = write_future.result(timeout=5)
+
+    assert write_completed_before_release is True
+    assert unrelated_table.group_id == "group-2"
+    assert ready_seat.ready is True
+
+
+def test_ready_cas_rejects_working_copy_changed_while_fitness_provider_is_blocked(tmp_path):
+    provider = _BlockingFitnessProvider()
+    game, table, _, _, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Revision Hero",
+        sheet={"background": "Before the provider call."},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    assigned = cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        ready_future = executor.submit(cards.set_ready, game.host_id, table.id, True, now=NOW)
+        updated = None
+        update_completed_before_release = False
+        try:
+            assert provider.started.wait(timeout=5)
+            update_future = executor.submit(
+                cards.update_working_copy,
+                game.host_id,
+                table.id,
+                {"background": "Changed while fitness was pending."},
+                now=NOW + timedelta(seconds=1),
+            )
+            try:
+                updated = update_future.result(timeout=1)
+                update_completed_before_release = True
+            except FutureTimeoutError:
+                pass
+        finally:
+            provider.release.set()
+        if updated is None:
+            updated = update_future.result(timeout=5)
+
+        assert update_completed_before_release is True
+        with pytest.raises(TableError, match="card_working_copy_context_changed"):
+            ready_future.result(timeout=5)
+
+    persisted = game.seats.get_by_player(table.id, game.host_id)
+    assert updated.working_revision == assigned.working_revision + 1
+    assert persisted.working_sheet == {"background": "Changed while fitness was pending."}
+    assert persisted.ready is False
 
 
 def test_ready_runs_fitness_and_continues_when_card_fits(tmp_path):

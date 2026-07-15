@@ -19,7 +19,10 @@ from trpg_service.storage.models import (
     PlayTableSeatRecord,
     ScenarioVersionRecord,
 )
-from trpg_service.storage.tables_domain import set_seat_ready_state
+from trpg_service.storage.tables_domain import (
+    set_seat_ready_state,
+    validate_seat_ready_state,
+)
 
 CARD_ASSIST_MAX_USER_ROUNDS = 30
 CARD_NODE_KINDS = {
@@ -46,26 +49,29 @@ class CardValidationCallback(Protocol):
     ) -> None: ...
 
 
-class CardFitnessCallback(Protocol):
+class CardFitnessOverrideCallback(Protocol):
+    def __call__(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+    ) -> bool: ...
+
+
+class CardFitnessApplyCallback(Protocol):
     def __call__(
         self,
         session: Session,
         seat: PlayTableSeatRecord,
         *,
-        scenario_version_id: str,
         now: datetime,
     ) -> None: ...
 
 
-class CardFitnessBlockCallback(Protocol):
-    def __call__(
-        self,
-        session: Session,
-        seat: PlayTableSeatRecord,
-        *,
-        issues: list[str],
-        now: datetime,
-    ) -> None: ...
+@dataclass(frozen=True)
+class CardReadyContext:
+    seat: PlayTableSeatRecord
+    scenario_version_id: str
+    fitness_overridden: bool
 
 
 def _detach(session, record):
@@ -462,11 +468,8 @@ class CardNodeStore:
         player_account_id: str,
         ready: bool,
         validate: CardValidationCallback | None = None,
-        check_fitness: CardFitnessCallback | None = None,
-        record_fitness_block: CardFitnessBlockCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
-        fitness_error: Exception | None = None
         with session_scope(self.engine) as session:
             session.execute(sql_text("BEGIN IMMEDIATE"))
             table, seat = _preparing_seat(
@@ -476,7 +479,6 @@ class CardNodeStore:
                 player_account_id=player_account_id,
             )
             set_seat_ready_state(session, table, seat, ready=ready, now=now)
-            scenario_version = None
             if ready and validate is not None:
                 scenario_version = session.get(
                     ScenarioVersionRecord,
@@ -492,33 +494,86 @@ class CardNodeStore:
                     seat_id=seat.id,
                     now=now,
                 )
-            if ready and check_fitness is not None:
-                if scenario_version is None:
-                    scenario_version = session.get(
-                        ScenarioVersionRecord,
-                        table.scenario_version_id,
-                    )
-                if scenario_version is None:
-                    raise ValueError("not_found")
-                try:
-                    check_fitness(
-                        session,
-                        seat,
-                        scenario_version_id=scenario_version.id,
-                        now=now,
-                    )
-                except Exception as error:
-                    if getattr(error, "reason", None) != "card_unfit":
-                        raise
-                    set_seat_ready_state(session, table, seat, ready=False, now=now)
-                    if record_fitness_block is not None:
-                        record_fitness_block(
-                            session,
-                            seat,
-                            issues=list(getattr(error, "details", {}).get("issues") or []),
-                            now=now,
-                        )
-                    fitness_error = error
+            session.flush()
+            session.refresh(seat)
+            return _detach(session, seat)
+
+    def prepare_seat_ready(
+        self,
+        *,
+        seat_id: str,
+        table_id: str,
+        player_account_id: str,
+        validate: CardValidationCallback | None = None,
+        has_fitness_override: CardFitnessOverrideCallback | None = None,
+        now: datetime,
+    ) -> CardReadyContext:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=seat_id,
+                table_id=table_id,
+                player_account_id=player_account_id,
+            )
+            scenario_version = validate_seat_ready_state(session, table, seat)
+            if validate is not None:
+                validate(
+                    session,
+                    deepcopy(seat.working_sheet),
+                    list(scenario_version.rule_stack),
+                    table_id=table.id,
+                    seat_id=seat.id,
+                    now=now,
+                )
+            fitness_overridden = (
+                has_fitness_override(session, seat)
+                if has_fitness_override is not None
+                else False
+            )
+            session.refresh(seat)
+            return CardReadyContext(
+                seat=_detach(session, seat),
+                scenario_version_id=scenario_version.id,
+                fitness_overridden=fitness_overridden,
+            )
+
+    def finalize_seat_ready(
+        self,
+        context: CardReadyContext,
+        *,
+        apply_fitness: CardFitnessApplyCallback | None = None,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        fitness_error: Exception | None = None
+        expected = context.seat
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            table, seat = _preparing_seat(
+                session,
+                seat_id=expected.id,
+                table_id=expected.table_id,
+                player_account_id=expected.player_account_id,
+            )
+            if not _ready_context_matches(table, seat, context):
+                raise ValueError("card_working_copy_context_changed")
+            scenario_version = validate_seat_ready_state(session, table, seat)
+            if scenario_version.id != context.scenario_version_id:
+                raise ValueError("card_working_copy_context_changed")
+            try:
+                if apply_fitness is not None:
+                    apply_fitness(session, seat, now=now)
+            except Exception as error:
+                if getattr(error, "reason", None) != "card_unfit":
+                    raise
+                fitness_error = error
+            set_seat_ready_state(
+                session,
+                table,
+                seat,
+                ready=fitness_error is None,
+                now=now,
+            )
             session.flush()
             session.refresh(seat)
             result = _detach(session, seat)
@@ -605,6 +660,23 @@ def _preparing_seat(
     if seat.invite_status != "accepted":
         raise ValueError("invite_not_accepted")
     return table, seat
+
+
+def _ready_context_matches(
+    table: PlayTableRecord,
+    seat: PlayTableSeatRecord,
+    context: CardReadyContext,
+) -> bool:
+    expected = context.seat
+    return (
+        table.scenario_version_id == context.scenario_version_id
+        and seat.card_id == expected.card_id
+        and seat.source_node_id == expected.source_node_id
+        and seat.working_sheet == expected.working_sheet
+        and seat.working_rule_version_ref == expected.working_rule_version_ref
+        and seat.working_revision == expected.working_revision
+        and seat.working_context_revision == expected.working_context_revision
+    )
 
 
 def _withdraw_ready(

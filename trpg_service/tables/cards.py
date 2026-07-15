@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Protocol
 
 from sqlalchemy.orm import Session
@@ -28,12 +29,25 @@ class CardMechanicsValidatorProtocol(Protocol):
 
 
 class CardFitnessCheckerProtocol(Protocol):
-    def validate_fitness(
+    def has_fitness_override(
+        self,
+        session: Session,
+        seat: PlayTableSeatRecord,
+    ) -> bool: ...
+
+    def evaluate_fitness(
+        self,
+        seat: PlayTableSeatRecord,
+        *,
+        scenario_version_id: str,
+    ) -> object: ...
+
+    def apply_fitness(
         self,
         session: Session,
         seat: PlayTableSeatRecord,
         *,
-        scenario_version_id: str,
+        evaluation: object | None,
         now: datetime,
     ) -> None: ...
 
@@ -386,26 +400,46 @@ class CardService:
         ):
             raise TableError("card_required")
         try:
-            updated = self.node_store.set_seat_ready(
-                seat_id=seat.id,
-                table_id=table.id,
-                player_account_id=player_account_id,
-                ready=ready,
-                validate=(
-                    self.validator.validate if ready and self.validator is not None else None
-                ),
-                check_fitness=(
-                    self.fitness_checker.validate_fitness
-                    if ready and self.fitness_checker is not None
-                    else None
-                ),
-                record_fitness_block=(
-                    getattr(self.fitness_checker, "record_fitness_block", None)
-                    if ready and self.fitness_checker is not None
-                    else None
-                ),
-                now=now,
-            )
+            if ready and self.fitness_checker is not None:
+                context = self.node_store.prepare_seat_ready(
+                    seat_id=seat.id,
+                    table_id=table.id,
+                    player_account_id=player_account_id,
+                    validate=(
+                        self.validator.validate if self.validator is not None else None
+                    ),
+                    has_fitness_override=self.fitness_checker.has_fitness_override,
+                    now=now,
+                )
+                evaluation = (
+                    None
+                    if context.fitness_overridden
+                    else self.fitness_checker.evaluate_fitness(
+                        context.seat,
+                        scenario_version_id=context.scenario_version_id,
+                    )
+                )
+                updated = self.node_store.finalize_seat_ready(
+                    context,
+                    apply_fitness=partial(
+                        self.fitness_checker.apply_fitness,
+                        evaluation=evaluation,
+                    ),
+                    now=now,
+                )
+            else:
+                updated = self.node_store.set_seat_ready(
+                    seat_id=seat.id,
+                    table_id=table.id,
+                    player_account_id=player_account_id,
+                    ready=ready,
+                    validate=(
+                        self.validator.validate
+                        if ready and self.validator is not None
+                        else None
+                    ),
+                    now=now,
+                )
         except TableError:
             raise
         except ValueError as exc:

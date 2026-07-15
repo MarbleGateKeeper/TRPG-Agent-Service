@@ -70,16 +70,27 @@ def set_seat_ready_state(
     if table.status not in {"preparing", "ready"}:
         raise ValueError("table_not_preparing")
     if ready:
-        if seat.invite_status != "accepted":
-            raise ValueError("invite_not_accepted")
-        scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
-        if scenario_version is None:
-            raise ValueError("not_found")
-        if error := _node_ready_error(session, seat, scenario_version):
-            raise ValueError(error)
+        validate_seat_ready_state(session, table, seat)
     seat.ready = ready
     seat.updated_at = now
     sync_table_readiness(session, table, now=now)
+
+
+def validate_seat_ready_state(
+    session,
+    table: PlayTableRecord,
+    seat: PlayTableSeatRecord,
+) -> ScenarioVersionRecord:
+    if table.status not in {"preparing", "ready"}:
+        raise ValueError("table_not_preparing")
+    if seat.invite_status != "accepted":
+        raise ValueError("invite_not_accepted")
+    scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+    if scenario_version is None:
+        raise ValueError("not_found")
+    if error := _node_ready_error(session, seat, scenario_version):
+        raise ValueError(error)
+    return scenario_version
 
 
 def _node_ready_error(
