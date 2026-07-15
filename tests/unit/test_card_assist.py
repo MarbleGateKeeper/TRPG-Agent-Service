@@ -222,6 +222,54 @@ def test_check_fitness_uses_only_working_copy_and_public_pinned_scenario_content
     assert messages.list_for_seat(game.seats.get_by_player(table.id, game.host_id).id) == []
 
 
+def test_check_fitness_prioritizes_player_gates_over_earlier_public_content(tmp_path):
+    provider = SequentialProvider(
+        responses_by_purpose={
+            "card-assist": [json.dumps({"fit": True, "issues": []})],
+        }
+    )
+    game, table, _, _, entries, service = _service(tmp_path, provider)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Budgeted Hero",
+        sheet={"background": "WORKING_COPY_CANARY"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    game.cards_service.assign_card(game.host_id, table.id, card.id, now=NOW)
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        "ORDINARY_PUBLIC_CANARY " + ("x" * 9_000),
+        audience="public",
+        position=0,
+        document_key="lore",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        {"hardConstraints": ["LATE_HARD_CONSTRAINT_CANARY"]},
+        audience="public",
+        position=1,
+        document_key="hardConstraints",
+    )
+    _bind_entry(
+        entries,
+        table.scenario_version_id,
+        {"playerSetup": ["LATE_PLAYER_SETUP_CANARY"]},
+        audience="public",
+        position=2,
+        document_key="playerSetup",
+    )
+
+    service.check_fitness(game.seats.get_by_player(table.id, game.host_id))
+
+    request_content = provider.requests[0].messages[1]["content"]
+    assert "LATE_HARD_CONSTRAINT_CANARY" in request_content
+    assert "LATE_PLAYER_SETUP_CANARY" in request_content
+
+
 def test_ready_runs_fitness_and_continues_when_card_fits(tmp_path):
     provider = SequentialProvider(
         responses_by_purpose={"card-assist": [json.dumps({"fit": True, "issues": []})]}

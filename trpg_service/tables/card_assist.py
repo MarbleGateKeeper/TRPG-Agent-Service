@@ -19,7 +19,7 @@ from trpg_service.storage.cards import (
     CARD_ASSIST_MAX_USER_ROUNDS,
     CardAssistMessageStore,
 )
-from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.content_entries import BoundContentEntry, ContentEntryStore
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardAssistMessageRecord,
@@ -47,6 +47,9 @@ CARD_FITNESS_RESPONSE_MAX_CHARS = 4_096
 CARD_FITNESS_MAX_ISSUES = 8
 CARD_FITNESS_MAX_ISSUE_CHARS = 500
 CARD_FITNESS_MAX_AGGREGATE_ISSUE_CHARS = 2_000
+_FITNESS_GATE_DOCUMENT_KEYS = frozenset({"hardConstraints", "playerSetup"})
+_FITNESS_GATE_DOCUMENTS = frozenset({"player-setup"})
+_FITNESS_GATE_ROLES = frozenset({"scenario-player-setup"})
 _JSON_SHORT_ESCAPES = {
     '"': '\\"',
     "\\": "\\\\",
@@ -183,7 +186,7 @@ class CardAssistService:
                     "role": "user",
                     "content": (
                         "Player-visible scenario content:\n"
-                        f"{self._public_content(pinned_version_id)}\n"
+                        f"{self._fitness_content(pinned_version_id)}\n"
                         "Seat working copy:\n"
                         f"{_bounded_json(seat.working_sheet, CARD_ASSIST_CURRENT_SHEET_MAX_CHARS)}"
                     ),
@@ -494,12 +497,24 @@ class CardAssistService:
         return summary.value
 
     def _public_content(self, scenario_version_id: str) -> str:
-        summary = _BoundedText(CARD_ASSIST_PUBLIC_CONTENT_MAX_CHARS)
-        has_entry = False
         entries = self.content_entries.entries_for_version(
             scenario_version_id,
             audiences={"public"},
         )
+        return self._summarize_public_entries(entries)
+
+    def _fitness_content(self, scenario_version_id: str) -> str:
+        entries = self.content_entries.entries_for_version(
+            scenario_version_id,
+            audiences={"public"},
+        )
+        entries.sort(key=lambda bound: not _is_fitness_gate_entry(bound))
+        return self._summarize_public_entries(entries)
+
+    @staticmethod
+    def _summarize_public_entries(entries: list[BoundContentEntry]) -> str:
+        summary = _BoundedText(CARD_ASSIST_PUBLIC_CONTENT_MAX_CHARS)
+        has_entry = False
         for bound in entries:
             if summary.full:
                 break
@@ -516,6 +531,15 @@ class CardAssistService:
                 summary.append_json(entry.payload_json)
             has_entry = True
         return summary.value
+
+
+def _is_fitness_gate_entry(bound: BoundContentEntry) -> bool:
+    binding = bound.binding
+    return (
+        binding.document_key in _FITNESS_GATE_DOCUMENT_KEYS
+        or binding.document in _FITNESS_GATE_DOCUMENTS
+        or binding.document_role in _FITNESS_GATE_ROLES
+    )
 
 
 def _seat_card_sheet(seat: PlayTableSeatRecord) -> dict | None:
