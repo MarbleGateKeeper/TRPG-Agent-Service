@@ -8,6 +8,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from trpg_service.domain.card_sheet import validate_card_sheet_size
 from trpg_service.storage.db import session_scope, unique_id_batches
 from trpg_service.storage.models import (
     CardAssistMessageRecord,
@@ -833,6 +834,8 @@ class CardAssistMessageStore:
     ) -> tuple[CardAssistMessageRecord, CardAssistMessageRecord, PlayTableSeatRecord]:
         if card_draft is not None and not isinstance(card_draft, dict):
             raise ValueError("invalid_card_draft")
+        if card_draft is not None:
+            validate_card_sheet_size(card_draft)
         with session_scope(self.engine) as session:
             session.execute(sql_text("BEGIN IMMEDIATE"))
             table = session.get(PlayTableRecord, table_id)

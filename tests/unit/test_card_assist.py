@@ -115,6 +115,7 @@ async def test_send_records_one_synchronous_text_exchange_and_history(tmp_path):
     ]
     assert all(len(request.tools) == 1 for request in provider.requests)
     assert all(request.tools[0].name == "save_card_draft" for request in provider.requests)
+    assert all(request.max_output_tokens == 4_096 for request in provider.requests)
     stored = messages.list_for_seat(game.seats.get_by_player(table.id, game.host_id).id)
     assert [(item.role, item.text) for item in stored] == [
         ("user", "Help me begin."),
@@ -1185,7 +1186,7 @@ async def test_delayed_response_rejects_same_node_manual_edit_without_messages(t
     assert seat.working_sheet == {"source": "manual"}
 
 
-async def test_same_context_assist_completions_remain_last_completion_wins(tmp_path):
+async def test_same_context_assist_calls_are_serialized_in_submission_order(tmp_path):
     class CompletionProvider:
         def __init__(self):
             self.requests = []
@@ -1223,16 +1224,23 @@ async def test_same_context_assist_completions_remain_last_completion_wins(tmp_p
     first = asyncio.create_task(service.send(game.host_id, table.id, "First.", now=NOW))
     await asyncio.wait_for(provider.started[0].wait(), timeout=1)
     second = asyncio.create_task(service.send(game.host_id, table.id, "Second.", now=NOW))
-    await asyncio.wait_for(provider.started[1].wait(), timeout=1)
+    await asyncio.sleep(0)
 
-    provider.release[1].set()
-    await second
+    assert not provider.started[1].is_set()
     provider.release[0].set()
     await first
+    await asyncio.wait_for(provider.started[1].wait(), timeout=1)
+    provider.release[1].set()
+    await second
 
     seat = game.seats.get_by_player(table.id, game.host_id)
-    assert len(messages.list_for_seat(seat.id)) == 4
-    assert seat.working_sheet == {"completion": 0}
+    assert [(message.role, message.text) for message in messages.list_for_seat(seat.id)] == [
+        ("user", "First."),
+        ("assistant", "Saved 0."),
+        ("user", "Second."),
+        ("assistant", "Saved 1."),
+    ]
+    assert seat.working_sheet == {"completion": 1}
     assert seat.working_revision == initial.working_revision + 2
     assert seat.working_context_revision == initial.working_context_revision
 
@@ -1397,6 +1405,56 @@ async def test_thirtieth_round_succeeds_and_later_rounds_skip_provider(tmp_path,
     ] == []
 
 
+async def test_concurrent_thirtieth_round_calls_provider_only_once(tmp_path):
+    class BlockingProvider:
+        def __init__(self):
+            self.requests = []
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            self.started.set()
+            await self.release.wait()
+            return ModelResponse(text="Final reply.")
+
+    provider = BlockingProvider()
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    for index in range(29):
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="user",
+            text=f"user-{index}",
+            now=NOW + timedelta(seconds=index),
+        )
+        messages.append(
+            table_id=table.id,
+            seat_id=seat.id,
+            role="assistant",
+            text=f"assistant-{index}",
+            now=NOW + timedelta(seconds=index, microseconds=1),
+        )
+
+    first = asyncio.create_task(service.send(game.host_id, table.id, "First.", now=NOW))
+    await asyncio.wait_for(provider.started.wait(), timeout=1)
+    second = asyncio.create_task(service.send(game.host_id, table.id, "Second.", now=NOW))
+    await asyncio.sleep(0)
+    calls_before_release = len(provider.requests)
+    provider.release.set()
+    outcomes = await asyncio.gather(first, second, return_exceptions=True)
+
+    assert calls_before_release == 1
+    assert len(provider.requests) == 1
+    assert sum(not isinstance(outcome, Exception) for outcome in outcomes) == 1
+    assert sum(
+        isinstance(outcome, TableError) and outcome.reason == "card_assist_exhausted"
+        for outcome in outcomes
+    ) == 1
+    assert messages.count_user_for_seat(seat.id) == 30
+
+
 def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path):
     game, table, _, messages, _, _ = _service(tmp_path)
     seat = game.seats.get_by_player(table.id, game.host_id)
@@ -1436,6 +1494,61 @@ def test_atomic_exchange_does_not_exceed_thirty_concurrent_user_rounds(tmp_path)
     assert sum(not isinstance(outcome, str) for outcome in outcomes) == 1
     assert "card_assist_exhausted" in outcomes
     assert messages.count_user_for_seat(seat.id) == 30
+
+
+def test_atomic_exchange_rejects_oversized_card_draft_at_storage_boundary(tmp_path):
+    game, table, _, messages, _, _ = _service(tmp_path)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with pytest.raises(ValueError, match="card_sheet_too_large"):
+        messages.append_exchange(
+            table_id=table.id,
+            seat_id=seat.id,
+            player_account_id=game.host_id,
+            user_text="Store this.",
+            assistant_text="Stored.",
+            card_draft={"blob": "x" * 70_000},
+            expected_card_id=seat.card_id,
+            expected_source_node_id=seat.source_node_id,
+            expected_working_rule_version_ref=seat.working_rule_version_ref,
+            expected_working_context_revision=seat.working_context_revision,
+            now=NOW,
+        )
+
+    assert messages.list_for_seat(seat.id) == []
+    assert game.seats.get(seat.id).card_draft is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        ModelResponse(text="x" * 32_001),
+        ModelResponse(
+            text="Save the oversized draft.",
+            tool_calls=[
+                ModelToolCall(
+                    id="oversized",
+                    name="save_card_draft",
+                    arguments={"sheet": {"blob": "x" * 70_000}},
+                )
+            ],
+        ),
+    ],
+)
+async def test_oversized_assist_response_leaves_no_messages_or_draft(
+    tmp_path,
+    response,
+):
+    provider = SequentialProvider(responses_by_purpose={"card-assist": [response]})
+    game, table, _, messages, _, service = _service(tmp_path, provider)
+    seat = game.seats.get_by_player(table.id, game.host_id)
+
+    with pytest.raises(TableError, match="card_assist_unavailable"):
+        await service.send(game.host_id, table.id, "Keep this bounded.", now=NOW)
+
+    assert len(provider.requests) == 1
+    assert messages.list_for_seat(seat.id) == []
+    assert game.seats.get(seat.id).card_draft is None
 
 
 @pytest.mark.parametrize(

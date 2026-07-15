@@ -3,7 +3,7 @@ import json
 import logging
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import text as sql_text
@@ -15,6 +15,7 @@ from trpg_service.ai.providers.base import (
     ModelResponse,
     ModelToolSpec,
 )
+from trpg_service.domain.card_sheet import validate_card_sheet_size
 from trpg_service.storage.cards import (
     CARD_ASSIST_MAX_USER_ROUNDS,
     CardAssistMessageStore,
@@ -42,6 +43,8 @@ CARD_ASSIST_CURRENT_SHEET_MAX_CHARS = 65_536
 CARD_ASSIST_SCENARIO_NAME_MAX_CHARS = 200
 CARD_ASSIST_REQUEST_MAX_CHARS = 122_000
 CARD_ASSIST_JSON_PREVIEW_MAX_DEPTH = 32
+CARD_ASSIST_MAX_OUTPUT_TOKENS = 4_096
+CARD_ASSIST_RESPONSE_MAX_CHARS = 32_000
 CARD_FITNESS_MAX_OUTPUT_TOKENS = 768
 CARD_FITNESS_RESPONSE_MAX_CHARS = 4_096
 CARD_FITNESS_MAX_ISSUES = 8
@@ -117,6 +120,12 @@ class _CardFitnessFailure(ValueError):
         self.reason = reason
 
 
+@dataclass
+class _SeatAssistLock:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
 @dataclass(frozen=True)
 class CardAssistService:
     provider: ModelProvider
@@ -124,6 +133,12 @@ class CardAssistService:
     messages: CardAssistMessageStore
     content_entries: ContentEntryStore
     audits: PlayTableAuditStore
+    _assist_locks: dict[str, _SeatAssistLock] = field(
+        default_factory=dict,
+        init=False,
+        compare=False,
+        repr=False,
+    )
 
     def override_fitness(
         self,
@@ -317,7 +332,7 @@ class CardAssistService:
         now: datetime,
         adaptation_context: CardAssistAdaptationContext | None = None,
     ) -> CardAssistReply:
-        table, seat = self._available_seat(player_account_id, table_id)
+        _, seat = self._available_seat(player_account_id, table_id)
         if adaptation_context is not None and not self._matches_adaptation_context(
             seat,
             adaptation_context,
@@ -327,6 +342,36 @@ class CardAssistService:
             raise TableError("invalid_card_assist_message")
         if len(text) > CARD_ASSIST_USER_MESSAGE_MAX_CHARS:
             raise TableError("card_assist_message_too_large")
+        if self.messages.count_user_for_seat(seat.id) >= CARD_ASSIST_MAX_USER_ROUNDS:
+            raise TableError("card_assist_exhausted")
+        seat_lock = self._claim_assist_lock(seat.id)
+        try:
+            async with seat_lock.lock:
+                return await self._send_locked(
+                    player_account_id,
+                    table_id,
+                    text,
+                    now=now,
+                    adaptation_context=adaptation_context,
+                )
+        finally:
+            self._release_assist_lock(seat.id, seat_lock)
+
+    async def _send_locked(
+        self,
+        player_account_id: str,
+        table_id: str,
+        text: str,
+        *,
+        now: datetime,
+        adaptation_context: CardAssistAdaptationContext | None,
+    ) -> CardAssistReply:
+        table, seat = self._available_seat(player_account_id, table_id)
+        if adaptation_context is not None and not self._matches_adaptation_context(
+            seat,
+            adaptation_context,
+        ):
+            raise TableError("card_adaptation_context_changed")
         if self.messages.count_user_for_seat(seat.id) >= CARD_ASSIST_MAX_USER_ROUNDS:
             raise TableError("card_assist_exhausted")
         request = ModelRequest(
@@ -347,6 +392,7 @@ class CardAssistService:
             },
             tools=[_SAVE_DRAFT_TOOL],
             tool_choice="auto",
+            max_output_tokens=CARD_ASSIST_MAX_OUTPUT_TOKENS,
         )
         try:
             response = await self.provider.complete(request)
@@ -403,6 +449,19 @@ class CardAssistService:
             text=assistant_message.text,
             card_draft=deepcopy(_seat_card_sheet(stored_seat)),
         )
+
+    def _claim_assist_lock(self, seat_id: str) -> _SeatAssistLock:
+        seat_lock = self._assist_locks.get(seat_id)
+        if seat_lock is None:
+            seat_lock = _SeatAssistLock()
+            self._assist_locks[seat_id] = seat_lock
+        seat_lock.users += 1
+        return seat_lock
+
+    def _release_assist_lock(self, seat_id: str, seat_lock: _SeatAssistLock) -> None:
+        seat_lock.users -= 1
+        if seat_lock.users == 0 and self._assist_locks.get(seat_id) is seat_lock:
+            self._assist_locks.pop(seat_id, None)
 
     def history(
         self,
@@ -591,6 +650,8 @@ def _seat_card_sheet(seat: PlayTableSeatRecord) -> dict | None:
 def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:
     if not isinstance(response.text, str):
         raise ValueError("invalid_card_assist_response")
+    if len(response.text) > CARD_ASSIST_RESPONSE_MAX_CHARS:
+        raise ValueError("invalid_card_assist_response")
     if not response.tool_calls:
         if not response.text.strip():
             raise ValueError("empty_card_assist_response")
@@ -602,6 +663,7 @@ def _content_from_response(response: ModelResponse) -> tuple[str, dict | None]:
         raise ValueError("invalid_card_assist_tool_call")
     if set(call.arguments) != {"sheet"} or not isinstance(call.arguments["sheet"], dict):
         raise ValueError("invalid_card_assist_tool_arguments")
+    validate_card_sheet_size(call.arguments["sheet"])
     assistant_text = response.text if response.text.strip() else CARD_ASSIST_DRAFT_SAVED
     return assistant_text, deepcopy(call.arguments["sheet"])
 
