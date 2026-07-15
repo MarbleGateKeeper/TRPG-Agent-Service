@@ -15,6 +15,14 @@ const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.met
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
+function componentFunction(name) {
+  const marker = `  async function ${name}`;
+  const start = tablesSource.indexOf(marker);
+  assert.notEqual(start, -1, `${name} must exist`);
+  const next = tablesSource.indexOf("\n  async function ", start + marker.length);
+  return tablesSource.slice(start, next === -1 ? tablesSource.length : next);
+}
+
 test("preparation source exposes the node workflow and synchronous assist", () => {
   for (const operation of ["usableNodes", "enterWithNode", "updateWorkingCopy", "upgradeOptions", "adapt", "cardAssistHistory", "sendCardAssist", "saveSafety", "forkCard"]) {
     assert.match(apiSource, new RegExp(`function ${operation}`));
@@ -62,4 +70,31 @@ test("platform TSX sources contain no hardcoded CJK text", () => {
   for (const file of files) {
     assert.doesNotMatch(readFileSync(join(platformPath, file), "utf8"), HARDCODED_CJK, file);
   }
+});
+
+test("preparation auxiliary reads preserve session and error boundaries", () => {
+  const migrationSource = componentFunction("loadMigration");
+  assert.match(migrationSource, /if \(sessionLost\(cause\)\)[\s\S]*onLoggedOut\(\)/);
+
+  for (const name of ["proposeAdaptation", "sendAssist"]) {
+    assert.doesNotMatch(componentFunction(name), /cardAssistHistory/);
+  }
+});
+
+test("assistant draft editor controls the working-copy draft it updates", () => {
+  assert.match(
+    tablesSource,
+    /copy\.assistDraft[\s\S]*onChange=\{\(event\) => setWorkingDraft\(event\.target\.value\)\}[\s\S]*value=\{workingDraft\}/,
+  );
+});
+
+test("adaptation choices are scoped to the current working-copy context", () => {
+  assert.match(tablesSource, /const adaptationContextKey =/);
+  assert.match(tablesSource, /workingCopy\?\.sourceNodeId/);
+  assert.match(tablesSource, /workingCopy\?\.contextRevision/);
+  assert.match(
+    tablesSource,
+    /useEffect\(\(\) => \{[\s\S]*setTargetVersionId\(""\)[\s\S]*setMigrationSteps\(\[\]\)[\s\S]*\}, \[adaptationContextKey\]\)/,
+  );
+  assert.match(componentFunction("loadMigration"), /adaptationContextKeyRef\.current/);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, DoorOpen, GitFork, Save, Send, Sparkles, UserRoundCheck, X } from "lucide-react";
 
 import {
@@ -50,6 +50,14 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [targetVersionId, setTargetVersionId] = useState("");
   const [migrationSteps, setMigrationSteps] = useState<Array<{ version: number; migrationNotes: string | null }>>([]);
   const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
+  const adaptationContextKey = [
+    tableId ?? "",
+    preparation?.workingCopy?.sourceNodeId ?? "",
+    preparation?.workingCopy?.contextRevision ?? "",
+  ].join(":");
+  const adaptationContextKeyRef = useRef(adaptationContextKey);
+  const migrationRequestRef = useRef(0);
+  adaptationContextKeyRef.current = adaptationContextKey;
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -125,6 +133,12 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     void load();
   }, [tableId, reloadToken]);
 
+  useEffect(() => {
+    migrationRequestRef.current += 1;
+    setTargetVersionId("");
+    setMigrationSteps([]);
+  }, [adaptationContextKey]);
+
   async function run(operation: () => Promise<unknown>): Promise<boolean> {
     if (busy) {
       return false;
@@ -199,11 +213,20 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
 
   async function loadMigration(target: string) {
     setTargetVersionId(target);
-    if (!tableId || !target) { setMigrationSteps([]); return; }
+    setMigrationSteps([]);
+    const requestId = ++migrationRequestRef.current;
+    const requestContextKey = adaptationContextKeyRef.current;
+    if (!tableId || !target) return;
     try {
       const options = await platformTables.upgradeOptions(tableId, target);
+      if (requestId !== migrationRequestRef.current || requestContextKey !== adaptationContextKeyRef.current) return;
       setMigrationSteps(options.migrationChain?.steps ?? []);
     } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      if (requestId !== migrationRequestRef.current || requestContextKey !== adaptationContextKeyRef.current) return;
       setError(failureCopy(cause));
     }
   }
@@ -211,15 +234,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   async function proposeAdaptation() {
     const workingCopy = preparation?.workingCopy;
     if (!tableId || !targetVersionId || !workingCopy) return;
-    if (await run(() => platformTables.sendCardAssist(tableId, copy.adaptationPrompt, { targetVersionId, expectedRevision: workingCopy.revision }))) {
-      const history = await platformTables.cardAssistHistory(tableId);
-      setAssistMessages(history.messages);
-      if (history.cardDraft) {
-        const draft = JSON.stringify(history.cardDraft, null, 2);
-        setWorkingDraft(draft);
-        setAssistDraft(draft);
-      }
-    }
+    await run(() => platformTables.sendCardAssist(tableId, copy.adaptationPrompt, { targetVersionId, expectedRevision: workingCopy.revision }));
   }
 
   async function confirmAdaptation() {
@@ -240,9 +255,6 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     if (!tableId || !text) return;
     if (await run(() => platformTables.sendCardAssist(tableId, text))) {
       setAssistInput("");
-      const history = await platformTables.cardAssistHistory(tableId);
-      setAssistMessages(history.messages);
-      setAssistDraft(history.cardDraft ? JSON.stringify(history.cardDraft, null, 2) : "");
     }
   }
 
@@ -341,7 +353,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               <h2>{copy.cardAssistTitle}</h2>
               <div className="platform-assist-history">{assistMessages.map((message) => <p key={message.id} data-role={message.role}><strong>{message.role === "user" ? copy.youLabel : copy.assistantLabel}</strong>{message.text}</p>)}</div>
               <form onSubmit={sendAssist}><label className="platform-field"><span>{copy.cardAssistInput}</span><textarea disabled={busy} onChange={(event) => setAssistInput(event.target.value)} rows={3} value={assistInput} /></label><button className="platform-secondary-button" disabled={busy || !assistInput.trim()} type="submit"><Send aria-hidden="true" size={16} />{copy.sendCardAssist}</button></form>
-              {assistDraft ? <label className="platform-field"><span>{copy.assistDraft}</span><textarea disabled={busy} onChange={(event) => setWorkingDraft(event.target.value)} rows={8} value={assistDraft} /></label> : null}
+              {assistDraft ? <label className="platform-field"><span>{copy.assistDraft}</span><textarea disabled={busy} onChange={(event) => setWorkingDraft(event.target.value)} rows={8} value={workingDraft} /></label> : null}
             </article>
             <article className="platform-table-card platform-form">
               <h2>{copy.safetyTitle}</h2>
