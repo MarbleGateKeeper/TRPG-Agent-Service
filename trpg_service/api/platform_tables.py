@@ -424,6 +424,7 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
 
 def _working_copy_payload(
     request: Request,
+    table: PlayTableRecord,
     seat: PlayTableSeatRecord,
     *,
     source=None,
@@ -432,6 +433,7 @@ def _working_copy_payload(
         return None
     if source is None:
         source = request.app.state.card_node_store.get(seat.source_node_id)
+    _prime_node_payloads(request, table, [source])
     return {
         "cardId": seat.card_id,
         "sourceNodeId": seat.source_node_id,
@@ -553,7 +555,7 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
             )
             for item in usable_nodes
         ],
-        "workingCopy": _working_copy_payload(request, seat, source=source),
+        "workingCopy": _working_copy_payload(request, table, seat, source=source),
     }
 
 
@@ -587,7 +589,7 @@ def enter_with_node(
     request: Request,
     account: PlatformAccount,
 ):
-    _participant_seat(request, table_id, account.id)
+    table, _ = _participant_seat(request, table_id, account.id)
     try:
         seat = request.app.state.card_service.enter_with_node(
             account.id,
@@ -599,7 +601,7 @@ def enter_with_node(
         _raise_table_http_error(error)
     return {
         "seat": _seat_payload(request, seat),
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, table, seat),
     }
 
 
@@ -611,7 +613,7 @@ def read_working_copy(table_id: str, request: Request, account: PlatformAccount)
     return {
         "table": _table_payload(request, table),
         "seat": _seat_payload(request, seat),
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, table, seat),
     }
 
 
@@ -622,7 +624,7 @@ def update_working_copy(
     request: Request,
     account: PlatformAccount,
 ):
-    _, current = _participant_seat(request, table_id, account.id)
+    table, current = _participant_seat(request, table_id, account.id)
     if current.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
     try:
@@ -637,7 +639,7 @@ def update_working_copy(
         _raise_table_http_error(error)
     return {
         "seat": _seat_payload(request, seat),
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, table, seat),
     }
 
 
@@ -686,7 +688,7 @@ def adapt_working_copy(
     request: Request,
     account: PlatformAccount,
 ):
-    _, current = _participant_seat(request, table_id, account.id)
+    table, current = _participant_seat(request, table_id, account.id)
     if current.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
     if current.card_id is None:
@@ -711,7 +713,7 @@ def adapt_working_copy(
         _raise_table_http_error(error)
     return {
         "seat": _seat_payload(request, seat),
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, table, seat),
         "targetVersion": _package_version_payload(request, payload.target_version_id),
         "migrationChain": chain,
     }
@@ -724,7 +726,7 @@ def upgrade_card(
     request: Request,
     account: PlatformAccount,
 ):
-    _, current = _participant_seat(request, table_id, account.id)
+    table, current = _participant_seat(request, table_id, account.id)
     if current.invite_status != "accepted":
         raise HTTPException(status_code=400, detail="invite_not_accepted")
     try:
@@ -747,7 +749,7 @@ def upgrade_card(
         _raise_table_http_error(error)
     return {
         "seat": _seat_payload(request, seat),
-        "workingCopy": _working_copy_payload(request, seat),
+        "workingCopy": _working_copy_payload(request, table, seat),
         "targetVersion": _package_version_payload(request, payload.target_version_id),
         "migrationChain": chain,
     }

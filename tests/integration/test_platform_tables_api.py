@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from starlette.requests import Request
@@ -1127,6 +1128,186 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
                 baseline_count,
                 expanded_count,
             )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "read-working-copy",
+        "enter-with-node",
+        "save-working-copy",
+        "adapt-working-copy",
+        "upgrade-card",
+    ],
+)
+def test_working_copy_responses_batch_source_version_spectrum_queries(
+    tmp_path,
+    operation,
+):
+    setup = _setup(tmp_path, min_players=1)
+    app = setup["app"]
+    client = setup["host_client"]
+    baseline_scenario_version = app.state.library_service.scenarios.get_version(
+        setup["table"].scenario_version_id
+    )
+    assert baseline_scenario_version is not None
+
+    expanded_rule_versions = []
+    expanded_background_versions = []
+    for index in range(6):
+        _, rule_version = _publish_package(
+            setup,
+            f"Working Copy History Rule {index + 1}",
+            "rule",
+            False,
+            10 + index * 4,
+        )
+        _, background_version = _publish_package(
+            setup,
+            f"Working Copy History Overlay {index + 1}",
+            "background",
+            True,
+            12 + index * 4,
+        )
+        expanded_rule_versions.append(rule_version)
+        expanded_background_versions.append(background_version)
+    _, base_background_version = _publish_package(
+        setup,
+        "Working Copy History Base",
+        "background",
+        False,
+        40,
+    )
+    expanded_scenario_version = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        setup["scenario"].id,
+        rule_stack=[
+            setup["rule_v1"].id,
+            *[version.id for version in expanded_rule_versions],
+        ],
+        background_stack=[
+            *[version.id for version in expanded_background_versions],
+            base_background_version.id,
+        ],
+        min_players=1,
+        max_players=4,
+        artifact_id=None,
+        migration_notes="Expanded working-copy source spectrum.",
+        now=NOW + timedelta(minutes=50),
+    )
+    baseline_card = app.state.card_service.create_card(
+        setup["host"].id,
+        series_id=setup["series"].id,
+        name="Baseline Working Copy",
+        sheet={"resolve": 1},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW + timedelta(minutes=51),
+        source_scenario_version_id=baseline_scenario_version.id,
+    )
+    expanded_card = app.state.card_service.create_card(
+        setup["host"].id,
+        series_id=setup["series"].id,
+        name="Expanded Working Copy",
+        sheet={"resolve": 2},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW + timedelta(minutes=52),
+        source_scenario_version_id=expanded_scenario_version.id,
+    )
+    current_scenario_version = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        setup["scenario"].id,
+        rule_stack=[setup["rule_v1"].id, setup["rule_v2"].id],
+        background_stack=[],
+        min_players=1,
+        max_players=4,
+        artifact_id=None,
+        migration_notes="Current compact spectrum.",
+        now=NOW + timedelta(minutes=53),
+    )
+
+    cases = []
+    for index, card in enumerate((baseline_card, expanded_card)):
+        table = app.state.table_service.open_table(
+            setup["host"].id,
+            "81001",
+            setup["scenario"].share_code,
+            now=NOW + timedelta(minutes=54 + index),
+        )
+        assert table.scenario_version_id == current_scenario_version.id
+        [source_node] = app.state.card_node_store.tree_for_card(card.id)
+        cases.append((table, card, source_node))
+
+    def request_working_copy(table, card, source_node):
+        if operation == "enter-with-node":
+            return client.post(
+                f"/platform/api/tables/{table.id}/enter-with-node",
+                json={"nodeId": source_node.id},
+            )
+        seat = app.state.card_service.enter_with_node(
+            setup["host"].id,
+            table.id,
+            source_node.id,
+            now=NOW + timedelta(hours=1),
+        )
+        if operation == "read-working-copy":
+            return client.get(f"/platform/api/tables/{table.id}/working-copy")
+        if operation == "save-working-copy":
+            return client.post(
+                f"/platform/api/tables/{table.id}/working-copy",
+                json={
+                    "sheet": {"resolve": 3},
+                    "expectedRevision": seat.working_revision,
+                },
+            )
+        payload = {
+            "sheet": {"resolve": 4},
+            "targetVersionId": setup["rule_v2"].id,
+            "expectedRevision": seat.working_revision,
+        }
+        if operation == "upgrade-card":
+            payload["cardId"] = card.id
+            return client.post(
+                f"/platform/api/tables/{table.id}/upgrade-card",
+                json=payload,
+            )
+        return client.post(
+            f"/platform/api/tables/{table.id}/adapt",
+            json=payload,
+        )
+
+    profiles = []
+    responses = []
+    for table, card, source_node in cases:
+        with _select_statements(app.state.engine) as statements:
+            response = request_working_copy(table, card, source_node)
+        assert response.status_code == 200
+        profiles.append(statements)
+        responses.append(response.json())
+
+    baseline_response, expanded_response = responses
+    assert len(
+        baseline_response["workingCopy"]["sourceNode"]["versionSpectrum"]["ruleStack"]
+    ) == 1
+    assert len(
+        expanded_response["workingCopy"]["sourceNode"]["versionSpectrum"]["ruleStack"]
+    ) == 1 + len(expanded_rule_versions)
+    assert len(
+        expanded_response["workingCopy"]["sourceNode"]["versionSpectrum"][
+            "backgroundStack"
+        ]
+    ) == 1 + len(expanded_background_versions)
+
+    baseline_profile, expanded_profile = profiles
+    for table_name in ("content_package_versions", "content_packages"):
+        baseline_count = _table_select_count(baseline_profile, table_name)
+        expanded_count = _table_select_count(expanded_profile, table_name)
+        assert baseline_count > 0, (operation, table_name, baseline_profile)
+        assert expanded_count <= baseline_count + 1, (
+            operation,
+            table_name,
+            baseline_count,
+            expanded_count,
+        )
 
 
 def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):
