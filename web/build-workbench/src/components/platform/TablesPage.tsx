@@ -83,6 +83,14 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     return copy.actionFailed;
   }
 
+  function applyAssistDraft(cardDraft: Record<string, unknown> | null) {
+    const serialized = cardDraft ? JSON.stringify(cardDraft, null, 2) : "";
+    setAssistDraft(serialized);
+    if (cardDraft) {
+      setWorkingDraft(serialized);
+    }
+  }
+
   async function load() {
     try {
       const preparationRequest = tableId
@@ -106,7 +114,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       if (nextPreparation?.seat.inviteStatus === "accepted") {
         const [history, safety] = await Promise.all([platformTables.cardAssistHistory(tableId || ""), platformTables.readSafety(tableId || "")]);
         setAssistMessages(history.messages);
-        setAssistDraft(history.cardDraft ? JSON.stringify(history.cardDraft, null, 2) : "");
+        applyAssistDraft(history.cardDraft);
         setSafetyText(safety.text || "");
       } else {
         setAssistMessages([]);
@@ -234,7 +242,10 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   async function proposeAdaptation() {
     const workingCopy = preparation?.workingCopy;
     if (!tableId || !targetVersionId || !workingCopy) return;
-    await run(() => platformTables.sendCardAssist(tableId, copy.adaptationPrompt, { targetVersionId, expectedRevision: workingCopy.revision }));
+    await run(async () => {
+      const result = await platformTables.sendCardAssist(tableId, copy.adaptationPrompt, { targetVersionId, expectedRevision: workingCopy.revision });
+      applyAssistDraft(result.cardDraft);
+    });
   }
 
   async function confirmAdaptation() {
@@ -253,7 +264,10 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     event.preventDefault();
     const text = assistInput.trim();
     if (!tableId || !text) return;
-    if (await run(() => platformTables.sendCardAssist(tableId, text))) {
+    if (await run(async () => {
+      const result = await platformTables.sendCardAssist(tableId, text);
+      applyAssistDraft(result.cardDraft);
+    })) {
       setAssistInput("");
     }
   }

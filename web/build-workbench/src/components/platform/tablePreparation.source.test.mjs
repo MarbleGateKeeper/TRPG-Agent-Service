@@ -88,6 +88,22 @@ test("assistant draft editor controls the working-copy draft it updates", () => 
   );
 });
 
+test("assistant drafts hydrate the working-copy editor used for adaptation", () => {
+  const helperStart = tablesSource.indexOf("  function applyAssistDraft");
+  assert.notEqual(helperStart, -1, "applyAssistDraft must exist");
+  const helperEnd = tablesSource.indexOf("\n  async function load", helperStart);
+  assert.notEqual(helperEnd, -1, "applyAssistDraft must end before load");
+  const helperSource = tablesSource.slice(helperStart, helperEnd);
+  assert.match(
+    helperSource,
+    /setAssistDraft[\s\S]*setWorkingDraft/,
+  );
+  assert.match(componentFunction("load"), /applyAssistDraft\(history\.cardDraft\)/);
+  assert.match(componentFunction("proposeAdaptation"), /applyAssistDraft\(result\.cardDraft\)/);
+  assert.match(componentFunction("sendAssist"), /applyAssistDraft\(result\.cardDraft\)/);
+  assert.match(componentFunction("confirmAdaptation"), /JSON\.parse\(workingDraft\)/);
+});
+
 test("adaptation choices are scoped to the current working-copy context", () => {
   assert.match(tablesSource, /const adaptationContextKey =/);
   assert.match(tablesSource, /workingCopy\?\.sourceNodeId/);
