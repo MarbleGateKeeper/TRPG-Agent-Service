@@ -880,6 +880,55 @@ def test_corrupt_registry_before_typed_item_owner_still_fails_open(tmp_path):
     }
 
 
+def test_corrupt_registry_fail_open_does_not_skip_later_unknown_references(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    alternate = game.library.create_content_package(
+        game.author_id,
+        name="Valid Later Rules",
+        kind="rule",
+        overlay=False,
+        series_id=game.series_id,
+        now=NOW,
+    )
+    alternate_version = game.library.publish_content_package_version(
+        game.author_id,
+        alternate.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    _persist_document(
+        game,
+        game.rule_v1_id,
+        "content/careers.json",
+        {"watcher": {"id": "career.watcher", "type": "career", "rank": 1}},
+    )
+    _persist_registry(
+        game,
+        game.rule_v1_id,
+        {"shape": {}},
+        content_schema_ref="../corrupt.json",
+    )
+    _persist_registry(game, alternate_version.id, {"shape": {}})
+    table = _open_single_player_table(
+        game,
+        rule_stack=[game.rule_v1_id, alternate_version.id],
+    )
+
+    with pytest.raises(ValueError, match="card_content_type_unknown"):
+        _validate(
+            game,
+            {
+                "mechanics": [
+                    {"contentRef": "career.watcher", "params": {}},
+                    {"contentRef": "career.not-installed", "params": {}},
+                ]
+            },
+            [game.rule_v1_id, alternate_version.id],
+            table_id=table.id,
+        )
+
+
 def test_first_valid_owner_is_not_bypassed_by_a_later_corrupt_registry(tmp_path):
     game = _game(tmp_path, min_players=1)
     alternate = game.library.create_content_package(

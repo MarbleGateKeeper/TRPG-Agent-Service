@@ -70,76 +70,61 @@ class CardMechanicsValidator:
             (version_id, _registry_for_version(rows_by_version[version_id]))
             for version_id in rule_stack
         ]
+        audited_registry_errors: set[tuple[str, str]] = set()
+
+        def audit_registry_error(version_id: str, reason: str) -> None:
+            key = (version_id, reason)
+            if key in audited_registry_errors:
+                return
+            self.audits.append(
+                session,
+                table_id=table_id,
+                seat_id=seat_id,
+                kind="card_registry_invalid",
+                payload={
+                    "ruleVersionId": version_id,
+                    "reason": reason,
+                },
+                now=now,
+            )
+            audited_registry_errors.add(key)
+
         if not any(isinstance(registry, _Registry) for _, registry in registries):
             for version_id, registry in registries:
                 if not isinstance(registry, _CorruptRegistry):
                     continue
-                self.audits.append(
-                    session,
-                    table_id=table_id,
-                    seat_id=seat_id,
-                    kind="card_registry_invalid",
-                    payload={
-                        "ruleVersionId": version_id,
-                        "reason": registry.reason,
-                    },
-                    now=now,
-                )
+                audit_registry_error(version_id, registry.reason)
             return
 
         for content_ref in content_refs:
             item = _resolve_content_item(content_ref, rule_stack, rows_by_version)
             content_type = item.get("type")
             declaration_found = False
+            validation_failed_open = False
             for version_id, registry in registries:
                 if isinstance(registry, _CorruptRegistry):
-                    self.audits.append(
-                        session,
-                        table_id=table_id,
-                        seat_id=seat_id,
-                        kind="card_registry_invalid",
-                        payload={
-                            "ruleVersionId": version_id,
-                            "reason": registry.reason,
-                        },
-                        now=now,
-                    )
-                    return
+                    audit_registry_error(version_id, registry.reason)
+                    validation_failed_open = True
+                    break
                 if registry is None or content_type not in registry.types:
                     continue
                 declaration = registry.types[content_type]
                 if not isinstance(declaration, dict):
-                    self.audits.append(
-                        session,
-                        table_id=table_id,
-                        seat_id=seat_id,
-                        kind="card_registry_invalid",
-                        payload={
-                            "ruleVersionId": version_id,
-                            "reason": "content_type_declaration_invalid",
-                        },
-                        now=now,
-                    )
-                    return
+                    audit_registry_error(version_id, "content_type_declaration_invalid")
+                    validation_failed_open = True
+                    break
                 declaration_found = True
                 try:
                     errors = _validate_item(item, declaration, registry.vocab)
                 except (AttributeError, TypeError, ValueError):
-                    self.audits.append(
-                        session,
-                        table_id=table_id,
-                        seat_id=seat_id,
-                        kind="card_registry_invalid",
-                        payload={
-                            "ruleVersionId": version_id,
-                            "reason": "content_type_declaration_invalid",
-                        },
-                        now=now,
-                    )
-                    return
+                    audit_registry_error(version_id, "content_type_declaration_invalid")
+                    validation_failed_open = True
+                    break
                 if errors:
                     raise CardMechanicsValidationError("card_sheet_invalid")
                 break
+            if validation_failed_open:
+                continue
             if not declaration_found:
                 raise CardMechanicsValidationError("card_content_type_unknown")
 
