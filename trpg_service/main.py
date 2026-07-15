@@ -23,6 +23,7 @@ from trpg_service.api import (
     platform_accounts,
     platform_admin,
     platform_author,
+    platform_cards,
     platform_library,
     platform_tables,
     runs,
@@ -446,6 +447,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(platform_accounts.router)
     app.include_router(platform_admin.router)
     app.include_router(platform_author.router)
+    app.include_router(platform_cards.router)
     app.include_router(platform_library.router)
     app.include_router(platform_tables.router)
     home.mount_frontend_assets(app)

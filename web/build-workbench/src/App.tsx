@@ -8,6 +8,7 @@ import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
 import AccountPage from "./components/platform/AccountPage";
 import AchievementsPage from "./components/platform/AchievementsPage";
+import CardLibraryPage from "./components/platform/CardLibraryPage";
 import CanonTreePage from "./components/platform/CanonTreePage";
 import LoginPage from "./components/platform/LoginPage";
 import TablesPage from "./components/platform/TablesPage";
@@ -102,15 +103,19 @@ function PlatformRoute() {
   const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
   const showSeries = auth.account.canCreate && seriesId !== null;
   const showTables = tablesMatch !== null;
+  const showCards = window.location.pathname === "/platform/cards";
   return (
     <div className="platform-shell">
       <nav aria-label={copy.nav.label} className="platform-nav">
         <a href="/platform">{copy.nav.account}</a>
         <a href="/platform/tables">{copy.nav.tables}</a>
+        <a href="/platform/cards">{copy.nav.cards}</a>
         {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
         {showSeries ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
       </nav>
-      {showTables ? (
+      {showCards ? (
+        <CardLibraryPage onLoggedOut={loggedOut} />
+      ) : showTables ? (
         <TablesPage tableId={tableId} onLoggedOut={loggedOut} />
       ) : showSeries ? (
         <div className="platform-series-detail">
