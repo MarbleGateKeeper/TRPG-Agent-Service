@@ -74,6 +74,7 @@ def _storage(tmp_path: Path):
     return {
         "engine": engine,
         "player": player,
+        "scenario_version": scenario_version,
         "table": table,
         "seat": seat,
         "seats": seats,
@@ -96,6 +97,7 @@ def test_creating_a_card_atomically_creates_a_deep_copied_root_node(tmp_path):
         rule_version_ref=None,
         forked_from=None,
         now=NOW + timedelta(minutes=2),
+        source_scenario_version_id=storage["scenario_version"].id,
     )
     sheet["stats"]["resolve"] = 99
     sheet["tags"].append("mutated")
@@ -108,6 +110,7 @@ def test_creating_a_card_atomically_creates_a_deep_copied_root_node(tmp_path):
     assert root.parent_id is None
     assert root.kind == "created"
     assert root.source_table_id is None
+    assert root.scenario_version_id == storage["scenario_version"].id
     assert root.sheet == {"stats": {"resolve": 4}, "tags": ["patient"]}
     assert root.rule_version_ref is None
     assert root.experience == []
@@ -193,8 +196,11 @@ def test_create_root_supports_legacy_identity_rows_and_rejects_duplicates(tmp_pa
         sheet={"role": "witness"},
         rule_version_ref=None,
         now=NOW,
+        source_scenario_version_id=storage["scenario_version"].id,
     )
-    assert nodes.get(root.id).id == root.id
+    stored_root = nodes.get(root.id)
+    assert stored_root.id == root.id
+    assert stored_root.scenario_version_id == storage["scenario_version"].id
 
     with pytest.raises(ValueError, match="card_root_exists"):
         nodes.create_root(
@@ -478,6 +484,7 @@ def test_card_node_and_seat_working_copy_schema(tmp_path):
         "parent_id",
         "sheet",
         "rule_version_ref",
+        "scenario_version_id",
         "kind",
         "source_table_id",
         "experience",
@@ -487,6 +494,7 @@ def test_card_node_and_seat_working_copy_schema(tmp_path):
     assert isinstance(node_columns["experience"]["type"], JSON)
     assert node_columns["parent_id"]["nullable"] is True
     assert node_columns["rule_version_ref"]["nullable"] is True
+    assert node_columns["scenario_version_id"]["nullable"] is True
     assert node_columns["source_table_id"]["nullable"] is True
     assert all(
         node_columns[name]["nullable"] is False
@@ -500,6 +508,7 @@ def test_card_node_and_seat_working_copy_schema(tmp_path):
         "card_id": "character_cards",
         "parent_id": "card_nodes",
         "rule_version_ref": "content_package_versions",
+        "scenario_version_id": "scenario_versions",
         "source_table_id": "play_tables",
     }
     kind_check = " ".join(
@@ -513,6 +522,10 @@ def test_card_node_and_seat_working_copy_schema(tmp_path):
     ]
     assert root_index["unique"] == 1
     assert "parent_id is null" in str(root_index["dialect_options"]["sqlite_where"]).lower()
+    scenario_version_index = {
+        index["name"]: index for index in inspector.get_indexes("card_nodes")
+    }["ix_card_nodes_scenario_version_id"]
+    assert scenario_version_index["column_names"] == ["scenario_version_id"]
 
     seat_columns = {column["name"]: column for column in inspector.get_columns("play_table_seats")}
     assert isinstance(seat_columns["source_node_id"]["type"], String)

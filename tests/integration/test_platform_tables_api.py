@@ -13,10 +13,10 @@ from starlette.requests import Request
 
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.api.platform_tables import _node_payload
+from trpg_service.api.platform_tables import _node_payload, _prime_node_payloads
 from trpg_service.config import Settings
 from trpg_service.main import create_app
-from trpg_service.storage.library import ContentPackageStore
+from trpg_service.storage.library import ContentPackageStore, ScenarioStore
 from trpg_service.tables.service import TableError
 
 NOW = datetime(2035, 6, 1, tzinfo=UTC)
@@ -769,6 +769,8 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
         setup["rule_v1"].package_id
     )
     expected_rule_version = _package_payload(setup["rule_v1"], rule_package)
+    assert root["scenarioVersionId"] is None
+    assert root["versionSpectrum"] is None
     assert root["ruleVersionRef"] == setup["rule_v1"].id
     assert root["ruleVersion"] == expected_rule_version
     entered = player_client.post(
@@ -804,38 +806,129 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
     assert detail.json()["versions"][0]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
 
 
-def test_node_payload_memoizes_rule_version_per_request(tmp_path, monkeypatch):
+def test_node_payload_batch_primes_source_spectra_and_reuses_request_cache(
+    tmp_path,
+    monkeypatch,
+):
     setup = _setup(tmp_path)
-    card = setup["app"].state.card_service.create_card(
+    app = setup["app"]
+    scenario_v1 = app.state.library_service.scenarios.get_version(
+        setup["table"].scenario_version_id
+    )
+    assert scenario_v1 is not None
+    background, background_v1 = _publish_package(
+        setup,
+        "Node Background",
+        "background",
+        False,
+        4,
+    )
+    scenario_v2 = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        setup["scenario"].id,
+        rule_stack=[setup["rule_v2"].id],
+        background_stack=[background_v1.id],
+        min_players=2,
+        max_players=4,
+        artifact_id=None,
+        migration_notes="Second node spectrum.",
+        now=NOW + timedelta(minutes=5),
+    )
+    first_card = app.state.card_service.create_card(
         setup["player"].id,
         series_id=setup["series"].id,
-        name="Cached Node Hero",
+        name="Historical Node Hero",
         sheet={"resolve": 2},
         rule_version_ref=setup["rule_v1"].id,
         now=NOW,
+        source_scenario_version_id=scenario_v1.id,
     )
-    [root] = setup["app"].state.card_node_store.tree_for_card(card.id)
-    calls = {"versions": 0, "packages": 0}
+    second_card = app.state.card_service.create_card(
+        setup["player"].id,
+        series_id=setup["series"].id,
+        name="Current Node Hero",
+        sheet={"resolve": 3},
+        rule_version_ref=setup["rule_v2"].id,
+        now=NOW + timedelta(minutes=1),
+        source_scenario_version_id=scenario_v2.id,
+    )
+    [first_root] = app.state.card_node_store.tree_for_card(first_card.id)
+    [second_root] = app.state.card_node_store.tree_for_card(second_card.id)
+    calls = {"scenarios": [], "versions": [], "packages": []}
+    original_scenario_versions_by_id = ScenarioStore.versions_by_id
     original_versions_by_id = ContentPackageStore.versions_by_id
     original_packages_by_id = ContentPackageStore.packages_by_id
 
+    def counted_scenario_versions_by_id(store, version_ids):
+        calls["scenarios"].append(list(version_ids))
+        return original_scenario_versions_by_id(store, version_ids)
+
     def counted_versions_by_id(store, version_ids):
-        calls["versions"] += 1
+        calls["versions"].append(list(version_ids))
         return original_versions_by_id(store, version_ids)
 
     def counted_packages_by_id(store, package_ids):
-        calls["packages"] += 1
+        calls["packages"].append(list(package_ids))
         return original_packages_by_id(store, package_ids)
 
+    monkeypatch.setattr(ScenarioStore, "versions_by_id", counted_scenario_versions_by_id)
     monkeypatch.setattr(ContentPackageStore, "versions_by_id", counted_versions_by_id)
     monkeypatch.setattr(ContentPackageStore, "packages_by_id", counted_packages_by_id)
-    request = Request({"type": "http", "app": setup["app"]})
+    request = Request({"type": "http", "app": app})
 
-    first = _node_payload(request, root, card=card)
-    second = _node_payload(request, root, card=card)
+    _prime_node_payloads(request, setup["table"], [first_root, second_root])
+    first = _node_payload(request, first_root, card=first_card)
+    second = _node_payload(request, second_root, card=second_card)
+    assert _node_payload(request, first_root, card=first_card) == first
+    assert _node_payload(request, second_root, card=second_card) == second
 
-    assert first["ruleVersion"] == second["ruleVersion"]
-    assert calls == {"versions": 1, "packages": 1}
+    assert first["scenarioVersionId"] == scenario_v1.id
+    assert first["versionSpectrum"] == {
+        "scenarioVersion": {
+            "id": scenario_v1.id,
+            "version": scenario_v1.version,
+            "migrationNotes": None,
+            "majorUpgrade": False,
+            "preservePrevious": False,
+        },
+        "ruleStack": [
+            _package_payload(
+                setup["rule_v1"],
+                app.state.library_service.content_packages.get(
+                    setup["rule_v1"].package_id
+                ),
+            )
+        ],
+        "backgroundStack": [],
+    }
+    assert second["scenarioVersionId"] == scenario_v2.id
+    assert second["versionSpectrum"] == {
+        "scenarioVersion": {
+            "id": scenario_v2.id,
+            "version": scenario_v2.version,
+            "migrationNotes": "Second node spectrum.",
+            "majorUpgrade": False,
+            "preservePrevious": False,
+        },
+        "ruleStack": [
+            _package_payload(
+                setup["rule_v2"],
+                app.state.library_service.content_packages.get(
+                    setup["rule_v2"].package_id
+                ),
+            )
+        ],
+        "backgroundStack": [_package_payload(background_v1, background)],
+    }
+    assert len(calls["scenarios"]) == 1
+    assert set(calls["scenarios"][0]) == {scenario_v1.id, scenario_v2.id}
+    assert len(calls["versions"]) == 1
+    assert set(calls["versions"][0]) == {
+        setup["rule_v1"].id,
+        setup["rule_v2"].id,
+        background_v1.id,
+    }
+    assert len(calls["packages"]) == 1
 
 
 def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(

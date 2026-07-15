@@ -239,6 +239,7 @@ export const workbenchCopy = {
       branchNode: "分支节点",
       nodeMetadataLabel,
       unboundRuleVersion: "未绑定规则版本",
+      versionSpectrumUnavailable: "未记录来源版本谱",
       needsAdaptation: "需要适配",
       derivedNode: "来自既有经历",
       enterWithNode: "用此节点入桌",

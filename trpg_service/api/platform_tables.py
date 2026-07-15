@@ -12,6 +12,7 @@ from trpg_service.storage.models import (
     CharacterCardRecord,
     PlayTableRecord,
     PlayTableSeatRecord,
+    ScenarioVersionRecord,
 )
 from trpg_service.tables.card_assist import (
     CardAssistAdaptationContext,
@@ -154,20 +155,36 @@ def _raise_table_http_error(error: TableError) -> None:
     raise HTTPException(status_code=400, detail=error.reason) from error
 
 
-def _table_payload(request: Request, table: PlayTableRecord) -> dict:
-    scenario = request.app.state.table_service.scenario_for_table(table)
-    version = request.app.state.table_service.scenario_version_for_table(table)
-    rule_stack = [_package_version_payload(request, version_id) for version_id in version.rule_stack]
-    background_stack = [
-        _package_version_payload(request, version_id) for version_id in version.background_stack
-    ]
-    scenario_version = {
+def _scenario_version_payload(version: ScenarioVersionRecord) -> dict:
+    return {
         "id": version.id,
         "version": version.version,
         "migrationNotes": version.migration_notes,
         "majorUpgrade": version.major_upgrade,
         "preservePrevious": version.preserve_previous,
     }
+
+
+def _version_spectrum_payload(request: Request, version: ScenarioVersionRecord) -> dict:
+    return {
+        "scenarioVersion": _scenario_version_payload(version),
+        "ruleStack": [
+            _package_version_payload(request, version_id) for version_id in version.rule_stack
+        ],
+        "backgroundStack": [
+            _package_version_payload(request, version_id)
+            for version_id in version.background_stack
+        ],
+    }
+
+
+def _table_payload(request: Request, table: PlayTableRecord) -> dict:
+    scenario = request.app.state.table_service.scenario_for_table(table)
+    version = request.app.state.table_service.scenario_version_for_table(table)
+    version_spectrum = _version_spectrum_payload(request, version)
+    scenario_version = version_spectrum["scenarioVersion"]
+    rule_stack = version_spectrum["ruleStack"]
+    background_stack = version_spectrum["backgroundStack"]
     return {
         "id": table.id,
         "groupId": table.group_id,
@@ -179,11 +196,7 @@ def _table_payload(request: Request, table: PlayTableRecord) -> dict:
         "backgroundStack": version.background_stack,
         "ruleStackPackages": rule_stack,
         "backgroundStackPackages": background_stack,
-        "versionSpectrum": {
-            "scenarioVersion": scenario_version,
-            "ruleStack": rule_stack,
-            "backgroundStack": background_stack,
-        },
+        "versionSpectrum": version_spectrum,
         "canonNodeId": table.canon_node_id,
         "hostAccountId": table.host_account_id,
         "hostPlays": table.host_plays,
@@ -257,6 +270,34 @@ def _card_payload(card: CharacterCardRecord) -> dict:
     }
 
 
+def _scenario_version_record(
+    request: Request,
+    version_id: str,
+) -> ScenarioVersionRecord | None:
+    cache = getattr(request.state, "_platform_scenario_versions", None)
+    if cache is None or version_id not in cache:
+        _prime_scenario_versions(request, [version_id])
+        cache = request.state._platform_scenario_versions
+    return cache[version_id]
+
+
+def _prime_scenario_versions(request: Request, version_ids: list[str]) -> None:
+    cache = getattr(request.state, "_platform_scenario_versions", None)
+    if cache is None:
+        cache = {}
+        request.state._platform_scenario_versions = cache
+    missing_ids = [
+        version_id
+        for version_id in dict.fromkeys(version_ids)
+        if version_id not in cache
+    ]
+    if not missing_ids:
+        return
+    versions = request.app.state.library_service.scenarios.versions_by_id(missing_ids)
+    for version_id in missing_ids:
+        cache[version_id] = versions.get(version_id)
+
+
 def _package_version_payload(request: Request, version_id: str) -> dict:
     cache = getattr(request.state, "_platform_package_version_payloads", None)
     if cache is None:
@@ -317,8 +358,20 @@ def _prime_node_payloads(request: Request, table: PlayTableRecord, nodes: list) 
     children_cache.update(
         request.app.state.card_node_store.children_by_parent(missing_node_ids)
     )
-    version = request.app.state.table_service.scenario_version_for_table(table)
-    version_ids = [*version.rule_stack, *version.background_stack]
+    scenario_version_ids = [table.scenario_version_id]
+    scenario_version_ids.extend(
+        node.scenario_version_id
+        for node in actual_nodes
+        if node.scenario_version_id is not None
+    )
+    _prime_scenario_versions(request, scenario_version_ids)
+    scenario_versions = request.state._platform_scenario_versions
+    version_ids = []
+    for scenario_version_id in dict.fromkeys(scenario_version_ids):
+        version = scenario_versions.get(scenario_version_id)
+        if version is not None:
+            version_ids.extend(version.rule_stack)
+            version_ids.extend(version.background_stack)
     version_ids.extend(
         node.rule_version_ref
         for node in actual_nodes
@@ -337,6 +390,11 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
         children = children_cache[node.id]
     else:
         children = request.app.state.card_node_store.children_of(node.id)
+    scenario_version = (
+        _scenario_version_record(request, node.scenario_version_id)
+        if node.scenario_version_id is not None
+        else None
+    )
     return {
         "id": node.id,
         "cardId": node.card_id,
@@ -345,9 +403,15 @@ def _node_payload(request: Request, node, *, needs_adaptation: bool = False, car
         "kind": node.kind,
         "sheet": node.sheet,
         "ruleVersionRef": node.rule_version_ref,
+        "scenarioVersionId": node.scenario_version_id,
         "ruleVersion": (
             _package_version_payload(request, node.rule_version_ref)
             if node.rule_version_ref is not None
+            else None
+        ),
+        "versionSpectrum": (
+            _version_spectrum_payload(request, scenario_version)
+            if scenario_version is not None
             else None
         ),
         "sourceTableId": node.source_table_id,
@@ -822,6 +886,7 @@ def fork_card(
             name=payload.name,
             sheet=payload.sheet,
             now=platform_now(request),
+            source_scenario_version_id=version.id,
         )
     except TableError as error:
         _raise_table_http_error(error)
@@ -850,6 +915,7 @@ def create_card(
             sheet=payload.sheet,
             rule_version_ref=payload.rule_version_ref,
             now=platform_now(request),
+            source_scenario_version_id=version.id,
         )
         assigned = request.app.state.card_service.assign_card(
             account.id,

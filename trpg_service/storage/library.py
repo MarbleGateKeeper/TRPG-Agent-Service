@@ -560,6 +560,27 @@ class ScenarioStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ScenarioVersionRecord, version_id))
 
+    def versions_by_id(
+        self,
+        version_ids: list[str],
+    ) -> dict[str, ScenarioVersionRecord]:
+        batches = unique_id_batches(version_ids)
+        if not batches:
+            return {}
+        records_by_id = {}
+        with session_scope(self.engine) as session:
+            for batch in batches:
+                records = list(
+                    session.scalars(
+                        select(ScenarioVersionRecord).where(
+                            ScenarioVersionRecord.id.in_(batch)
+                        )
+                    )
+                )
+                for record in records:
+                    records_by_id[record.id] = _detach(session, record)
+        return records_by_id
+
     def latest_version(self, scenario_id: str) -> ScenarioVersionRecord | None:
         with session_scope(self.engine) as session:
             record = session.scalar(

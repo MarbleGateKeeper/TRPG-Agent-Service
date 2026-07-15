@@ -616,6 +616,7 @@ def test_major_upgrade_adaptation_creates_one_retry_safe_parallel_fork(tmp_path)
     assert len(forks) == 1
     assert forks[0].parent_id == root.id
     assert forks[0].source_table_id == table.id
+    assert forks[0].scenario_version_id == table.scenario_version_id
     assert forks[0].sheet == {"edition": "new"}
     assert forks[0].rule_version_ref == target.id
     assert first.source_node_id == forks[0].id
@@ -954,6 +955,7 @@ def test_settle_card_node_creates_one_terminal_child_and_is_idempotent(tmp_path,
     assert first.parent_id == root.id
     assert first.kind == kind
     assert first.source_table_id == table.id
+    assert first.scenario_version_id == table.scenario_version_id
     assert first.sheet == {"resolve": 6}
     assert first.rule_version_ref == game.rule_v1_id
     assert first.experience == [{"summary": "Closed the gate."}]
@@ -1077,6 +1079,10 @@ def test_cancelling_preparation_does_not_create_a_memorial_node(tmp_path):
 def test_cross_series_fork_creates_a_new_tree_without_mutating_source_tree(tmp_path):
     game = _game(tmp_path, min_players=1)
     nodes = CardNodeStore(game.cards.engine)
+    scenario = game.library.scenarios.get_by_share_code(game.scenario_code)
+    assert scenario is not None
+    source_scenario_version = game.library.scenarios.latest_version(scenario.id)
+    assert source_scenario_version is not None
     source = game.cards_service.create_card(
         game.host_id,
         series_id=None,
@@ -1096,6 +1102,7 @@ def test_cross_series_fork_creates_a_new_tree_without_mutating_source_tree(tmp_p
         name="Forked Hero",
         sheet={"origin": "fork"},
         now=NOW + timedelta(minutes=1),
+        source_scenario_version_id=source_scenario_version.id,
     )
 
     fork_tree = nodes.tree_for_card(fork.id)
@@ -1104,6 +1111,7 @@ def test_cross_series_fork_creates_a_new_tree_without_mutating_source_tree(tmp_p
     assert fork_tree[0].parent_id is None
     assert fork_tree[0].kind == "created"
     assert fork_tree[0].sheet == {"origin": "fork"}
+    assert fork_tree[0].scenario_version_id == source_scenario_version.id
     assert [node.id for node in nodes.tree_for_card(source.id)] == source_tree_before
     assert nodes.get(source_root.id).sheet == {"origin": "source"}
 

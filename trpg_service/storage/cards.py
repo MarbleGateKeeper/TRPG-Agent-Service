@@ -95,6 +95,7 @@ class CharacterCardStore:
         rule_version_ref: str | None,
         forked_from: str | None,
         now: datetime,
+        source_scenario_version_id: str | None = None,
     ) -> CharacterCardRecord:
         record = CharacterCardRecord(
             owner_account_id=owner_account_id,
@@ -116,6 +117,7 @@ class CharacterCardStore:
                     parent_id=None,
                     sheet=deepcopy(sheet),
                     rule_version_ref=rule_version_ref,
+                    scenario_version_id=source_scenario_version_id,
                     kind="created",
                     source_table_id=None,
                     experience=[],
@@ -172,6 +174,7 @@ class CardNodeStore:
         sheet: dict,
         rule_version_ref: str | None,
         now: datetime,
+        source_scenario_version_id: str | None = None,
     ) -> CardNodeRecord:
         with session_scope(self.engine) as session:
             if session.get(CharacterCardRecord, card_id) is None:
@@ -189,6 +192,7 @@ class CardNodeStore:
                 parent_id=None,
                 sheet=deepcopy(sheet),
                 rule_version_ref=rule_version_ref,
+                scenario_version_id=source_scenario_version_id,
                 kind="created",
                 source_table_id=None,
                 experience=[],
@@ -468,6 +472,7 @@ class CardNodeStore:
                         parent_id=source.id,
                         sheet=deepcopy(sheet),
                         rule_version_ref=target_version_ref,
+                        scenario_version_id=table.scenario_version_id,
                         kind="major-fork",
                         source_table_id=table_id,
                         experience=[],
@@ -656,6 +661,7 @@ class CardNodeStore:
                 parent_id=seat.source_node_id,
                 sheet=deepcopy(seat.working_sheet),
                 rule_version_ref=seat.working_rule_version_ref,
+                scenario_version_id=table.scenario_version_id,
                 kind=kind,
                 source_table_id=seat.table_id,
                 experience=deepcopy(experience),

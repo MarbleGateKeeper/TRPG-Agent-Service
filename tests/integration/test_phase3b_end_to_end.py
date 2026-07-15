@@ -585,6 +585,7 @@ def _node_state(node) -> dict:
         "parentId": node.parent_id,
         "sheet": deepcopy(node.sheet),
         "ruleVersionRef": node.rule_version_ref,
+        "scenarioVersionId": node.scenario_version_id,
         "kind": node.kind,
         "sourceTableId": node.source_table_id,
         "experience": deepcopy(node.experience),
@@ -664,6 +665,7 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     )
     card_id = created["card"]["id"]
     original_root = app.state.card_node_store.tree_for_card(card_id)[0]
+    assert original_root.scenario_version_id == world["scenario_v1"].id
 
     library = app.state.library_service
     clock.now += timedelta(minutes=1)
@@ -725,6 +727,34 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         world["scenario"].share_code,
         now=clock.now + timedelta(minutes=1),
     )
+    expected_v1_spectrum = {
+        "scenarioVersion": {
+            "id": world["scenario_v1"].id,
+            "version": world["scenario_v1"].version,
+            "migrationNotes": None,
+            "majorUpgrade": False,
+            "preservePrevious": False,
+        },
+        "ruleStack": [_package_spectrum(world["rule_v1"], world["rules"])],
+        "backgroundStack": [],
+    }
+    expected_spectrum = {
+        "scenarioVersion": {
+            "id": scenario_v2.id,
+            "version": scenario_v2.version,
+            "migrationNotes": "Adopt the v2-v3 rules spectrum.",
+            "majorUpgrade": True,
+            "preservePrevious": True,
+        },
+        "ruleStack": [
+            _package_spectrum(rule_v2, world["rules"]),
+            _package_spectrum(rule_v3, world["rules"]),
+        ],
+        "backgroundStack": [
+            _package_spectrum(storm_overlay_v1, storm_overlay),
+            _package_spectrum(base_background_v1, base_background),
+        ],
+    }
     preparation = host_client.get(
         f"/platform/api/tables/{upgraded_table.id}/preparation"
     )
@@ -736,6 +766,9 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         if node["id"] == original_root.id
     )
     assert usable_root["needsAdaptation"] is True
+    assert usable_root["scenarioVersionId"] == world["scenario_v1"].id
+    _assert_complete_spectrum(usable_root["versionSpectrum"], expected_v1_spectrum)
+    assert usable_root["versionSpectrum"] != preparation.json()["table"]["versionSpectrum"]
     assert usable_root["ruleVersion"] == _package_spectrum(
         world["rule_v1"],
         world["rules"],
@@ -920,6 +953,11 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     major_working_copy = major_adapt.json()["workingCopy"]
     assert major_working_copy["ruleVersionRef"] == rule_v2.id
     assert major_working_copy["sourceNode"]["kind"] == "major-fork"
+    assert major_working_copy["sourceNode"]["scenarioVersionId"] == scenario_v2.id
+    _assert_complete_spectrum(
+        major_working_copy["sourceNode"]["versionSpectrum"],
+        expected_spectrum,
+    )
     assert major_working_copy["sourceNode"]["ruleVersion"] == _package_spectrum(
         rule_v2,
         world["rules"],
@@ -927,6 +965,7 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     major_node = app.state.card_node_store.get(major_working_copy["sourceNodeId"])
     assert major_node.parent_id == original_root.id
     assert major_node.kind == "major-fork"
+    assert major_node.scenario_version_id == scenario_v2.id
     assert major_node.experience == []
     assert _node_state(app.state.card_node_store.get(original_root.id)) == source_root_before
     assert _card_state(app.state.character_card_store.get(card_id)) == source_card_before
@@ -1015,24 +1054,7 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
     assert len(fork_tree) == 1
     assert fork_tree[0].kind == "created"
     assert fork_tree[0].sheet == {"focus": 6, "edition": "fork"}
-
-    expected_spectrum = {
-        "scenarioVersion": {
-            "id": scenario_v2.id,
-            "version": scenario_v2.version,
-            "migrationNotes": "Adopt the v2-v3 rules spectrum.",
-            "majorUpgrade": True,
-            "preservePrevious": True,
-        },
-        "ruleStack": [
-            _package_spectrum(rule_v2, world["rules"]),
-            _package_spectrum(rule_v3, world["rules"]),
-        ],
-        "backgroundStack": [
-            _package_spectrum(storm_overlay_v1, storm_overlay),
-            _package_spectrum(base_background_v1, base_background),
-        ],
-    }
+    assert fork_tree[0].scenario_version_id == scenario_v2.id
     refreshed_preparation = host_client.get(
         f"/platform/api/tables/{upgraded_table.id}/preparation"
     )

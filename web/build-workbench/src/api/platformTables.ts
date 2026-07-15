@@ -50,6 +50,8 @@ export type CardNode = {
   sheet: Record<string, unknown>;
   ruleVersionRef: string | null;
   ruleVersion: VersionPackage | null;
+  scenarioVersionId: string | null;
+  versionSpectrum: VersionSpectrum | null;
   sourceTableId: string | null;
   experience: unknown[];
   needsAdaptation: boolean;

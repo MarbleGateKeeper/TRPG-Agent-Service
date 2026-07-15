@@ -815,6 +815,12 @@ class CardNodeRecord(Base):
         nullable=True,
         index=True,
     )
+    scenario_version_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("scenario_versions.id"),
+        nullable=True,
+        index=True,
+    )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     source_table_id: Mapped[str | None] = mapped_column(
         String(64),

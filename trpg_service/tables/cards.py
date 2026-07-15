@@ -81,6 +81,7 @@ class CardService:
         sheet: dict,
         rule_version_ref: str | None,
         now: datetime,
+        source_scenario_version_id: str | None = None,
     ) -> CharacterCardRecord:
         normalized_name = self._validate_card_values(
             player_account_id,
@@ -97,6 +98,7 @@ class CardService:
             rule_version_ref=rule_version_ref,
             forked_from=None,
             now=now,
+            source_scenario_version_id=source_scenario_version_id,
         )
 
     def fork_card(
@@ -109,6 +111,7 @@ class CardService:
         name: str,
         sheet: dict,
         now: datetime,
+        source_scenario_version_id: str | None = None,
     ) -> CharacterCardRecord:
         source = self.cards.get(source_card_id)
         if source is None or source.owner_account_id != player_account_id:
@@ -128,6 +131,7 @@ class CardService:
             rule_version_ref=rule_version_ref,
             forked_from=source.id,
             now=now,
+            source_scenario_version_id=source_scenario_version_id,
         )
 
     def usable_nodes(
