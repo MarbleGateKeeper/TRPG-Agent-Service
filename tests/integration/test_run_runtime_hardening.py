@@ -424,8 +424,8 @@ def _create_run_from_state(db_session, tmp_path: Path, run_state: dict):
     return run
 
 
-def _read_run_package(path: str | Path) -> dict:
-    resolved_path = _resolve_test_artifact_path(path)
+def _read_run_package(path: str | Path, artifact_root: str | Path) -> dict:
+    resolved_path = _resolve_test_artifact_path(path, artifact_root)
     with ZipFile(resolved_path, "r") as archive:
         gm_state_text = archive.read("runtime/current-gm.json").decode("utf-8")
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
@@ -545,7 +545,7 @@ async def test_private_seat_context_does_not_leak_to_public_prompt_or_log(
 
     prompt_text = json.dumps(provider.requests[0].messages, ensure_ascii=False)
     payload = _prompt_payload(provider.requests[0])["runtimeContext"]
-    package_contents = _read_run_package(next_artifact.path)
+    package_contents = _read_run_package(next_artifact.path, artifact_root)
 
     assert "PRIVATE_S1_SENTINEL" in json.dumps(payload["privateSeatContext"])
     assert "PRIVATE_S2_SENTINEL" not in prompt_text
@@ -597,7 +597,7 @@ async def test_safe_narration_advances_with_rejected_patch_audit_trace(
     )
     next_artifact = _persisted_artifact(db_session, next_artifact)
 
-    package = _read_run_package(next_artifact.path)
+    package = _read_run_package(next_artifact.path, artifact_root)
 
     assert package["gm_state"]["meta"]["schemaVersion"] == "0.1"
     assert package["public_log"][-1]["outputs"] == [
@@ -666,7 +666,7 @@ async def test_rule_governed_numeric_edit_requires_rule_tool_output(
     assert output.run_state_patch is not None
     assert output.run_state_patch.get("edits") is None
     assert output.run_state_patch["ruleTrace"][-1]["reason"] == MISSING_MANDATORY_RULE_CALL
-    package_contents = _read_run_package(next_artifact.path)
+    package_contents = _read_run_package(next_artifact.path, artifact_root)
     assert package_contents["gm_state"]["party"][0]["stats"]["hp"] == 5
     assert package_contents["patch_trace"][0]["status"] == "rejected"
     assert package_contents["patch_trace"][0]["reasons"] == [MISSING_MANDATORY_RULE_CALL]
@@ -714,7 +714,7 @@ async def test_production_path_persists_missing_rule_audit_from_sanitized_runner
     )
     next_artifact = _persisted_artifact(db_session, next_artifact)
 
-    package_contents = _read_run_package(next_artifact.path)
+    package_contents = _read_run_package(next_artifact.path, artifact_root)
 
     assert output.run_state_patch is not None
     assert output.run_state_patch.get("edits") is None
@@ -812,7 +812,7 @@ async def test_rule_output_schema_failure_does_not_update_run_state(
     )
     next_artifact = _persisted_artifact(db_session, next_artifact)
 
-    package_contents = _read_run_package(next_artifact.path)
+    package_contents = _read_run_package(next_artifact.path, artifact_root)
 
     assert rule_result["status"] == "rule_result_schema_invalid"
     assert "result" not in rule_result

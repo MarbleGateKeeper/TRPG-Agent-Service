@@ -98,7 +98,10 @@ async def test_fifty_turn_prompt_uses_recent_history_and_folded_summary(
                 "text": "What do I remember before turn 51?",
             }
         ],
-        current_run_state_path=_resolve_test_artifact_path(final_artifact.path),
+        current_run_state_path=_resolve_test_artifact_path(
+            final_artifact.path,
+            artifact_root,
+        ),
     )
 
     payload = _runtime_context_payload(provider.requests[0])
@@ -144,7 +147,7 @@ def test_folded_foreshadow_highlights_survive_to_late_campaign_package(
             run_state_patch=patch,
         )
 
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     foreshadow_ids = [
         entry["id"] for entry in package["gm_state"]["foreshadowState"]
     ]
@@ -201,7 +204,10 @@ async def test_private_channel_input_reaches_prompt_and_stays_out_of_public_log(
         run_id=run.id,
         input_artifact_ids=[],
         messages=messages,
-        current_run_state_path=_resolve_test_artifact_path(current_artifact.path),
+        current_run_state_path=_resolve_test_artifact_path(
+            current_artifact.path,
+            artifact_root,
+        ),
     )
 
     payload = _runtime_context_payload(provider.requests[0])
@@ -220,8 +226,11 @@ async def test_private_channel_input_reaches_prompt_and_stays_out_of_public_log(
             run_state_patch=output.run_state_patch,
         ),
     )
-    package = read_run_package(next_artifact.path)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    package = read_run_package(next_artifact.path, artifact_root)
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
     public_log_text = json.dumps(package["public_log"], ensure_ascii=False)
     public_envelope_text = json.dumps(
@@ -263,7 +272,10 @@ async def test_derived_32000_context_budget_handles_fifty_turn_campaign(
                 "text": "Resolve the next long-campaign turn.",
             }
         ],
-        current_run_state_path=_resolve_test_artifact_path(final_artifact.path),
+        current_run_state_path=_resolve_test_artifact_path(
+            final_artifact.path,
+            artifact_root,
+        ),
     )
 
     payload = _runtime_context_payload(provider.requests[0])

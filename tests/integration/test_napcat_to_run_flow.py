@@ -66,14 +66,15 @@ def _store_run(tmp_path, run_state):
 
 
 def _read_artifact_package(engine, artifact_id: str) -> dict:
+    artifact_root = Path(engine.url.database).parent / "artifacts"
     with session_scope(engine) as session:
         artifact = get_artifact(session, artifact_id)
         assert artifact is not None
         artifact_path = artifact_abs_path(
             artifact,
-            Path(engine.url.database).parent / "artifacts",
+            artifact_root,
         )
-    return read_run_package(artifact_path)
+    return read_run_package(artifact_path, artifact_root)
 
 
 def run_prompt_user_content(request) -> str:

@@ -55,7 +55,7 @@ def test_rejected_patch_reasons_are_written_to_next_gm_state(
     tmp_path,
 ):
     _run, artifact = _persist_partially_rejected_turn(db_session, artifact_root, tmp_path)
-    state = read_run_package(artifact.path)["gm_state"]
+    state = read_run_package(artifact.path, artifact_root)["gm_state"]
 
     assert state["lastTurnValidation"] == {
         "turn": 1,
@@ -86,7 +86,7 @@ def test_valid_next_patch_clears_last_turn_validation(
         },
     )
     next_artifact = persisted_artifact(db_session, result)
-    state = read_run_package(next_artifact.path)["gm_state"]
+    state = read_run_package(next_artifact.path, artifact_root)["gm_state"]
 
     assert "lastTurnValidation" not in state
 
@@ -97,7 +97,7 @@ def test_last_turn_validation_is_not_public_state(
     tmp_path,
 ):
     _run, artifact = _persist_partially_rejected_turn(db_session, artifact_root, tmp_path)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert "lastTurnValidation" in package["gm_state"]
     assert "lastTurnValidation" not in package["public_state"]

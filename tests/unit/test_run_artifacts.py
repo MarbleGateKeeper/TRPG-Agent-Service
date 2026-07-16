@@ -427,23 +427,33 @@ def create_run_from_state(db_session, tmp_path: Path, run_state: dict):
     return run, artifact
 
 
-def _resolve_test_artifact_path(path: str | Path) -> Path:
+def test_resolve_test_artifact_path_uses_explicit_artifact_root(tmp_path):
+    relative_path = Path("runs/shared/run-state.zip")
+    first_root = tmp_path / "first" / "artifacts"
+    second_root = tmp_path / "second" / "artifacts"
+    first_path = first_root / relative_path
+    second_path = second_root / relative_path
+    first_path.parent.mkdir(parents=True)
+    second_path.parent.mkdir(parents=True)
+    first_path.write_bytes(b"first")
+    second_path.write_bytes(b"second")
+
+    assert _resolve_test_artifact_path(relative_path, first_root) == first_path
+
+
+def _resolve_test_artifact_path(
+    path: str | Path,
+    artifact_root: str | Path,
+) -> Path:
     artifact_path = Path(path)
     if artifact_path.is_absolute() or artifact_path.exists():
         return artifact_path
 
-    temp_root = Path(".pytest-tmp")
-    if temp_root.exists():
-        candidates = list(
-            temp_root.glob(f"**/artifacts/{artifact_path.as_posix()}")
-        )
-        if len(candidates) == 1:
-            return candidates[0]
-    return artifact_path
+    return Path(artifact_root) / artifact_path
 
 
-def read_run_package(path: str | Path) -> dict:
-    resolved_path = _resolve_test_artifact_path(path)
+def read_run_package(path: str | Path, artifact_root: str | Path) -> dict:
+    resolved_path = _resolve_test_artifact_path(path, artifact_root)
     with ZipFile(resolved_path, "r") as archive:
         names = archive.namelist()
         public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
@@ -491,20 +501,23 @@ def read_run_package(path: str | Path) -> dict:
         }
 
 
-def read_entity_relations_member(path: str | Path) -> dict | None:
-    with ZipFile(_resolve_test_artifact_path(path), "r") as archive:
+def read_entity_relations_member(
+    path: str | Path,
+    artifact_root: str | Path,
+) -> dict | None:
+    with ZipFile(_resolve_test_artifact_path(path, artifact_root), "r") as archive:
         if "runtime/entity-relations.json" not in archive.namelist():
             return None
         return json.loads(archive.read("runtime/entity-relations.json").decode("utf-8"))
 
 
-def read_state_evolution(path) -> dict:
-    with ZipFile(_resolve_test_artifact_path(path), "r") as archive:
+def read_state_evolution(path, artifact_root: str | Path) -> dict:
+    with ZipFile(_resolve_test_artifact_path(path, artifact_root), "r") as archive:
         return json.loads(archive.read("audit/state-evolution.json").decode("utf-8"))
 
 
-def read_package_metadata(path: str | Path) -> dict:
-    reader = ArtifactPackageReader(_resolve_test_artifact_path(path))
+def read_package_metadata(path: str | Path, artifact_root: str | Path) -> dict:
+    reader = ArtifactPackageReader(_resolve_test_artifact_path(path, artifact_root))
     visibility_rules = [
         {
             "member": member.id,
@@ -520,9 +533,14 @@ def read_package_metadata(path: str | Path) -> dict:
     }
 
 
-def read_artifact_members(path: str | Path) -> list[dict]:
+def read_artifact_members(
+    path: str | Path,
+    artifact_root: str | Path,
+) -> list[dict]:
     members = []
-    for member in ArtifactPackageReader(_resolve_test_artifact_path(path)).all_members():
+    for member in ArtifactPackageReader(
+        _resolve_test_artifact_path(path, artifact_root)
+    ).all_members():
         item = member.to_json_dict()
         item["visibility"] = member.visibility
         item["readPriority"] = member.read_priority
@@ -592,7 +610,7 @@ def test_register_next_run_source_includes_group_id_from_run_binding(
     assert next_artifact.source["type"] == "run-turn-live-save"
     assert next_artifact.source["groupId"] == "100"
     package_manifest = ArtifactPackageReader(
-        _resolve_test_artifact_path(next_artifact.path)
+        _resolve_test_artifact_path(next_artifact.path, artifact_root)
     ).manifest().to_json_dict()
     assert package_manifest["source"]["groupId"] == "100"
 
@@ -672,12 +690,14 @@ def test_long_campaign_stays_bounded(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     assert len(package["public_log"]) <= HISTORY_KEEP_WINDOW
     assert len(package["gm_state"]["sessionLog"]) <= HISTORY_KEEP_WINDOW
     assert len(package["rule_trace"]) <= HISTORY_KEEP_WINDOW
     assert len(package["gm_state"]["ruleTraceLog"]) <= HISTORY_KEEP_WINDOW
-    with ZipFile(_resolve_test_artifact_path(final_artifact.path)) as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(final_artifact.path, artifact_root)
+    ) as archive:
         names = archive.namelist()
         private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
     assert len(private_log) <= HISTORY_KEEP_WINDOW
@@ -693,7 +713,7 @@ def test_long_campaign_stays_bounded(
     assert secret not in package["public_log_text"]
     assert secret not in (package["history_summary_text"] or "")
 
-    metadata = read_package_metadata(final_artifact.path)
+    metadata = read_package_metadata(final_artifact.path, artifact_root)
     summary_rules = [
         rule
         for rule in metadata["visibility"]["rules"]
@@ -731,7 +751,7 @@ def test_log_keep_window_decoupled_from_prompt_window(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     assert len(package["public_log"]) == 20
     assert len(package["gm_state"]["sessionLog"]) == 20
     assert package["history_summary"] is None
@@ -753,7 +773,7 @@ def test_log_keep_window_decoupled_from_prompt_window(
         )
         final_artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     assert len(package["public_log"]) == HISTORY_KEEP_WINDOW
     assert len(package["gm_state"]["sessionLog"]) == HISTORY_KEEP_WINDOW
     assert package["history_summary"]["coversTurns"] == {"from": 1, "to": 1}
@@ -830,7 +850,7 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     assert len(package["gm_state"]["pending"]) <= KEEP_WINDOW
     assert len(package["gm_state"]["focusMemory"]) <= KEEP_WINDOW
     assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
@@ -851,7 +871,7 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
     assert trimmed_secret not in audit_text
     assert trimmed_path not in audit_text
 
-    metadata = read_package_metadata(final_artifact.path)
+    metadata = read_package_metadata(final_artifact.path, artifact_root)
     audit_rules = [
         rule
         for rule in metadata["visibility"]["rules"]
@@ -864,7 +884,7 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
     )
 
 
-def test_content_extensions_never_compacted(db_session, tmp_path):
+def test_content_extensions_never_compacted(db_session, artifact_root, tmp_path):
     content_extensions = [
         {"id": f"extension-{index}", "kind": "clue", "text": f"Extension {index}"}
         for index in range(12)
@@ -875,7 +895,7 @@ def test_content_extensions_never_compacted(db_session, tmp_path):
         base_run_state(contentExtensions=content_extensions),
     )
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["gm_state"]["contentExtensions"] == content_extensions
     audit = package["run_state_compaction"]
@@ -937,7 +957,7 @@ def test_folded_pending_and_foreshadow_enter_state_highlights(
         },
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["gm_state"]["pending"] == pending[-APPEND_KEEP_WINDOW:]
     assert package["gm_state"]["foreshadowState"] == foreshadow[-APPEND_KEEP_WINDOW:]
@@ -997,7 +1017,7 @@ def test_run_state_packages_pruned_to_recent_window(
         get_run(db_session, run.id).current_run_artifact_id,
     )
     assert current_artifact is not None
-    assert _resolve_test_artifact_path(current_artifact.path).exists()
+    assert _resolve_test_artifact_path(current_artifact.path, artifact_root).exists()
     assert current_artifact.id in {artifact.id for artifact in artifact_rows}
 
 
@@ -1065,7 +1085,10 @@ def test_campaign_wrapup_run_archive_ref_exempts_run_state_from_pruning(
 
     protected_after_prune = get_artifact(db_session, protected_artifact.id)
     assert protected_after_prune is not None
-    assert _resolve_test_artifact_path(protected_after_prune.path).exists()
+    assert _resolve_test_artifact_path(
+        protected_after_prune.path,
+        artifact_root,
+    ).exists()
 
 
 def test_nested_allowed_append_lists_are_compacted_with_audit_member(
@@ -1167,7 +1190,7 @@ def test_nested_allowed_append_lists_are_compacted_with_audit_member(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     gm_state = package["gm_state"]
     assert len(gm_state["worldState"]["overlay"]["events"]) <= KEEP_WINDOW
     assert len(gm_state["campaignProgress"]["openThreads"]) <= KEEP_WINDOW
@@ -1297,7 +1320,7 @@ def test_nested_memory_entry_append_lists_are_compacted_with_audit_member(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     gm_state = package["gm_state"]
     assert len(gm_state["pending"]) == 1
     assert len(gm_state["focusMemory"]) == 1
@@ -1384,8 +1407,10 @@ def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
-    with ZipFile(_resolve_test_artifact_path(final_artifact.path)) as archive:
+    package = read_run_package(final_artifact.path, artifact_root)
+    with ZipFile(
+        _resolve_test_artifact_path(final_artifact.path, artifact_root)
+    ) as archive:
         private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
 
     assert len(package["public_log"]) <= HISTORY_KEEP_WINDOW
@@ -1469,7 +1494,7 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
         final_artifact = persisted_artifact(db_session, result)
 
     assert final_artifact is not None
-    package = read_run_package(final_artifact.path)
+    package = read_run_package(final_artifact.path, artifact_root)
     history_summary_text = package["history_summary_text"] or ""
     assert package["history_summary"] is not None
     assert "[redacted-path]" in history_summary_text
@@ -1511,7 +1536,7 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["patch_trace"]
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
@@ -1563,8 +1588,8 @@ def test_register_next_run_writes_gm_overlay_and_excludes_redundant_entity_membe
         envelopes=[AudienceEnvelope(kind="public", text="The warden watches.")],
     )
     next_artifact = persisted_artifact(db_session, result)
-    package = read_run_package(next_artifact.path)
-    relations_member = read_entity_relations_member(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
+    relations_member = read_entity_relations_member(next_artifact.path, artifact_root)
 
     assert relations_member is None
     assert package["gm_overlay"] == {
@@ -1587,9 +1612,14 @@ def test_register_next_run_writes_gm_overlay_and_excludes_redundant_entity_membe
     assert "disposition" not in package["public_state_text"]
     assert "disposition" not in package["public_state_text"]
     assert "disposition" in package["gm_overlay_text"]
-    member_ids = {member["id"] for member in read_artifact_members(next_artifact.path)}
+    member_ids = {
+        member["id"]
+        for member in read_artifact_members(next_artifact.path, artifact_root)
+    }
     assert "run.entity-relations" not in member_ids
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path)) as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root)
+    ) as archive:
         package_document = json.loads(archive.read("package.json").decode("utf-8"))
     capabilities = package_document["manifest"]["capabilities"]["runState"]
     assert capabilities["sessionLogMemberId"] == "session-log.public"
@@ -1749,7 +1779,7 @@ def test_entity_relations_evolve_over_three_turns_roundtrip(
             run_state_patch=accepted_patch,
         ),
     )
-    pkg1 = read_run_package(turn1.path)
+    pkg1 = read_run_package(turn1.path, artifact_root)
     assert pkg1["gm_state"]["entityRelations"]["relations"][0]["disposition"] == 5
     assert pkg1["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 7
     assert "entityRelations" not in pkg1["public_state"]
@@ -1776,7 +1806,7 @@ def test_entity_relations_evolve_over_three_turns_roundtrip(
             run_state_patch=rejected_patch,
         ),
     )
-    pkg2 = read_run_package(turn2.path)
+    pkg2 = read_run_package(turn2.path, artifact_root)
     assert pkg2["patch_trace"][0]["status"] == "rejected"
     assert pkg2["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 7
 
@@ -1812,7 +1842,7 @@ def test_entity_relations_evolve_over_three_turns_roundtrip(
             run_state_patch=third_patch,
         ),
     )
-    pkg3 = read_run_package(turn3.path)
+    pkg3 = read_run_package(turn3.path, artifact_root)
     assert pkg3["gm_state"]["entityRelations"]["relations"][0]["disposition"] == -20
     assert pkg3["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 9
     assert "disposition" not in pkg3["public_state_text"]
@@ -1836,17 +1866,19 @@ def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["patch_trace"][0]["status"] == "rejected"
     assert package["public_log"]
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["stateEvolved"] is False
     assert evolution["reason"] == "run_state_patch_rejected"
     assert evolution["patchSupplied"] is True
     assert evolution["rejectedReasonCodes"] == [RUN_STATE_PATCH_FORBIDDEN_PATH]
     assert evolution["safeVisibleOutputAllowed"] is True
     assert evolution["turn"] == 1
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path)) as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root)
+    ) as archive:
         package_document = json.loads(archive.read("package.json").decode("utf-8"))
     read_profiles = package_document["readProfiles"]
     assert {"ref": "audit.state-evolution", "inline": "full"} in read_profiles["audit"][
@@ -1882,7 +1914,7 @@ def test_register_next_run_records_no_patch_supplied_divergence(
         envelopes=[AudienceEnvelope(kind="public", text="A quiet beat.")],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["stateEvolved"] is False
     assert evolution["reason"] == "no_patch_supplied"
     assert evolution["patchSupplied"] is False
@@ -1925,7 +1957,7 @@ def test_register_next_run_records_empty_patch_object_as_accepted_empty(
         run_state_patch={},
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["patchSupplied"] is True
     assert evolution["stateEvolved"] is False
     assert evolution["reason"] == "accepted_empty"
@@ -1948,7 +1980,7 @@ def test_register_next_run_records_empty_edits_patch_as_accepted_empty(
         run_state_patch={"edits": []},
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["patchSupplied"] is True
     assert evolution["stateEvolved"] is False
     assert evolution["reason"] == "accepted_empty"
@@ -1973,9 +2005,9 @@ def test_register_next_run_records_state_evolved_true_on_accepted_patch(
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"]["worldState"]["overlay"]["weather"] == "rain"
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["stateEvolved"] is True
     assert evolution["reason"] == "state_evolved"
     assert evolution["rejectedReasonCodes"] == []
@@ -2011,11 +2043,11 @@ def test_partial_patch_applies_accepted_edits_and_audits_rejections(
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"]["worldState"]["overlay"]["weather"] == "rain"
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
 
-    evolution = read_state_evolution(next_artifact.path)
+    evolution = read_state_evolution(next_artifact.path, artifact_root)
     assert evolution["stateEvolved"] is True
     assert evolution["reason"] == "partially_applied"
     assert RUN_STATE_PATCH_PARTY_RANGE_VIOLATION in evolution["rejectedReasonCodes"]
@@ -2045,7 +2077,10 @@ def test_state_evolution_member_never_contains_player_text(
         run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    evolution_text = json.dumps(read_state_evolution(next_artifact.path), ensure_ascii=False)
+    evolution_text = json.dumps(
+        read_state_evolution(next_artifact.path, artifact_root),
+        ensure_ascii=False,
+    )
     assert sentinel not in evolution_text
 
 
@@ -2119,7 +2154,7 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
 
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     diagnostics = package["runtime_context_diagnostics"]
     diagnostics_text = json.dumps(diagnostics, ensure_ascii=False)
 
@@ -2193,7 +2228,7 @@ def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
     assert run.current_run_artifact_id != artifact.id
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"].get("pending") is None
     assert package["public_log"][0]["messages"] == [
         {"seat": "s1", "channel": "public", "text": "I wait."}
@@ -2236,7 +2271,10 @@ def test_register_next_run_redacts_private_input_messages_from_public_members(
         envelopes=[AudienceEnvelope(kind="public", text="The door opens.")],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
         public_log = json.loads(
             archive.read("runtime/session-log-public.json").decode("utf-8")
@@ -2299,7 +2337,7 @@ def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     assert package["public_log"][0]["outputs"] == [
         {"kind": "public", "seatKeys": [], "text": "The blow lands."}
@@ -2348,7 +2386,7 @@ def test_register_next_run_applies_prepared_default_range_policy(
         numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert "sanity" not in package["gm_state"]["party"][0]["stats"]
     trace_entry = package["patch_trace"][0]
@@ -2406,7 +2444,7 @@ def test_register_next_run_authored_resource_range_overrides_prepared_default_po
         numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["gm_state"]["party"][0]["stats"]["sanity"] == 150
     assert package["patch_trace"][0]["status"] == "accepted"
@@ -2446,7 +2484,7 @@ def test_register_next_run_rejects_controlled_edit_when_declared_rule_abi_is_inv
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
@@ -2486,7 +2524,7 @@ def test_register_next_run_does_not_mutate_state_with_rejected_patch(
         numeric_fallback_trace=[trace],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
@@ -2522,7 +2560,7 @@ def test_register_next_run_applies_default_resource_floor_without_authored_range
         },
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
@@ -2556,7 +2594,7 @@ def test_register_next_run_accepts_overlay_bookkeeping_numeric_without_trace(
         },
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["gm_state"]["worldState"]["overlay"] == {"threatLevel": 7}
     trace_entry = package["patch_trace"][0]
@@ -2587,7 +2625,7 @@ def test_register_next_run_accepts_list_nested_overlay_numeric_without_trace(
         },
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["gm_state"]["worldState"]["overlay"] == {
         "threats": [{"id": "threat_1", "level": 7}]
@@ -2621,7 +2659,7 @@ def test_register_next_run_persists_numeric_fallback_trace(
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     assert package["numeric_fallback"] == [trace]
 
 
@@ -2646,7 +2684,7 @@ def test_register_next_run_drops_incomplete_resolved_numeric_fallback_trace(
         ],
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["numeric_fallback"] is None
 
@@ -2677,7 +2715,7 @@ def test_register_next_run_drops_numeric_fallback_trace_with_float_result(
         numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
 
     assert package["numeric_fallback"] is None
 
@@ -2707,8 +2745,8 @@ def test_register_next_run_keeps_replayable_numeric_fallback_trace_and_role(
         numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
-    package = read_run_package(artifact.path)
-    members = read_artifact_members(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
+    members = read_artifact_members(artifact.path, artifact_root)
 
     assert package["numeric_fallback"] == [trace]
     numeric_member = next(
@@ -2792,7 +2830,7 @@ def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     persisted_trace = package["numeric_fallback"]
     persisted_text = json.dumps(persisted_trace, ensure_ascii=False)
     assert sentinel not in persisted_text
@@ -2820,7 +2858,7 @@ def test_register_next_run_numeric_fallback_trace_omits_huge_result(
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     assert package["numeric_fallback"] is None
 
 
@@ -2843,7 +2881,7 @@ def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     assert package["numeric_fallback"] == [trace]
 
 
@@ -2908,7 +2946,7 @@ def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_to
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     persisted_trace = package["numeric_fallback"]
     persisted_text = json.dumps(persisted_trace, ensure_ascii=False)
     assert "/tmp" not in persisted_text
@@ -2934,7 +2972,7 @@ def test_register_next_run_omits_numeric_fallback_member_when_no_trace(
     )
     artifact = persisted_artifact(db_session, result)
 
-    package = read_run_package(artifact.path)
+    package = read_run_package(artifact.path, artifact_root)
     assert package["numeric_fallback"] is None
 
 
@@ -2955,7 +2993,7 @@ def test_register_next_run_rejects_patch_with_private_text_in_public_state(
         run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert package["gm_state"].get("pending") is None
     assert sentinel not in package["public_state_text"]
     assert sentinel not in package["public_log_text"]
@@ -3523,7 +3561,7 @@ def test_register_next_run_skips_rejected_non_object_content_extension_patch(
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
     assert run.current_run_artifact_id != artifact.id
-    package = read_run_package(next_artifact.path)
+    package = read_run_package(next_artifact.path, artifact_root)
     assert "contentExtensions" not in package["gm_state"]
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
@@ -3587,10 +3625,15 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         names = archive.namelist()
         gm_overlay = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
-    next_state = load_run_state(_resolve_test_artifact_path(next_artifact.path))
+    next_state = load_run_state(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root)
+    )
     assert "manifest.json" not in names
     assert "package.json" in names
     assert "artifact.json" not in names
@@ -3677,7 +3720,10 @@ def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert next_state["ruleTraceLog"] == [
         {
@@ -3729,7 +3775,10 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
         ],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         public_log = json.loads(archive.read("runtime/session-log-public.json").decode("utf-8"))
         private_log = json.loads(archive.read("private/seat-s2-log.json").decode("utf-8"))
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
@@ -3770,7 +3819,10 @@ def test_register_next_run_ignores_unknown_and_unsafe_private_seat_keys(
         ],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
-    with ZipFile(_resolve_test_artifact_path(next_artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(next_artifact.path, artifact_root),
+        "r",
+    ) as archive:
         names = archive.namelist()
         non_private_text = "\n".join(
             archive.read(name).decode("utf-8", errors="replace")
@@ -3922,14 +3974,19 @@ def test_register_initial_run_enriches_party_with_session_seats(
 
     assert artifact.kind == "artifact-package"
     assert artifact.domain_type == "run-state"
-    with ZipFile(_resolve_test_artifact_path(artifact.path), "r") as archive:
+    with ZipFile(
+        _resolve_test_artifact_path(artifact.path, artifact_root),
+        "r",
+    ) as archive:
         names = archive.namelist()
         package_document = json.loads(archive.read("package.json").decode("utf-8"))
         manifest = package_document["manifest"]
         members = package_document["members"]
         public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
         gm_overlay = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
-    gm_state = load_run_state(_resolve_test_artifact_path(artifact.path))
+    gm_state = load_run_state(
+        _resolve_test_artifact_path(artifact.path, artifact_root)
+    )
     assert "manifest.json" not in names
     assert "package.json" in names
     assert "artifact.json" not in names
@@ -3994,6 +4051,6 @@ def test_register_initial_run_source_inherits_group_id_from_prepared_artifact(
     assert artifact.source["type"] == "prepared-session-run-state"
     assert artifact.source["groupId"] == "100"
     package_manifest = ArtifactPackageReader(
-        _resolve_test_artifact_path(artifact.path)
+        _resolve_test_artifact_path(artifact.path, artifact_root)
     ).manifest().to_json_dict()
     assert package_manifest["source"]["groupId"] == "100"
