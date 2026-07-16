@@ -107,6 +107,7 @@ from trpg_service.storage.play_table_runs import (
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
+from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
@@ -118,6 +119,7 @@ from trpg_service.tables.run_service import TableRunService
 from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
+from trpg_service.tables.settlement_trigger import TableSettlementService
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +338,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         completion_bridge=app.state.card_assist_service._complete_from_sync_context,
         audits=app.state.play_table_audit_store,
     )
+    app.state.play_table_settlement_decision_store = PlayTableSettlementDecisionStore(
+        app.state.engine
+    )
+    app.state.table_settlement_service = TableSettlementService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+        table_service=app.state.table_service,
+        completion_bridge=app.state.card_assist_service._complete_from_sync_context,
+        audits=app.state.play_table_audit_store,
+    )
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,
         seats=app.state.play_table_seat_store,
@@ -346,6 +358,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         clock=lambda: app.state.platform_clock(),
         departure_expirer=app.state.table_departure_service.expire_pending,
+        settlement_expirer=app.state.table_settlement_service.expire_pending,
     )
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(

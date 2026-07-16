@@ -252,6 +252,7 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
         "play_tables",
         "play_table_seats",
         "play_table_runs",
+        "play_table_settlement_decisions",
         "runs",
         "scenario_run_validations",
         "tables",

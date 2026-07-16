@@ -11,7 +11,6 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.library.content import ContentEntryService
@@ -26,6 +25,7 @@ from trpg_service.storage.models import (
     PlayTableRecord,
     PlayTableRunRecord,
     PlayTableSeatRecord,
+    PlayTableSettlementDecisionRecord,
     ScenarioVersionRecord,
 )
 from trpg_service.storage.seat_binding_repository import (
@@ -277,20 +277,46 @@ class TableDepartureService:
             if existing.seat_id != seat.id:
                 raise TableError("departure_request_pending")
             return self._proposal(existing, table, seat)
+        if self._pending_settlement_decision(table.id) is not None:
+            raise TableError("decision_pending")
         options = self._departure_options(table, seat)
-        try:
-            record = self.departures.create(
-            table_id=table.id,
-            seat_id=seat.id,
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            current_table = session.get(PlayTableRecord, table.id)
+            if current_table is None or current_table.status != "active":
+                raise TableError("table_not_active")
+            current = session.scalar(
+                select(PlayTableDepartureRecord).where(
+                    PlayTableDepartureRecord.table_id == table.id,
+                    PlayTableDepartureRecord.status == "pending",
+                )
+            )
+            if current is not None:
+                if current.seat_id != seat.id:
+                    raise TableError("departure_request_pending")
+                return self._proposal(current, table, seat)
+            settlement_decision = session.scalar(
+                select(PlayTableSettlementDecisionRecord.id)
+                .where(
+                    PlayTableSettlementDecisionRecord.table_id == table.id,
+                    PlayTableSettlementDecisionRecord.status == "pending",
+                )
+                .limit(1)
+            )
+            if settlement_decision is not None:
+                raise TableError("decision_pending")
+            record = PlayTableDepartureRecord(
+                table_id=table.id,
+                seat_id=seat.id,
                 requested_by_account_id=requested_by_account_id,
                 request_reason=request_reason,
+                status="pending",
                 options=[{"text": option.text, "kind": option.kind} for option in options],
                 created_at=now,
                 expires_at=now + DEPARTURE_REQUEST_TTL,
             )
-        except IntegrityError as exc:
-            raise TableError("departure_request_pending") from exc
-        with session_scope(self.engine) as session:
+            session.add(record)
+            session.flush()
             self.audits.append(
                 session,
                 table_id=table.id,
@@ -303,7 +329,19 @@ class TableDepartureService:
                 },
                 now=now,
             )
-        return self._proposal(record, table, seat)
+            proposal = self._proposal(record, table, seat)
+        return proposal
+
+    def _pending_settlement_decision(self, table_id: str) -> str | None:
+        with session_scope(self.engine) as session:
+            return session.scalar(
+                select(PlayTableSettlementDecisionRecord.id)
+                .where(
+                    PlayTableSettlementDecisionRecord.table_id == table_id,
+                    PlayTableSettlementDecisionRecord.status == "pending",
+                )
+                .limit(1)
+            )
 
     def _departure_options(
         self,

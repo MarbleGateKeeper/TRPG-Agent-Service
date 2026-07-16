@@ -33,6 +33,7 @@ from trpg_service.storage.seat_binding_repository import (
     get_seat_binding_for_run_user,
     upsert_seat_binding,
 )
+from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
 from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.stage_route_repository import (
     upsert_group_stage_route,
@@ -79,6 +80,7 @@ __all__ = [
     "PublishGrantStore",
     "PlayTableSeatStore",
     "PlayTableSettlementStore",
+    "PlayTableSettlementDecisionStore",
     "PlayTableStore",
     "ScenarioStore",
     "SeriesStore",

@@ -134,6 +134,10 @@ TABLE_ERROR_MESSAGES = {
     "table_not_active": TABLE_ACTIVE_NOT_FOUND_MESSAGE,
     "table_not_ready": "桌还未满足开始条件，请先查看 /桌况。",
     "table_not_suspended": TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
+    "table_not_settleable": "当前群里没有可结团的进行中或挂起桌。",
+    "decision_pending": "这张桌已有待裁决事项，请先完成当前选择。",
+    "settlement_decision_missing": "这张桌没有待确认的收尾选择，或选择已经过期。",
+    "settlement_selection_invalid": "收尾选择无效，请重新选择。",
     "table_run_missing": "这张桌的运行记录不可用，请联系管理员。",
     "table_run_validation_failed": "剧本没有通过运行引擎校验，桌已退回就绪状态。",
 }
@@ -151,6 +155,13 @@ TABLE_RESUME_NARRATIVE_FALLBACK = "前情仍在，众人重新回到未完的旅
 TABLE_DEPARTURE_TARGET_REQUIRED = "请在 /离场 后 @ 一位当前参与者。"
 TABLE_DEPARTURE_PLAYER_ACK = "离场申请已提交，发起者将选择离场方式。"
 TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE = "当前人数低于剧本最低人数；本期按“继续跑（减员）”处理并已记录。"
+TABLE_SETTLEMENT_ABORT_OPTION = "中止收档，不延续本桌的世界演进"
+TABLE_SETTLEMENT_DEFAULT_OPTIONS = (
+    ("撤离当前区域并向委托方上报未竟事项", "settled"),
+    ("将未解事件暂时封存，约定故事在此悬置", "settled"),
+    (TABLE_SETTLEMENT_ABORT_OPTION, "aborted"),
+)
+TABLE_SETTLEMENT_NARRATIVE_FALLBACK = "众人收起未竟的线索，为这段旅程写下暂时的句点。"
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:

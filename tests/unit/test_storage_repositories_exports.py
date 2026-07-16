@@ -19,6 +19,7 @@ EXPECTED_EXPORTS = {
     "PublishGrantStore",
     "PlayTableSeatStore",
     "PlayTableSettlementStore",
+    "PlayTableSettlementDecisionStore",
     "PlayTableStore",
     "ScenarioStore",
     "SeriesStore",
