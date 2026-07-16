@@ -16,6 +16,7 @@ from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     AccountRecord,
+    AchievementAwardRecord,
     ArtifactRecord,
     CardNodeRecord,
     CharacterCardRecord,
@@ -32,6 +33,7 @@ from trpg_service.storage.run_package_assembly import _read_current_run_artifact
 from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import get_run
+from trpg_service.tables.achievements import AchievementPlan, AchievementService
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError, TableService
 from trpg_service.texts import (
@@ -56,6 +58,7 @@ class SettlementServiceContext(Protocol):
     completion_bridge: object
     audits: PlayTableAuditStore
     card_service: CardService | None
+    achievement_service: AchievementService | None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,7 @@ class SettlementResult:
     summary: str
     seat_summaries: dict
     card_node_ids: tuple[str, ...]
+    achievement_award_ids: tuple[str, ...]
     revealed_at: datetime | None
     settled_at: datetime
     announcement: str
@@ -106,6 +110,16 @@ def settle_table(
         context=context,
         seat_ids=seat_ids,
     )
+    achievement_plan = (
+        service.achievement_service.prepare(
+            table.id,
+            kind=kind,
+            summary=summary,
+            seat_summaries=seat_summaries,
+        )
+        if service.achievement_service is not None
+        else None
+    )
     return _commit_settlement(
         service,
         host_account_id,
@@ -113,6 +127,7 @@ def settle_table(
         kind=kind,
         summary=summary,
         seat_summaries=seat_summaries,
+        achievement_plan=achievement_plan,
         now=now,
     )
 
@@ -322,6 +337,7 @@ def _commit_settlement(
     kind: str,
     summary: str,
     seat_summaries: dict,
+    achievement_plan: AchievementPlan | None,
     now: datetime,
 ) -> SettlementResult:
     if service.card_service is None:
@@ -376,6 +392,16 @@ def _commit_settlement(
         )
         session.add(settlement)
         session.flush()
+        achievement_award_ids = (
+            service.achievement_service.persist_in_session(
+                session,
+                achievement_plan,
+                now=now,
+            )
+            if service.achievement_service is not None
+            and achievement_plan is not None
+            else ()
+        )
         current.status = kind
         current.updated_at = now
         link = session.scalar(
@@ -417,6 +443,7 @@ def _commit_settlement(
             summary=settlement.summary,
             seat_summaries=deepcopy(settlement.seat_summaries),
             card_node_ids=tuple(node_ids),
+            achievement_award_ids=achievement_award_ids,
             revealed_at=settlement.revealed_at,
             settled_at=settlement.settled_at,
             announcement=table_settlement_announcement(current.id, kind),
@@ -468,6 +495,16 @@ def _result_in_session(session, settlement: PlayTableSettlementRecord) -> Settle
             .order_by(CardNodeRecord.created_at, CardNodeRecord.id)
         )
     )
+    achievement_award_ids = tuple(
+        session.scalars(
+            select(AchievementAwardRecord.id)
+            .where(AchievementAwardRecord.table_id == settlement.table_id)
+            .order_by(
+                AchievementAwardRecord.awarded_at,
+                AchievementAwardRecord.id,
+            )
+        )
+    )
     return SettlementResult(
         settlement_id=settlement.id,
         table_id=settlement.table_id,
@@ -475,6 +512,7 @@ def _result_in_session(session, settlement: PlayTableSettlementRecord) -> Settle
         summary=settlement.summary,
         seat_summaries=deepcopy(settlement.seat_summaries),
         card_node_ids=node_ids,
+        achievement_award_ids=achievement_award_ids,
         revealed_at=settlement.revealed_at,
         settled_at=settlement.settled_at,
         announcement=table_settlement_announcement(

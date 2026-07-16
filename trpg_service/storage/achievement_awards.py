@@ -28,6 +28,7 @@ class AchievementAwardStore:
         source: str,
         awarded_by_account_id: str | None,
         awarded_at: datetime,
+        reason: str | None = None,
     ) -> AchievementAwardRecord:
         record = AchievementAwardRecord(
             definition_id=definition_id,
@@ -35,6 +36,7 @@ class AchievementAwardStore:
             table_id=table_id,
             seat_id=seat_id,
             source=source,
+            reason=reason,
             awarded_by_account_id=awarded_by_account_id,
             awarded_at=awarded_at,
         )

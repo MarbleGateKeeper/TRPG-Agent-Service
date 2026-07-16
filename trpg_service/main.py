@@ -111,6 +111,7 @@ from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisio
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
+from trpg_service.tables.achievements import AchievementService
 from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
@@ -341,6 +342,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.play_table_settlement_decision_store = PlayTableSettlementDecisionStore(
         app.state.engine
     )
+    app.state.achievement_service = AchievementService(
+        engine=app.state.engine,
+        completion_bridge=app.state.card_assist_service._complete_from_sync_context,
+        audits=app.state.play_table_audit_store,
+    )
     app.state.table_settlement_service = TableSettlementService(
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
@@ -348,6 +354,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         completion_bridge=app.state.card_assist_service._complete_from_sync_context,
         audits=app.state.play_table_audit_store,
         card_service=app.state.card_service,
+        achievement_service=app.state.achievement_service,
     )
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,

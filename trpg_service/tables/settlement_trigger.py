@@ -27,6 +27,7 @@ from trpg_service.storage.models import (
 from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import get_run
+from trpg_service.tables.achievements import AchievementService
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError, TableService
 from trpg_service.tables.settlement_pipeline import SettlementResult, settle_table
@@ -69,6 +70,7 @@ class TableSettlementService:
     completion_bridge: Callable[[ModelRequest], ModelResponse]
     audits: PlayTableAuditStore
     card_service: CardService | None = None
+    achievement_service: AchievementService | None = None
 
     @property
     def decisions(self) -> PlayTableSettlementDecisionStore:

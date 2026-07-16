@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from tests.support.packages import write_v2_scenario_package
@@ -17,6 +17,22 @@ def _engine(tmp_path: Path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'schema.db'}")
     create_tables(engine)
     return engine
+
+
+def test_create_tables_adds_achievement_reason_to_existing_phase5_table(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'upgrade.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            text("CREATE TABLE achievement_awards (id VARCHAR(64) PRIMARY KEY)")
+        )
+
+    create_tables(engine)
+    create_tables(engine)
+
+    assert "reason" in {
+        str(column["name"])
+        for column in inspect(engine).get_columns("achievement_awards")
+    }
 
 
 def _now() -> str:
@@ -260,6 +276,7 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
 
     with session_scope(engine) as session:
         assert "suspension_summary" in _table_columns(session, "play_tables")
+        assert "reason" in _table_columns(session, "achievement_awards")
         index_sql = session.execute(
             text(
                 "SELECT sql FROM sqlite_master "

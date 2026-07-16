@@ -132,9 +132,11 @@ def test_achievement_awards_are_unique_revocable_rows(tmp_path):
         source="ai",
         awarded_by_account_id=None,
         awarded_at=NOW,
+        reason="Closed the gate.",
     )
 
     assert award.id.startswith("awd_")
+    assert award.reason == "Closed the gate."
     assert store.get(award.id).revoked_at is None
     assert [record.id for record in store.list_for_table(table.id)] == [award.id]
     with pytest.raises(IntegrityError):

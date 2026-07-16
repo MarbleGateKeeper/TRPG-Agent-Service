@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -50,9 +50,27 @@ def create_sqlite_engine(url: str) -> Engine:
 
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    _ensure_nullable_columns(engine)
     from trpg_service.storage.content_entries import initialize_content_entry_search
 
     initialize_content_entry_search(engine)
+
+
+def _ensure_nullable_columns(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    inspector = inspect(engine)
+    if "achievement_awards" not in inspector.get_table_names():
+        return
+    columns = {
+        str(column["name"])
+        for column in inspector.get_columns("achievement_awards")
+    }
+    if "reason" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE achievement_awards ADD COLUMN reason TEXT")
+            )
 
 
 @contextmanager

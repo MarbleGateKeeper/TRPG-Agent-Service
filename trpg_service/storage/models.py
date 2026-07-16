@@ -1148,6 +1148,7 @@ class AchievementAwardRecord(Base):
         index=True,
     )
     source: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     awarded_by_account_id: Mapped[str | None] = mapped_column(
         String(64),
         ForeignKey("accounts.id"),
