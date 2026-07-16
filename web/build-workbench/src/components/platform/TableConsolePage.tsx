@@ -55,6 +55,12 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
       if (cause.message === "table_run_validation_failed") {
         return copy.errors.runValidationFailed;
       }
+      if (cause.message === "engine_validation_unavailable") {
+        return copy.errors.runValidationUnavailable;
+      }
+      if (cause.message === "group_legacy_run_active") {
+        return copy.errors.legacyRunActive;
+      }
       if (cause.message === "departure_request_missing") {
         return copy.errors.departureMissing;
       }

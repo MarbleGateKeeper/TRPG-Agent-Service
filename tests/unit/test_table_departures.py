@@ -351,3 +351,69 @@ def test_corrupted_pending_kind_cannot_reach_non_phase4_card_settlement(tmp_path
             game.seats.get(proposal.seat_id).card_id
         )
     )
+
+
+def test_confirm_after_suspension_leaves_no_terminal_node_and_recovers(tmp_path):
+    # 确认与挂桌竞争时,失败的 confirm 不得留下 terminal 节点卡死座位(验收 M1)。
+    bridge = ScriptedCompletionBridge(
+        responses=[
+            json.dumps({"options": [
+                {"text": "Slip away across the bridge.", "kind": "departed"},
+                {"text": "Fall defending the gate.", "kind": "died"},
+            ]}),
+            "A quiet farewell at the bridge.",
+            json.dumps({"narrative": "Camp settles.", "summary": "Paused at bridge."}),
+            "The party stirs awake.",
+            "A quiet farewell at the bridge.",
+        ]
+    )
+    game, active, bootstrap, service = _active_game(tmp_path, bridge)
+    run_service = _service(game, tmp_path, RecordingValidationBridge(ok=True))
+    player = game.accounts.get_by_id(game.player_id)
+    service.request_by_player(game.player_id, active.id, now=NOW)
+    run_service.suspend(game.host_id, active.id, now=NOW + timedelta(minutes=1))
+    with pytest.raises(TableError, match="table_not_active"):
+        service.confirm(game.host_id, active.id, selection=1, now=NOW + timedelta(minutes=2))
+    from trpg_service.storage.cards import CardNodeStore
+
+    nodes = CardNodeStore(game.cards.engine)
+    seat = game.seats.get_by_player(active.id, game.player_id)
+    terminal = [
+        node
+        for node in nodes.tree_for_card(seat.card_id)
+        if node.kind in {"departed", "died"}
+    ]
+    assert terminal == []
+    assert seat.invite_status == "accepted"
+    run_service.resume(game.host_id, active.id, now=NOW + timedelta(minutes=3))
+    completion = service.confirm(
+        game.host_id,
+        active.id,
+        selection=1,
+        now=NOW + timedelta(minutes=4),
+    )
+    assert completion.kind == "departed"
+    del player
+
+
+def test_duplicate_departure_requests_map_to_pending_error(tmp_path):
+    bridge = ScriptedCompletionBridge(
+        responses=[
+            json.dumps({"options": [
+                {"text": "Slip away.", "kind": "departed"},
+            ]}),
+            json.dumps({"options": [
+                {"text": "Walk out.", "kind": "departed"},
+            ]}),
+        ]
+    )
+    game, active, _, service = _active_game(tmp_path, bridge)
+    service.request_by_player(game.player_id, active.id, now=NOW)
+    host_seat = game.seats.get_by_player(active.id, game.host_id)
+    with pytest.raises(TableError, match="departure_request_pending"):
+        service.request_by_host(
+            game.host_id,
+            active.id,
+            host_seat.id,
+            now=NOW,
+        )

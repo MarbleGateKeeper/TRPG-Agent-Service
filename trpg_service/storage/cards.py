@@ -619,12 +619,34 @@ class CardNodeStore:
         experience: list,
         now: datetime,
     ) -> CardNodeRecord:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            record = settle_seat_in_session(
+                session,
+                seat_id=seat_id,
+                kind=kind,
+                experience=experience,
+                now=now,
+            )
+            return _detach(session, record)
+
+
+def settle_seat_in_session(
+    session,
+    *,
+    seat_id: str,
+    kind: str,
+    experience: list,
+    now: datetime,
+) -> CardNodeRecord:
+    # 供离场/结团在既有事务内原子落节点:节点与座位状态必须同事务提交,
+    # 否则部分失败会留下 terminal 节点并永久卡死该座位(验收 M1)。
+    if True:
         if kind not in TERMINAL_CARD_NODE_KINDS:
             raise ValueError("invalid_card_node_kind")
         if not isinstance(experience, list):
             raise ValueError("invalid_card_experience")
-        with session_scope(self.engine) as session:
-            session.execute(sql_text("BEGIN IMMEDIATE"))
+        if True:
             seat = session.get(PlayTableSeatRecord, seat_id)
             if (
                 seat is None
@@ -654,7 +676,7 @@ class CardNodeStore:
                     and existing.rule_version_ref == seat.working_rule_version_ref
                     and existing.experience == experience
                 ):
-                    return _detach(session, existing)
+                    return existing
                 raise ValueError("card_node_already_settled")
             record = CardNodeRecord(
                 card_id=seat.card_id,
@@ -670,7 +692,7 @@ class CardNodeStore:
             session.add(record)
             session.flush()
             session.refresh(record)
-            return _detach(session, record)
+            return record
 
 
 def _preparing_seat(

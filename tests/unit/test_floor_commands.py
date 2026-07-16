@@ -92,8 +92,8 @@ def test_account_private_commands_have_a_distinct_classification(text):
         "/挂桌",
         "/续桌",
         "/离场 @10005",
-        "选 2",
-        "自定义 从钟楼密道独自离开",
+        "/选 2",
+        "/自定义 从钟楼密道独自离开",
     ],
 )
 def test_table_group_commands_have_a_distinct_classification(text):

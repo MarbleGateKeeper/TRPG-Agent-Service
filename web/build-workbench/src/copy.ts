@@ -299,6 +299,8 @@ export const workbenchCopy = {
         notActive: "这张桌当前不在进行中。",
         notSuspended: "这张桌当前没有挂起。",
         runValidationFailed: "剧本没有通过运行引擎校验，桌已退回就绪状态。",
+        runValidationUnavailable: "规则引擎暂时不可用，桌已退回就绪状态，请稍后重试开始。",
+        legacyRunActive: "本群还有进行中的旧版跑团，请先收尾旧团或换群。",
         departureMissing: "当前没有待确认的离场申请，或申请已经过期。",
         departureSelectionInvalid: "离场选择无效，请重新选择或填写自定义方式。",
         invalidTableTransition: "这张桌的当前状态不允许执行该操作，请刷新桌信息后重试。",

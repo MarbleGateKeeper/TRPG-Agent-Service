@@ -577,8 +577,8 @@ class FloorRuntime:
                 table_status_message(self._table_status_payload(event.group_id)),
             )
         if command in {"/挂桌", "/续桌", "/离场"} or command in {
-            "选",
-            "自定义",
+            "/选",
+            "/自定义",
         }:
             return await self._handle_running_table_group_command(
                 event,
@@ -639,7 +639,10 @@ class FloorRuntime:
             try:
                 started = self.table_service.start(account.id, table.id, now=self._platform_now())
                 if self.table_run_service is not None:
-                    self.table_run_service.begin_run(
+                    # begin_run 首跑会同步跑引擎校验子进程(最长 30s),
+                    # 不得冻结 NapCat 事件循环(验收 M2)。
+                    await asyncio.to_thread(
+                        self.table_run_service.begin_run,
                         account.id,
                         started.table.id,
                         now=self._platform_now(),
@@ -824,7 +827,7 @@ class FloorRuntime:
                 ),
             )
         selection: int | str
-        if command == "选":
+        if command == "/选":
             try:
                 selection = int(argument)
             except ValueError:

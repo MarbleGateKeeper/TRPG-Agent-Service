@@ -155,3 +155,79 @@ def test_validation_failure_returns_table_to_ready_and_caches_sanitized_audit(tm
     serialized = json.dumps(audit.payload)
     assert str(tmp_path) not in serialized
     assert "GM_VALIDATION_CANARY" not in serialized
+
+
+class RaisingValidationBridge:
+    def __init__(self):
+        self.calls = 0
+
+    def validate(self, path, schema=None):
+        self.calls += 1
+        raise RuntimeError("BRIDGE_INFRA_CANARY")
+
+
+def test_transient_bridge_failure_reverts_to_ready_without_poisoning_cache(tmp_path):
+    # 桥故障是基础设施问题:退回 ready、不落负向缓存,修好即可重试(验收 m1)。
+    game = _game(tmp_path, min_players=1)
+    table = _ready_table(game)
+    _persist_scenario(game, table.scenario_version_id)
+    raising = RaisingValidationBridge()
+    service = _service(game, tmp_path, raising)
+
+    with pytest.raises(TableError, match="engine_validation_unavailable"):
+        service.begin_run(game.host_id, table.id, now=NOW)
+
+    assert raising.calls == 1
+    assert game.tables.get(table.id).status == "ready"
+    assert service.validation_cache.get(table.scenario_version_id) is None
+    audits = PlayTableAuditStore(game.tables.engine).list_for_table(table.id)
+    assert any(
+        audit.kind == "table_run_validation_failed"
+        and audit.payload["reason"] == "engine_validation_unavailable"
+        for audit in audits
+    )
+    assert all("BRIDGE_INFRA_CANARY" not in json.dumps(audit.payload) for audit in audits)
+
+    restarted = game.tables_service.start(game.host_id, table.id, now=NOW).table
+    healthy = _service(game, tmp_path, RecordingValidationBridge(ok=True))
+    bootstrap = healthy.begin_run(game.host_id, restarted.id, now=NOW)
+    assert bootstrap.run_id
+
+
+def test_begin_run_refuses_to_hijack_live_legacy_group_binding(tmp_path):
+    # 双链并存:群 binding 指向未挂链 legacy run 时,新桌开跑不得覆盖(验收 M5)。
+    game = _game(tmp_path, min_players=1)
+    table = _ready_table(game)
+    _persist_scenario(game, table.scenario_version_id)
+    from trpg_service.storage.db import session_scope
+    from trpg_service.storage.models import ArtifactRecord
+    from trpg_service.storage.napcat_binding_repository import upsert_napcat_binding
+    from trpg_service.storage.table_run_repository import create_run, create_table
+
+    with session_scope(game.tables.engine) as session:
+        artifact = ArtifactRecord(
+            kind="artifact-package",
+            path="legacy/run-artifact.zip",
+            sha256="0" * 64,
+            size_bytes=1,
+            validation_status="skipped",
+            source={"sourceType": "test-fixture"},
+        )
+        session.add(artifact)
+        session.flush()
+        legacy_table = create_table(session, name="Legacy Table")
+        legacy_run = create_run(
+            session,
+            table_id=legacy_table.id,
+            current_run_artifact_id=artifact.id,
+        )
+        upsert_napcat_binding(
+            session,
+            group_id="group-1",
+            table_id=legacy_table.id,
+            run_id=legacy_run.id,
+        )
+
+    service = _service(game, tmp_path, RecordingValidationBridge(ok=True))
+    with pytest.raises(TableError, match="group_legacy_run_active"):
+        service.begin_run(game.host_id, table.id, now=NOW)

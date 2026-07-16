@@ -117,7 +117,10 @@ TABLE_ERROR_MESSAGES = {
     "account_not_found": "请先在白名单群里发一句话开通账号。",
     "departure_request_missing": "当前没有待确认的离场申请，或申请已经过期。",
     "departure_request_pending": "当前已有另一份待确认的离场申请。",
-    "departure_selection_invalid": "离场选择无效，请使用“选 N”或“自定义 <内容>”。",
+    "departure_selection_invalid": "离场选择无效，请使用“/选 N”或“/自定义 <内容>”。",
+    "card_node_already_settled": "这张卡在本桌已经落过纪念节点。",
+    "group_legacy_run_active": "本群还有进行中的旧版跑团，请先收尾旧团或换群。",
+    "engine_validation_unavailable": "规则引擎暂时不可用，桌已退回就绪状态，请稍后重试开始。",
     "group_active_table_conflict": "本群已有进行中的桌，暂时不能开始或续起另一桌。",
     "group_not_whitelisted": "这个群未开通黑门服务。",
     "invalid_table_transition": "这张桌的当前状态不允许执行该操作，请刷新桌况后重试。",
@@ -285,7 +288,7 @@ def table_departure_options_message(
     for index, option in enumerate(options, start=1):
         suffix = "（阵亡）" if option.kind == "died" else ""
         lines.append(f"{index}. {option.text}{suffix}")
-    lines.append("发起者可在群内发送“选 1”（或对应编号），或“自定义 <离场方式>”。")
+    lines.append("发起者可在群内发送“/选 1”（或对应编号），或“/自定义 <离场方式>”。")
     return "\n".join(lines)
 
 

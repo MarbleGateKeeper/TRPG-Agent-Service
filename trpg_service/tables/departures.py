@@ -11,6 +11,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.library.content import ContentEntryService
@@ -146,12 +147,6 @@ class TableDepartureService:
             raise TableError("departure_request_missing")
         selected_text, kind, reason = _selected_departure(pending, selection)
         narrative = self._departure_narrative(table, seat, selected_text, kind)
-        node = self.card_service.settle_card_node(
-            seat,
-            kind,
-            [{"summary": narrative}],
-            now=now,
-        )
         with session_scope(self.engine) as session:
             session.execute(sql_text("BEGIN IMMEDIATE"))
             current_table = session.get(PlayTableRecord, table.id)
@@ -166,6 +161,15 @@ class TableDepartureService:
                 or current_seat.invite_status != "accepted"
             ):
                 raise TableError("departure_request_missing")
+            # 节点与座位状态同事务提交:部分失败不得留下 terminal 节点(验收 M1)。
+            node = self.card_service.settle_card_node_in_session(
+                session,
+                current_seat.id,
+                kind,
+                [{"summary": narrative}],
+                now=now,
+            )
+            settled_node_id = node.id
             current_seat.invite_status = "removed"
             current_seat.ready = False
             current_seat.departure_kind = kind
@@ -232,12 +236,12 @@ class TableDepartureService:
                 )
         return DepartureCompletion(
             departure_id=pending.id,
-            table_id=table.id,
-            seat_id=seat.id,
+                table_id=table.id,
+                seat_id=seat.id,
             player_account_id=seat.player_account_id,
             kind=kind,
             narrative=narrative,
-            card_node_id=node.id,
+            card_node_id=settled_node_id,
             below_minimum=below_minimum,
             player_count=player_count,
             min_players=min_players,
@@ -274,15 +278,18 @@ class TableDepartureService:
                 raise TableError("departure_request_pending")
             return self._proposal(existing, table, seat)
         options = self._departure_options(table, seat)
-        record = self.departures.create(
+        try:
+            record = self.departures.create(
             table_id=table.id,
             seat_id=seat.id,
-            requested_by_account_id=requested_by_account_id,
-            request_reason=request_reason,
-            options=[{"text": option.text, "kind": option.kind} for option in options],
-            created_at=now,
-            expires_at=now + DEPARTURE_REQUEST_TTL,
-        )
+                requested_by_account_id=requested_by_account_id,
+                request_reason=request_reason,
+                options=[{"text": option.text, "kind": option.kind} for option in options],
+                created_at=now,
+                expires_at=now + DEPARTURE_REQUEST_TTL,
+            )
+        except IntegrityError as exc:
+            raise TableError("departure_request_pending") from exc
         with session_scope(self.engine) as session:
             self.audits.append(
                 session,

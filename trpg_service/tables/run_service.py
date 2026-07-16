@@ -64,6 +64,21 @@ class TableRunIntermission:
     summary: str | None = None
 
 
+
+def _guard_group_binding(session, *, group_id: str, run_id: str) -> None:
+    # 双链并存期:群 binding 指向未挂链的 legacy run 时,新桌开跑/续桌
+    # 不得 last-wins 覆盖并截胡 legacy 路由(验收 M5)。
+    existing = session.scalar(
+        select(NapCatBindingRecord).where(NapCatBindingRecord.group_id == group_id)
+    )
+    if existing is None or existing.run_id == run_id:
+        return
+    linked = session.scalar(
+        select(PlayTableRunRecord).where(PlayTableRunRecord.run_id == existing.run_id)
+    )
+    if linked is None:
+        raise TableError("group_legacy_run_active")
+
 @dataclass
 class TableRunService:
     engine: Engine
@@ -93,7 +108,17 @@ class TableRunService:
             raise TableError("table_not_active")
         validation = self.validation_cache.get(table.scenario_version_id)
         if validation is None:
-            validation = self._validate_scenario(table, now=now)
+            try:
+                validation = self._validate_scenario(table, now=now)
+            except TableError as error:
+                if error.reason == "engine_validation_unavailable":
+                    # 基础设施故障:退回 ready 让 host 修复后重试,不落负向缓存。
+                    self._reject_invalid_run(
+                        table,
+                        now=now,
+                        reason="engine_validation_unavailable",
+                    )
+                raise  # 非瞬态的 TableError 原样上抛
         if not validation.passed:
             self._reject_invalid_run(table, now=now)
         return self._create_bootstrap(table, now=now)
@@ -205,7 +230,14 @@ class TableRunService:
                     raise TableError("group_active_table_conflict")
                 current.status = "active"
                 current.updated_at = now
+                resumed_summary = current.suspension_summary
+                current.suspension_summary = None
                 session.flush()
+                _guard_group_binding(
+                    session,
+                    group_id=current.group_id,
+                    run_id=current_link.run_id,
+                )
                 upsert_napcat_binding(
                     session,
                     group_id=current.group_id,
@@ -230,7 +262,7 @@ class TableRunService:
             table=current,
             run_id=link.run_id,
             narrative=narrative,
-            summary=current.suspension_summary,
+            summary=resumed_summary,
         )
 
     def _validate_scenario(self, table: PlayTableRecord, *, now: datetime):
@@ -239,6 +271,7 @@ class TableRunService:
             "scenario",
         )
         passed = False
+        transient = False
         if isinstance(scenario_payload, dict) and scenario_payload:
             validation_root = (
                 Path(self.artifact_root)
@@ -262,7 +295,11 @@ class TableRunService:
                     result = self.validation_bridge.validate(scenario_path)
                     passed = bool(getattr(result, "ok", False))
             except Exception:
-                passed = False
+                # 桥异常/超时/物化失败是基础设施故障,不是剧本不合法;
+                # 不得作为负向结论永久钉死该版本(验收 m1)。
+                transient = True
+        if transient:
+            raise TableError("engine_validation_unavailable")
         try:
             return self.validation_cache.remember(
                 table.scenario_version_id,
@@ -276,7 +313,13 @@ class TableRunService:
                 raise
             return cached
 
-    def _reject_invalid_run(self, table: PlayTableRecord, *, now: datetime) -> None:
+    def _reject_invalid_run(
+        self,
+        table: PlayTableRecord,
+        *,
+        now: datetime,
+        reason: str = "engine_validation_failed",
+    ) -> None:
         with session_scope(self.engine) as session:
             current = session.get(PlayTableRecord, table.id)
             if current is None:
@@ -290,12 +333,16 @@ class TableRunService:
                 seat_id=None,
                 kind="table_run_validation_failed",
                 payload={
-                    "reason": "engine_validation_failed",
+                    "reason": reason,
                     "scenarioVersionId": table.scenario_version_id,
                 },
                 now=now,
             )
-        raise TableError("table_run_validation_failed")
+        raise TableError(
+            "table_run_validation_failed"
+            if reason == "engine_validation_failed"
+            else reason
+        )
 
     def _create_bootstrap(
         self,
@@ -421,6 +468,7 @@ class TableRunService:
                 run_id=run.id,
                 now=now,
             )
+            _guard_group_binding(session, group_id=table.group_id, run_id=run.id)
             upsert_napcat_binding(
                 session,
                 group_id=table.group_id,

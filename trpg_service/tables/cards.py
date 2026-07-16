@@ -5,7 +5,7 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
-from trpg_service.storage.cards import CardNodeStore, CharacterCardStore
+from trpg_service.storage.cards import CardNodeStore, CharacterCardStore, settle_seat_in_session
 from trpg_service.storage.models import (
     CardNodeRecord,
     CharacterCardRecord,
@@ -385,6 +385,26 @@ class CardService:
         try:
             return self.node_store.settle_seat(
                 seat_id=seat.id,
+                kind=kind,
+                experience=experience,
+                now=now,
+            )
+        except ValueError as exc:
+            raise TableError(str(exc)) from exc
+
+    def settle_card_node_in_session(
+        self,
+        session,
+        seat_id: str,
+        kind: str,
+        experience: list,
+        *,
+        now: datetime,
+    ) -> CardNodeRecord:
+        try:
+            return settle_seat_in_session(
+                session,
+                seat_id=seat_id,
                 kind=kind,
                 experience=experience,
                 now=now,

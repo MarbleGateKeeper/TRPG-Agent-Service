@@ -459,7 +459,7 @@ def test_table_group_commands_are_silent_in_private_chat(tmp_path):
         )
         websocket.send_json(_private_event(message_id=32, user_id=60002, text="/挂桌"))
         websocket.send_json(_private_event(message_id=33, user_id=60002, text="/续桌"))
-        websocket.send_json(_private_event(message_id=34, user_id=60002, text="选 1"))
+        websocket.send_json(_private_event(message_id=34, user_id=60002, text="/选 1"))
         websocket.send_json(
             _private_event(message_id=31, user_id=60002, text="/登录")
         )
@@ -515,10 +515,10 @@ def test_player_private_departure_notifies_host_and_host_choice_completes(tmp_pa
         assert "离场申请" in player_ack["params"]["message"]
         assert host_options["action"] == "send_private_msg"
         assert host_options["params"]["user_id"] == 60002
-        assert "选 1" in host_options["params"]["message"]
+        assert "/选 1" in host_options["params"]["message"]
 
         websocket.send_json(
-            _group_event(message_id=51, user_id=60002, text="选 1")
+            _group_event(message_id=51, user_id=60002, text="/选 1")
         )
         narrative = websocket.receive_json()
         reduced = websocket.receive_json()
@@ -561,14 +561,14 @@ def test_host_group_departure_requires_target_then_returns_options(tmp_path):
             _group_event(
                 message_id=62,
                 user_id=60002,
-                text="自定义 从桥下密道独自离开",
+                text="/自定义 从桥下密道独自离开",
             )
         )
         narrative = websocket.receive_json()
         websocket.receive_json()
 
     assert options["action"] == "send_group_msg"
-    assert "选 1" in options["params"]["message"]
+    assert "/选 1" in options["params"]["message"]
     assert narrative["action"] == "send_group_msg"
     seat = client.app.state.play_table_seat_store.get_by_player(
         client.app.state.play_table_store.list_by_group("70001")[0].id,

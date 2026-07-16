@@ -189,9 +189,11 @@ def _normalize_command(text: str) -> str:
 
 
 def _is_table_group_normalized(normalized: str) -> bool:
+    # 裸"选 N/自定义"会截胡 legacy run 与新桌跑团内的自然发言(验收 M3),
+    # 离场裁决回复必须带斜杠前缀。
     return bool(
-        re.fullmatch(r"选\s+[1-9]\d*", normalized)
-        or normalized.startswith("自定义 ")
+        re.fullmatch(r"/选\s+[1-9]\d*", normalized)
+        or normalized.startswith("/自定义 ")
     ) or any(
         normalized == command or normalized.startswith(f"{command} ")
         for command in _TABLE_GROUP_COMMANDS
