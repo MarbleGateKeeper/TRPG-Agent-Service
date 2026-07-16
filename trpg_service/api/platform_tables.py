@@ -616,6 +616,17 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
     }
 
 
+@router.get("/{table_id}/settlement")
+def settlement(table_id: str, request: Request, account: PlatformAccount):
+    try:
+        return request.app.state.settlement_visibility_service.read_settlement(
+            account.id,
+            table_id,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+
+
 @router.get("/{table_id}/usable-nodes")
 def usable_nodes(table_id: str, request: Request, account: PlatformAccount):
     table, seat = _participant_seat(request, table_id, account.id)

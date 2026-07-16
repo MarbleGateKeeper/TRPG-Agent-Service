@@ -121,6 +121,7 @@ from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
 from trpg_service.tables.settlement_trigger import TableSettlementService
+from trpg_service.tables.visibility import SettlementVisibilityService
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +356,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audits=app.state.play_table_audit_store,
         card_service=app.state.card_service,
         achievement_service=app.state.achievement_service,
+    )
+    app.state.settlement_visibility_service = SettlementVisibilityService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
     )
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,

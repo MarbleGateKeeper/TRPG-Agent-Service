@@ -169,7 +169,7 @@ def _setup(
     fake_build_response: str = "",
 ):
     app = _app(tmp_path, fake_build_response=fake_build_response)
-    author, _ = _provision(app, "82001")
+    author, author_password = _provision(app, "82001")
     host, host_password = _provision(app, "82002")
     player, player_password = _provision(app, "82003")
     outsider, outsider_password = _provision(app, "82004")
@@ -194,6 +194,7 @@ def _setup(
         "host_client": _login(app, host.qq_user_id, host_password),
         "player_client": _login(app, player.qq_user_id, player_password),
         "outsider_client": _login(app, outsider.qq_user_id, outsider_password),
+        "author_client": _login(app, author.qq_user_id, author_password),
         "scenario": scenario,
         "series": series,
         "rule_v1": rule_v1,
@@ -201,6 +202,96 @@ def _setup(
         "alternate": alternate,
         "table": table,
     }
+
+
+def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    host = setup["host"]
+    player = setup["player"]
+    app.state.table_service.respond(player.id, table.id, accept=True, now=NOW)
+    for account, name in ((host, "Host Hero"), (player, "Player Hero")):
+        card = app.state.card_service.create_card(
+            account.id,
+            series_id=setup["series"].id,
+            name=name,
+            sheet={"name": name, "resolve": 4},
+            rule_version_ref=setup["rule_v1"].id,
+            now=NOW,
+        )
+        app.state.card_service.assign_card(account.id, table.id, card.id, now=NOW)
+        app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
+    player_seat = app.state.play_table_seat_store.get_by_player(table.id, player.id)
+    app.state.play_table_seat_store.set_safety_notes(
+        player_seat.id,
+        "SAFETY_ENDPOINT_CANARY",
+        now=NOW,
+    )
+    app.state.content_entry_service.persist_entry(
+        version_ref=table.scenario_version_id,
+        document="scenario",
+        document_key="truth",
+        payload={"text": "REVEAL_ENTRY_CANARY", "revealOnSettlement": True},
+        audience=["reveal-on-settlement"],
+        position=2,
+    )
+
+    before = setup["host_client"].get(
+        f"/platform/api/tables/{table.id}/settlement"
+    )
+    assert before.status_code == 404
+    assert setup["host_client"].post(f"/platform/api/tables/{table.id}/start").status_code == 200
+    app.state.table_settlement_service.settle(
+        host.id,
+        table.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    host_payload = setup["host_client"].get(
+        f"/platform/api/tables/{table.id}/settlement"
+    )
+    player_payload = setup["player_client"].get(
+        f"/platform/api/tables/{table.id}/settlement"
+    )
+    author_payload = setup["author_client"].get(
+        f"/platform/api/tables/{table.id}/settlement"
+    )
+    outsider = setup["outsider_client"].get(
+        f"/platform/api/tables/{table.id}/settlement"
+    )
+
+    assert host_payload.status_code == 200
+    assert player_payload.status_code == 200
+    assert author_payload.status_code == 200
+    assert outsider.status_code == 404
+    payload = player_payload.json()
+    assert payload["tableId"] == table.id
+    assert payload["kind"] == "settled"
+    assert payload["publicLog"]["artifactId"]
+    assert payload["publicLog"]["memberId"]
+    assert len(payload["privateLines"]) == 2
+    assert all("events" not in item for item in payload["privateLines"])
+    assert all(
+        item["artifactId"] and item["runtimeSeatKey"]
+        for item in payload["privateLines"]
+    )
+    assert {item["seatId"] for item in payload["privateLines"]} == {
+        item["seatId"] for item in host_payload.json()["privateLines"]
+    }
+    [truth] = [
+        item for item in payload["revealEntries"] if item["documentKey"] == "truth"
+    ]
+    assert truth["summary"] == "REVEAL_ENTRY_CANARY"
+    assert payload["achievements"]
+    assert payload["audits"] == []
+    assert host_payload.json()["audits"]
+    assert author_payload.json()["audits"]
+    assert "SAFETY_ENDPOINT_CANARY" not in json.dumps(
+        [host_payload.json(), player_payload.json(), author_payload.json()]
+    )
 
 
 def _targeted_assist_table(
