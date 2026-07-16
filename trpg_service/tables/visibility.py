@@ -402,6 +402,7 @@ def _reveal_entries(session: Session, scenario_version_id: str) -> list[dict]:
             VersionContentEntryRecord.entry_id,
             VersionContentEntryRecord.audience,
             VersionContentEntryRecord.position,
+            ContentEntryRecord.payload_kind,
             ContentEntryRecord.search_text,
         )
         .join(
@@ -423,6 +424,7 @@ def _reveal_entries(session: Session, scenario_version_id: str) -> list[dict]:
             "document": row.document,
             "documentKey": row.document_key,
             "documentRole": row.document_role,
+            "payloadKind": row.payload_kind,
             "summary": (row.search_text or "")[:_MAX_REVEAL_SUMMARY_CHARS] or None,
         }
         for row in rows

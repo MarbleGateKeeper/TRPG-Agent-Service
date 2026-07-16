@@ -284,6 +284,7 @@ def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_p
     [truth] = [
         item for item in payload["revealEntries"] if item["documentKey"] == "truth"
     ]
+    assert truth["payloadKind"] == "json"
     assert truth["summary"] == "REVEAL_ENTRY_CANARY"
     assert payload["achievements"]
     assert payload["audits"] == []
