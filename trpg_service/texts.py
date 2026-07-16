@@ -127,6 +127,14 @@ TABLE_ERROR_MESSAGES = {
     "table_run_validation_failed": "剧本没有通过运行引擎校验，桌已退回就绪状态。",
 }
 
+TABLE_DEPARTURE_DEFAULT_OPTIONS = (
+    ("在局势恶化前主动撤退", "departed"),
+    ("向同伴告别后踏上另一段旅程", "departed"),
+    ("在混乱中失踪，去向无人知晓", "departed"),
+)
+TABLE_DEPARTURE_NARRATIVE_FALLBACK = "角色向同伴作别，离开了这段仍在继续的旅程。"
+TABLE_DEPARTURE_DIED_NARRATIVE_FALLBACK = "角色在最后的抉择中倒下，旅伴们带着这段记忆继续前行。"
+
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
     return f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"

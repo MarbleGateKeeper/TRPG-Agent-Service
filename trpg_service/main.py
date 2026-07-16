@@ -88,6 +88,7 @@ from trpg_service.storage.cards import (
 )
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.departures import PlayTableDepartureStore
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.library import (
@@ -112,6 +113,7 @@ from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStor
 from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
+from trpg_service.tables.departures import TableDepartureService
 from trpg_service.tables.run_service import TableRunService
 from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
@@ -247,16 +249,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         validation_cache=app.state.scenario_run_validation_store,
     )
     app.state.outbox = SqliteOutbox(app.state.engine)
-    app.state.table_deadline_scheduler = TableDeadlineScheduler(
-        tables=app.state.play_table_store,
-        seats=app.state.play_table_seat_store,
-        notifier=OutboxTableNotifier(
-            accounts=app.state.account_store,
-            outbox=app.state.outbox,
-            dispatch=lambda action: _dispatch_table_action(app, action),
-        ),
-        clock=lambda: app.state.platform_clock(),
-    )
     app.state.library_import_service = LibraryImportService(
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
@@ -331,6 +323,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         validator=CardMechanicsValidator(app.state.play_table_audit_store),
         nodes=app.state.card_node_store,
         fitness_checker=app.state.card_assist_service,
+    )
+    app.state.play_table_departure_store = PlayTableDepartureStore(app.state.engine)
+    app.state.table_departure_service = TableDepartureService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+        table_service=app.state.table_service,
+        card_service=app.state.card_service,
+        completion_bridge=app.state.card_assist_service._complete_from_sync_context,
+        audits=app.state.play_table_audit_store,
+    )
+    app.state.table_deadline_scheduler = TableDeadlineScheduler(
+        tables=app.state.play_table_store,
+        seats=app.state.play_table_seat_store,
+        notifier=OutboxTableNotifier(
+            accounts=app.state.account_store,
+            outbox=app.state.outbox,
+            dispatch=lambda action: _dispatch_table_action(app, action),
+        ),
+        clock=lambda: app.state.platform_clock(),
+        departure_expirer=app.state.table_departure_service.expire_pending,
     )
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(

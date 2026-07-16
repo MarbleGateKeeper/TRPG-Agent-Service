@@ -73,8 +73,14 @@ class TableDeadlineScheduler:
     notifier: TableNotifier
     clock: Callable[[], datetime]
     interval: float = 60.0
+    departure_expirer: Callable[[datetime], None] | None = None
 
     def tick(self, now: datetime) -> None:
+        if self.departure_expirer is not None:
+            try:
+                self.departure_expirer(now)
+            except Exception:
+                logger.exception("table departure expiry tick failed")
         effective_now = self._storage_time(now)
         for table in self.tables.list_by_status("preparing"):
             try:

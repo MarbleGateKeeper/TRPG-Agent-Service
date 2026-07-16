@@ -945,6 +945,12 @@ class PlayTableSeatRecord(Base):
         default=0,
     )
     safety_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    departure_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    departure_narrative: Mapped[str | None] = mapped_column(Text, nullable=True)
+    departed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     card_draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -959,6 +965,67 @@ class PlayTableSeatRecord(Base):
             "table_id",
             "player_account_id",
             unique=True,
+        ),
+    )
+
+
+class PlayTableDepartureRecord(Base):
+    __tablename__ = "play_table_departures"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("ptd"),
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    seat_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_table_seats.id"),
+        nullable=False,
+        index=True,
+    )
+    requested_by_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    request_reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="pending",
+        index=True,
+    )
+    options: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    selected_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    selected_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    narrative: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed', 'expired')",
+            name="ck_play_table_departures_status",
+        ),
+        CheckConstraint(
+            "selected_kind IS NULL OR selected_kind IN ('departed', 'died')",
+            name="ck_play_table_departures_kind",
+        ),
+        Index(
+            "uq_pending_departure_per_table",
+            "table_id",
+            unique=True,
+            sqlite_where=status == "pending",
         ),
     )
 
