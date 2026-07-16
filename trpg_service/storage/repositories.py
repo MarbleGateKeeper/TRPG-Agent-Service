@@ -1,4 +1,5 @@
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
+from trpg_service.storage.achievement_awards import AchievementAwardStore
 from trpg_service.storage.artifact_repository import add_artifact, get_artifact
 from trpg_service.storage.cards import (
     CardAssistMessageStore,
@@ -7,6 +8,7 @@ from trpg_service.storage.cards import (
     CharacterCardStore,
 )
 from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.evolution_proposals import EvolutionProposalStore
 from trpg_service.storage.library import (
     AchievementDefinitionStore,
     CanonNodeStore,
@@ -31,6 +33,7 @@ from trpg_service.storage.seat_binding_repository import (
     get_seat_binding_for_run_user,
     upsert_seat_binding,
 )
+from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.stage_route_repository import (
     upsert_group_stage_route,
     upsert_private_stage_route,
@@ -62,6 +65,7 @@ from trpg_service.storage.workbench_token_repository import (
 
 __all__ = [
     "AccountStore",
+    "AchievementAwardStore",
     "AchievementDefinitionStore",
     "CardAssistMessageStore",
     "CardNodeStore",
@@ -70,9 +74,11 @@ __all__ = [
     "CharacterCardStore",
     "ContentEntryStore",
     "ContentPackageStore",
+    "EvolutionProposalStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
     "PlayTableSeatStore",
+    "PlayTableSettlementStore",
     "PlayTableStore",
     "ScenarioStore",
     "SeriesStore",

@@ -244,8 +244,11 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
         }
 
     assert {
+        "achievement_awards",
         "card_snapshots",
         "character_cards",
+        "evolution_proposals",
+        "play_table_settlements",
         "play_tables",
         "play_table_seats",
         "play_table_runs",

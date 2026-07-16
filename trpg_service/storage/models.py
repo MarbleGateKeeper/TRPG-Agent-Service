@@ -1030,6 +1030,155 @@ class PlayTableDepartureRecord(Base):
     )
 
 
+class PlayTableSettlementRecord(Base):
+    __tablename__ = "play_table_settlements"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("stl"),
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    seat_summaries: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    revealed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    settled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('settled', 'aborted')",
+            name="ck_play_table_settlements_kind",
+        ),
+    )
+
+
+class AchievementAwardRecord(Base):
+    __tablename__ = "achievement_awards"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("awd"),
+    )
+    definition_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("achievement_definitions.id"),
+        nullable=False,
+        index=True,
+    )
+    player_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    seat_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_table_seats.id"),
+        nullable=False,
+        index=True,
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    awarded_by_account_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=True,
+        index=True,
+    )
+    awarded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    revoked_by_account_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=True,
+        index=True,
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('ai', 'milestone', 'host')",
+            name="ck_achievement_awards_source",
+        ),
+        Index(
+            "uq_achievement_awards_definition_player_table",
+            "definition_id",
+            "player_account_id",
+            "table_id",
+            unique=True,
+        ),
+    )
+
+
+class EvolutionProposalRecord(Base):
+    __tablename__ = "evolution_proposals"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("evp"),
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    series_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("series.id"),
+        nullable=False,
+        index=True,
+    )
+    channel: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="pending",
+        index=True,
+    )
+    adopted_resource_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    adopted_resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decided_by_account_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "channel IN ('overlay', 'world')",
+            name="ck_evolution_proposals_channel",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'adopted', 'downgraded', 'archived')",
+            name="ck_evolution_proposals_status",
+        ),
+    )
+
+
 class PlayTableAuditRecord(Base):
     __tablename__ = "play_table_audits"
 
