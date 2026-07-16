@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
@@ -14,6 +15,26 @@ from trpg_service.storage.models import (
 def _detach(session, record):
     if record is not None:
         session.expunge(record)
+    return record
+
+
+def link_play_table_run(
+    session: Session,
+    *,
+    play_table_id: str,
+    table_id: str,
+    run_id: str,
+    now: datetime,
+) -> PlayTableRunRecord:
+    record = PlayTableRunRecord(
+        play_table_id=play_table_id,
+        table_id=table_id,
+        run_id=run_id,
+        created_at=now,
+    )
+    session.add(record)
+    session.flush()
+    session.refresh(record)
     return record
 
 
@@ -29,16 +50,14 @@ class PlayTableRunStore:
         run_id: str,
         now: datetime,
     ) -> PlayTableRunRecord:
-        record = PlayTableRunRecord(
-            play_table_id=play_table_id,
-            table_id=table_id,
-            run_id=run_id,
-            created_at=now,
-        )
         with session_scope(self.engine) as session:
-            session.add(record)
-            session.flush()
-            session.refresh(record)
+            record = link_play_table_run(
+                session,
+                play_table_id=play_table_id,
+                table_id=table_id,
+                run_id=run_id,
+                now=now,
+            )
             return _detach(session, record)
 
     def get_for_play_table(self, play_table_id: str) -> PlayTableRunRecord | None:

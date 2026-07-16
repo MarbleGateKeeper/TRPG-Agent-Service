@@ -1,14 +1,27 @@
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.config import Settings
+from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
+from trpg_service.storage.content_entries import ContentEntryStore
 
 NOW = datetime(2035, 5, 1, tzinfo=UTC)
+
+
+class RecordingValidationBridge:
+    def __init__(self, *, ok: bool):
+        self.ok = ok
+        self.calls = []
+
+    def validate(self, path, schema=None):
+        self.calls.append(Path(path))
+        return SimpleNamespace(ok=self.ok, returncode=0 if self.ok else 1)
 
 
 def _client(tmp_path: Path):
@@ -35,7 +48,7 @@ def _client(tmp_path: Path):
         series_id=None,
         now=NOW,
     )
-    app.state.library_service.publish_scenario_version(
+    version = app.state.library_service.publish_scenario_version(
         author.id,
         scenario.id,
         rule_stack=[],
@@ -46,6 +59,16 @@ def _client(tmp_path: Path):
         migration_notes=None,
         now=NOW,
     )
+    ContentEntryService(ContentEntryStore(app.state.engine)).persist_document(
+        version.id,
+        "scenario",
+        {
+            "meta": {"scenarioId": "qq-bound-run", "title": scenario.name},
+            "scenes": [{"id": "scene.entry", "title": "Lantern Gate"}],
+        },
+        audience_by_key={"meta": ["public"], "scenes": ["public"]},
+    )
+    app.state.table_run_service.validation_bridge = RecordingValidationBridge(ok=True)
     app.state.library_service.set_publish_level(
         author.id,
         "scenario",

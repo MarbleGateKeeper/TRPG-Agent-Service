@@ -98,6 +98,10 @@ from trpg_service.storage.library import (
     SeriesStore,
 )
 from trpg_service.storage.outbox import SqliteOutbox
+from trpg_service.storage.play_table_runs import (
+    PlayTableRunStore,
+    ScenarioRunValidationStore,
+)
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
@@ -107,6 +111,7 @@ from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStor
 from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
+from trpg_service.tables.run_service import TableRunService
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
 
@@ -224,6 +229,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seats=app.state.play_table_seat_store,
         cards=app.state.character_card_store,
         snapshots=app.state.card_snapshot_store,
+    )
+    app.state.play_table_run_store = PlayTableRunStore(app.state.engine)
+    app.state.scenario_run_validation_store = ScenarioRunValidationStore(
+        app.state.engine
+    )
+    app.state.table_run_service = TableRunService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+        table_service=app.state.table_service,
+        content=app.state.content_entry_service,
+        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        audits=app.state.play_table_audit_store,
+        run_links=app.state.play_table_run_store,
+        validation_cache=app.state.scenario_run_validation_store,
     )
     app.state.outbox = SqliteOutbox(app.state.engine)
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
@@ -422,6 +441,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
         account_service=app.state.account_service,
         table_service=app.state.table_service,
+        table_run_service=app.state.table_run_service,
         platform_clock=lambda: app.state.platform_clock(),
     )
     pacing_model_arbiter = (

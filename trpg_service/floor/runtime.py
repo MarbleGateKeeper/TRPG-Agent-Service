@@ -258,6 +258,7 @@ class FloorRuntime:
     inbound_event_store: InboundEventStore | None = None
     account_service: AccountService | None = None
     table_service: TableService | None = None
+    table_run_service: object | None = None
     platform_clock: Callable[[], datetime] | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
@@ -613,6 +614,12 @@ class FloorRuntime:
         if command == "/开始":
             try:
                 started = self.table_service.start(account.id, table.id, now=self._platform_now())
+                if self.table_run_service is not None:
+                    self.table_run_service.begin_run(
+                        account.id,
+                        started.table.id,
+                        now=self._platform_now(),
+                    )
             except TableError as exc:
                 return self._group_message(
                     event.group_id,

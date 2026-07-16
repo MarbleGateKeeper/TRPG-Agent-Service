@@ -191,6 +191,40 @@ def register_initial_run_from_prepared_bundle(
     )
 
 
+def register_initial_run_from_play_table(
+    session: Session,
+    artifact_root: str | Path,
+    *,
+    play_table_id: str,
+    group_id: str,
+    run_state: dict,
+) -> ArtifactRecord:
+    source = {
+        "type": "play-table-run-state",
+        "playTableId": play_table_id,
+        "groupId": group_id,
+    }
+    target_dir = Path(artifact_root) / "runs" / play_table_id
+    written = _write_run_state_package(
+        target_dir=target_dir,
+        package_id=f"{play_table_id}.run-state.initial",
+        title=f"{play_table_id} initial run state",
+        run_state=run_state,
+        public_session_log=list(run_state.get("sessionLog") or []),
+        private_logs={},
+        patch_trace=[],
+        rule_trace=list(run_state.get("ruleTraceLog") or []),
+        runtime_context_diagnostics={},
+        source=source,
+    )
+    return _register_run_state_package_artifact(
+        session=session,
+        path=written.path,
+        artifact_root=artifact_root,
+        source=source,
+    )
+
+
 def register_next_run_after_turn(
     session: Session,
     artifact_root: str | Path,

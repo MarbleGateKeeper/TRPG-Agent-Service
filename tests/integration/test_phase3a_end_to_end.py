@@ -2,12 +2,15 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
+from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
+from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.tables.scheduler import TableDeadlineScheduler
 from trpg_service.tables.service import TableError
 
@@ -33,6 +36,15 @@ class FakeNotifier:
 
     def group(self, table_id: str, group_id: str, text: str) -> None:
         self.group_events.append((table_id, group_id, text))
+
+
+@dataclass
+class RecordingValidationBridge:
+    calls: list[Path] = field(default_factory=list)
+
+    def validate(self, path: Path, schema=None):
+        self.calls.append(Path(path))
+        return SimpleNamespace(ok=True, returncode=0)
 
 
 def _group_event(
@@ -92,6 +104,15 @@ def _publish_scenario(
         },
     )
     assert published.status_code == 201
+    ContentEntryService(ContentEntryStore(client.app.state.engine)).persist_document(
+        published.json()["id"],
+        "scenario",
+        {
+            "meta": {"scenarioId": scenario["id"], "title": name},
+            "scenes": [{"id": "scene.entry", "title": "Opening"}],
+        },
+        audience_by_key={"meta": ["public"], "scenes": ["public"]},
+    )
     assert client.post(
         f"/platform/api/author/scenarios/{scenario['id']}/publish-level",
         json={"publishLevel": publish_level},
@@ -121,6 +142,8 @@ def test_phase3a_complete_table_lifecycle_invitation_deadline_and_group_authoriz
         )
     )
     app.state.platform_clock = clock
+    validation_bridge = RecordingValidationBridge()
+    app.state.table_run_service.validation_bridge = validation_bridge
     for group_id in ("91001", "91002", "91003"):
         app.state.group_whitelist_store.add(group_id)
     author_provision = app.state.account_service.provision("92001", now=clock.now)
@@ -261,6 +284,7 @@ def test_phase3a_complete_table_lifecycle_invitation_deadline_and_group_authoriz
         )
         started = websocket.receive_json()
         assert "正式开始" in started["params"]["message"]
+        assert len(validation_bridge.calls) == 1
     assert app.state.play_table_store.get(table.id).status == "active"
     assert len(app.state.card_snapshot_store.list_for_table(table.id)) == 2
 

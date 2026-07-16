@@ -21,6 +21,7 @@ from trpg_service.storage.models import (
 _TABLE_TRANSITIONS = {
     "preparing": {"ready", "cancelled"},
     "ready": {"preparing", "active", "cancelled"},
+    "active": {"ready"},
 }
 _INVITE_STATUSES = {"invited", "accepted", "declined", "removed"}
 

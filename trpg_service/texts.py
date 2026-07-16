@@ -124,6 +124,7 @@ TABLE_ERROR_MESSAGES = {
     "table_full": "这张桌已达到剧本人数上限。",
     "table_not_preparing": "这张桌已封闭邀请或不再筹备。",
     "table_not_ready": "桌还未满足开始条件，请先查看 /桌况。",
+    "table_run_validation_failed": "剧本没有通过运行引擎校验，桌已退回就绪状态。",
 }
 
 
