@@ -358,15 +358,38 @@ def test_series_personal_author_and_npc_record_views_preserve_ownership_and_audi
     assert memorial["kind"] == "died"
     assert "DIED_NARRATIVE_CANARY" in json.dumps(memorial)
     assert home["tables"] == []
+    outsider_hidden = next(
+        item
+        for item in memorial["achievements"]
+        if item["definitionId"] == hidden_definition.id
+    )
+    assert outsider_hidden["name"] == "HIDDEN_AWARD_CANARY"
+    assert outsider_hidden["condition"] is None
 
     author_home = setup["author_client"].get(
         f"/platform/api/series/{setup['series'].id}/home"
     ).json()
     assert hidden_canon.id in {item["id"] for item in author_home["encyclopedia"]}
+    author_memorial = next(
+        item for item in author_home["hallOfFame"] if item["nodeId"] == died.id
+    )
+    assert next(
+        item
+        for item in author_memorial["achievements"]
+        if item["definitionId"] == hidden_definition.id
+    )["condition"] == "Only awarded players may read this."
     player_home = setup["player_client"].get(
         f"/platform/api/series/{setup['series'].id}/home"
     ).json()
     assert {item["id"] for item in player_home["tables"]} == {table.id}
+    player_memorial = next(
+        item for item in player_home["hallOfFame"] if item["nodeId"] == died.id
+    )
+    assert next(
+        item
+        for item in player_memorial["achievements"]
+        if item["definitionId"] == hidden_definition.id
+    )["condition"] == "Only awarded players may read this."
 
     personal = setup["player_client"].get("/platform/api/me/record")
     assert personal.status_code == 200

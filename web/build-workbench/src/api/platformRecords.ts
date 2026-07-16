@@ -3,7 +3,7 @@ import { PlatformAuthError } from "./platformAuth";
 export type RecordAchievement = {
   id: string;
   name: string;
-  condition: string;
+  condition: string | null;
   hidden: boolean;
   source: string;
   reason: string | null;

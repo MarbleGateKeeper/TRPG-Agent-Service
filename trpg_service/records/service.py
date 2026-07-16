@@ -196,7 +196,12 @@ class RecordsService:
                 series,
                 is_owner=is_owner,
             )
-            hall = self._hall_of_fame(session, series.id)
+            hall = self._hall_of_fame(
+                session,
+                series.id,
+                viewer_account_id,
+                viewer_is_owner=is_owner,
+            )
             return {
                 "series": {
                     "id": series.id,
@@ -944,7 +949,14 @@ class RecordsService:
             )
         return result
 
-    def _hall_of_fame(self, session, series_id: str) -> list[dict]:
+    def _hall_of_fame(
+        self,
+        session,
+        series_id: str,
+        viewer_account_id: str,
+        *,
+        viewer_is_owner: bool,
+    ) -> list[dict]:
         rows = session.execute(
             select(CardNodeRecord, CharacterCardRecord)
             .join(CharacterCardRecord, CharacterCardRecord.id == CardNodeRecord.card_id)
@@ -965,6 +977,26 @@ class RecordsService:
             summary = _experience_summary(node.experience)
             if node.kind == "died" and seat is not None and seat.departure_narrative:
                 summary = seat.departure_narrative
+            # 成就必须锚定到"该节点来源桌上的该席位";缺任一锚点时宁可不展示,
+            # 否则查询会退化成跨桌乃至跨系列的无过滤聚合。
+            achievements = (
+                self._achievement_payloads(
+                    session,
+                    table_id=node.source_table_id,
+                    seat_id=seat.id,
+                )
+                if node.source_table_id and seat is not None
+                else []
+            )
+            for item in achievements:
+                if (
+                    item["hidden"]
+                    and not viewer_is_owner
+                    and item["playerAccountId"] != viewer_account_id
+                ):
+                    # 隐藏成就的达成条件只对获得者与系列作者可见;
+                    # 名人堂不得向其他查看者剧透判定条件。
+                    item["condition"] = None
             result.append(
                 {
                     "cardId": card.id,
@@ -975,11 +1007,7 @@ class RecordsService:
                     "sourceTableId": node.source_table_id,
                     "summary": summary,
                     "experience": node.experience,
-                    "achievements": self._achievement_payloads(
-                        session,
-                        table_id=node.source_table_id,
-                        seat_id=seat.id if seat is not None else None,
-                    ),
+                    "achievements": achievements,
                     "createdAt": node.created_at.isoformat(),
                 }
             )
