@@ -1173,6 +1173,16 @@ class FloorRuntime:
         if event.scope == "private" and event.user_id is not None:
             private_context = self.private_contexts_by_user.get(event.user_id)
             if private_context is not None:
+                if (
+                    private_context.play_table_id is not None
+                    and self.seat_binding_store is not None
+                ):
+                    stored_context = self.seat_binding_store.context_for_user(event.user_id)
+                    if stored_context is None:
+                        self.private_contexts_by_user.pop(event.user_id, None)
+                        return None
+                    self.private_contexts_by_user[event.user_id] = stored_context
+                    private_context = stored_context
                 return private_context
             if self.seat_binding_store is not None:
                 stored_context = self.seat_binding_store.context_for_user(event.user_id)

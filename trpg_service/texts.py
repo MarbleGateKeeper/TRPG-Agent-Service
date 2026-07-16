@@ -134,6 +134,9 @@ TABLE_DEPARTURE_DEFAULT_OPTIONS = (
 )
 TABLE_DEPARTURE_NARRATIVE_FALLBACK = "角色向同伴作别，离开了这段仍在继续的旅程。"
 TABLE_DEPARTURE_DIED_NARRATIVE_FALLBACK = "角色在最后的抉择中倒下，旅伴们带着这段记忆继续前行。"
+TABLE_SUSPEND_NARRATIVE_FALLBACK = "这一幕暂告段落，众人在安全处歇脚，等待下一次相聚。"
+TABLE_SUSPENSION_SUMMARY_FALLBACK = "桌在当前场景暂时挂起；原 run、卡快照与纪念树保持不变。"
+TABLE_RESUME_NARRATIVE_FALLBACK = "前情仍在，众人重新回到未完的旅程中。"
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:

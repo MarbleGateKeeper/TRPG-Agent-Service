@@ -1,24 +1,32 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.library.content import ContentEntryService
+from trpg_service.runners.run_context import load_run_state
+from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     AccountRecord,
     CardSnapshotRecord,
     CharacterCardRecord,
+    NapCatBindingRecord,
     PlayTableRecord,
     PlayTableRunRecord,
     PlayTableSeatRecord,
+    SeatBindingRecord,
 )
 from trpg_service.storage.napcat_binding_repository import upsert_napcat_binding
 from trpg_service.storage.play_table_runs import (
@@ -31,6 +39,13 @@ from trpg_service.storage.seat_binding_repository import upsert_seat_binding
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import create_run, create_table, get_run
 from trpg_service.tables.service import TableError, TableService
+from trpg_service.texts import (
+    TABLE_RESUME_NARRATIVE_FALLBACK,
+    TABLE_SUSPEND_NARRATIVE_FALLBACK,
+    TABLE_SUSPENSION_SUMMARY_FALLBACK,
+)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -39,6 +54,14 @@ class TableRunBootstrap:
     table_id: str
     run_id: str
     current_run_artifact_id: str
+
+
+@dataclass(frozen=True)
+class TableRunIntermission:
+    table: PlayTableRecord
+    run_id: str
+    narrative: str
+    summary: str | None = None
 
 
 @dataclass
@@ -51,6 +74,7 @@ class TableRunService:
     audits: PlayTableAuditStore
     run_links: PlayTableRunStore
     validation_cache: ScenarioRunValidationStore
+    completion_bridge: Callable[[ModelRequest], ModelResponse] | None = None
 
     def begin_run(
         self,
@@ -73,6 +97,141 @@ class TableRunService:
         if not validation.passed:
             self._reject_invalid_run(table, now=now)
         return self._create_bootstrap(table, now=now)
+
+    def suspend(
+        self,
+        host_account_id: str,
+        play_table_id: str,
+        *,
+        now: datetime,
+    ) -> TableRunIntermission:
+        table = self._active_host_table(host_account_id, play_table_id)
+        link = self.run_links.get_for_play_table(table.id)
+        if link is None:
+            raise TableError("table_run_missing")
+        narrative, summary = self._suspension_copy(table, link)
+        with session_scope(self.engine) as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            current = session.get(PlayTableRecord, table.id)
+            current_link = session.scalar(
+                select(PlayTableRunRecord).where(
+                    PlayTableRunRecord.play_table_id == table.id
+                )
+            )
+            if (
+                current is None
+                or current.host_account_id != host_account_id
+                or current.status != "active"
+                or current_link is None
+            ):
+                raise TableError("table_not_active")
+            current.status = "suspended"
+            current.suspension_summary = summary
+            current.updated_at = now
+            session.execute(
+                delete(NapCatBindingRecord).where(
+                    NapCatBindingRecord.group_id == current.group_id,
+                    NapCatBindingRecord.table_id == current_link.table_id,
+                    NapCatBindingRecord.run_id == current_link.run_id,
+                )
+            )
+            session.execute(
+                update(SeatBindingRecord)
+                .where(
+                    SeatBindingRecord.table_id == current_link.table_id,
+                    SeatBindingRecord.run_id == current_link.run_id,
+                    SeatBindingRecord.status == "active",
+                )
+                .values(status="inactive", updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            self.audits.append(
+                session,
+                table_id=current.id,
+                seat_id=None,
+                kind="table_suspended",
+                payload={"reason": "host_requested"},
+                now=now,
+            )
+            session.flush()
+            session.refresh(current)
+            session.expunge(current)
+        return TableRunIntermission(
+            table=current,
+            run_id=link.run_id,
+            narrative=narrative,
+            summary=summary,
+        )
+
+    def resume(
+        self,
+        host_account_id: str,
+        play_table_id: str,
+        *,
+        now: datetime,
+    ) -> TableRunIntermission:
+        table = self._suspended_host_table(host_account_id, play_table_id)
+        self._ensure_group_available(table)
+        link = self.run_links.get_for_play_table(table.id)
+        if link is None:
+            raise TableError("table_run_missing")
+        narrative = self._resume_copy(table, link)
+        try:
+            with session_scope(self.engine) as session:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                current = session.get(PlayTableRecord, table.id)
+                current_link = session.scalar(
+                    select(PlayTableRunRecord).where(
+                        PlayTableRunRecord.play_table_id == table.id
+                    )
+                )
+                if (
+                    current is None
+                    or current.host_account_id != host_account_id
+                    or current.status != "suspended"
+                    or current_link is None
+                ):
+                    raise TableError("table_not_suspended")
+                occupied = session.scalar(
+                    select(PlayTableRecord.id)
+                    .where(
+                        PlayTableRecord.id != current.id,
+                        PlayTableRecord.group_id == current.group_id,
+                        PlayTableRecord.status == "active",
+                    )
+                    .limit(1)
+                )
+                if occupied is not None:
+                    raise TableError("group_active_table_conflict")
+                current.status = "active"
+                current.updated_at = now
+                session.flush()
+                upsert_napcat_binding(
+                    session,
+                    group_id=current.group_id,
+                    table_id=current_link.table_id,
+                    run_id=current_link.run_id,
+                )
+                self._restore_seat_bindings(session, current, current_link)
+                self.audits.append(
+                    session,
+                    table_id=current.id,
+                    seat_id=None,
+                    kind="table_resumed",
+                    payload={"reason": "host_requested"},
+                    now=now,
+                )
+                session.flush()
+                session.refresh(current)
+                session.expunge(current)
+        except IntegrityError as error:
+            raise TableError("group_active_table_conflict") from error
+        return TableRunIntermission(
+            table=current,
+            run_id=link.run_id,
+            narrative=narrative,
+            summary=current.suspension_summary,
+        )
 
     def _validate_scenario(self, table: PlayTableRecord, *, now: datetime):
         scenario_payload = self.content.reassemble(
@@ -296,3 +455,184 @@ class TableRunService:
                 run_id=link.run_id,
                 current_run_artifact_id=run.current_run_artifact_id,
             )
+
+    def _restore_seat_bindings(
+        self,
+        session,
+        table: PlayTableRecord,
+        link: PlayTableRunRecord,
+    ) -> None:
+        previous = list(
+            session.scalars(
+                select(SeatBindingRecord)
+                .where(
+                    SeatBindingRecord.platform == "napcat",
+                    SeatBindingRecord.table_id == link.table_id,
+                    SeatBindingRecord.run_id == link.run_id,
+                )
+                .order_by(SeatBindingRecord.created_at, SeatBindingRecord.id)
+            )
+        )
+        seat_key_by_user = {record.user_id: record.seat_key for record in previous}
+        seats = list(
+            session.scalars(
+                select(PlayTableSeatRecord).where(
+                    PlayTableSeatRecord.table_id == table.id,
+                    PlayTableSeatRecord.invite_status == "accepted",
+                )
+            )
+        )
+        for seat in seats:
+            account = session.get(AccountRecord, seat.player_account_id)
+            if account is None:
+                continue
+            seat_key = seat_key_by_user.get(account.qq_user_id)
+            if seat_key is None:
+                raise TableError("table_run_missing")
+            upsert_seat_binding(
+                session,
+                platform="napcat",
+                group_id=table.group_id,
+                table_id=link.table_id,
+                run_id=link.run_id,
+                user_id=account.qq_user_id,
+                seat_key=seat_key,
+            )
+
+    def _suspension_copy(
+        self,
+        table: PlayTableRecord,
+        link: PlayTableRunRecord,
+    ) -> tuple[str, str]:
+        if self.completion_bridge is None:
+            return TABLE_SUSPEND_NARRATIVE_FALLBACK, TABLE_SUSPENSION_SUMMARY_FALLBACK
+        try:
+            request = ModelRequest(
+                purpose="table-narrative",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Write one diegetic pause narration and one internal recap "
+                            "summary. Return one JSON object with narrative and summary "
+                            "strings."
+                        ),
+                    },
+                    {"role": "user", "content": self._intermission_context(table, link)},
+                ],
+                temperature=0.4,
+                metadata={"tableId": table.id, "operation": "suspend"},
+                response_format={"type": "json_object"},
+                max_output_tokens=800,
+            )
+            payload = json.loads(self.completion_bridge(request).text)
+            narrative = _bounded_nonempty_text(payload.get("narrative"))
+            summary = _bounded_nonempty_text(payload.get("summary"))
+            return narrative, summary
+        except Exception as error:
+            _log_intermission_failure("suspend", table.id, error)
+            return TABLE_SUSPEND_NARRATIVE_FALLBACK, TABLE_SUSPENSION_SUMMARY_FALLBACK
+
+    def _resume_copy(
+        self,
+        table: PlayTableRecord,
+        link: PlayTableRunRecord,
+    ) -> str:
+        if self.completion_bridge is None:
+            return TABLE_RESUME_NARRATIVE_FALLBACK
+        try:
+            request = ModelRequest(
+                purpose="table-narrative",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Write one concise group-facing recap that resumes the paused "
+                            "TRPG. Return one JSON object with a narrative string."
+                        ),
+                    },
+                    {"role": "user", "content": self._intermission_context(table, link)},
+                ],
+                temperature=0.4,
+                metadata={"tableId": table.id, "operation": "resume"},
+                response_format={"type": "json_object"},
+                max_output_tokens=800,
+            )
+            payload = json.loads(self.completion_bridge(request).text)
+            return _bounded_nonempty_text(payload.get("narrative"))
+        except Exception as error:
+            _log_intermission_failure("resume", table.id, error)
+            return TABLE_RESUME_NARRATIVE_FALLBACK
+
+    def _intermission_context(
+        self,
+        table: PlayTableRecord,
+        link: PlayTableRunRecord,
+    ) -> str:
+        run_state: dict = {}
+        with session_scope(self.engine) as session:
+            run = get_run(session, link.run_id)
+            artifact_id = run.current_run_artifact_id if run is not None else None
+        if artifact_id is not None:
+            resolved = DatabaseArtifactPathResolver(self.engine, self.artifact_root).resolve(
+                artifact_id
+            )
+            if resolved is not None:
+                try:
+                    run_state = load_run_state(resolved.path)
+                except Exception as error:
+                    _log_intermission_failure("context", table.id, error)
+        payload = {
+            "suspensionSummary": table.suspension_summary,
+            "position": deepcopy(run_state.get("position") or {}),
+            "recentPublicEvents": deepcopy((run_state.get("sessionLog") or [])[-8:]),
+        }
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True)[:24_000]
+
+    def _active_host_table(
+        self,
+        host_account_id: str,
+        play_table_id: str,
+    ) -> PlayTableRecord:
+        table = self.table_service.tables.get(play_table_id)
+        if table is None or table.host_account_id != host_account_id:
+            raise TableError("not_found")
+        if table.status != "active":
+            raise TableError("table_not_active")
+        return table
+
+    def _suspended_host_table(
+        self,
+        host_account_id: str,
+        play_table_id: str,
+    ) -> PlayTableRecord:
+        table = self.table_service.tables.get(play_table_id)
+        if table is None or table.host_account_id != host_account_id:
+            raise TableError("not_found")
+        if table.status != "suspended":
+            raise TableError("table_not_suspended")
+        return table
+
+    def _ensure_group_available(self, table: PlayTableRecord) -> None:
+        if any(
+            candidate.id != table.id and candidate.status == "active"
+            for candidate in self.table_service.tables.list_by_group(table.group_id)
+        ):
+            raise TableError("group_active_table_conflict")
+
+
+def _bounded_nonempty_text(value) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid_table_narrative")
+    return value.strip()[:2_000]
+
+
+def _log_intermission_failure(category: str, table_id: str, error: Exception) -> None:
+    logger.warning(
+        "table_narrative_failure",
+        extra={
+            "category": category,
+            "tableId": table_id,
+            "exceptionType": type(error).__name__,
+        },
+    )

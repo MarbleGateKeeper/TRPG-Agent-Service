@@ -324,6 +324,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         nodes=app.state.card_node_store,
         fitness_checker=app.state.card_assist_service,
     )
+    app.state.table_run_service.completion_bridge = (
+        app.state.card_assist_service._complete_from_sync_context
+    )
     app.state.play_table_departure_store = PlayTableDepartureStore(app.state.engine)
     app.state.table_departure_service = TableDepartureService(
         engine=app.state.engine,
