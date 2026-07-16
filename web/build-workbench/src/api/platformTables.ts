@@ -1,6 +1,6 @@
 import { PlatformAuthError } from "./platformAuth";
 
-export type TableStatus = "preparing" | "ready" | "active" | "suspended" | "settled" | "cancelled";
+export type TableStatus = "preparing" | "ready" | "active" | "suspended" | "settled" | "aborted" | "cancelled";
 export type InviteStatus = "invited" | "accepted" | "declined" | "removed";
 
 export type TableSeat = {
@@ -123,6 +123,9 @@ export type TableConsole = {
   table: TableSummary;
   seats: TableSeat[];
   departure: PendingDeparture | null;
+  settlementDecision: PendingSettlementDecision | null;
+  settlement: TableSettlement | null;
+  achievementDefinitions: TableAchievementDefinition[];
 };
 
 export type DepartureOption = {
@@ -137,6 +140,80 @@ export type PendingDeparture = {
   status: "pending";
   options: DepartureOption[];
   expiresAt: string;
+};
+
+export type SettlementOption = {
+  text: string;
+  kind: "settled" | "aborted";
+};
+
+export type PendingSettlementDecision = {
+  tableId: string;
+  decisionId: string;
+  kind: null;
+  narrative: null;
+  options: SettlementOption[];
+  expiresAt: string;
+};
+
+export type TableAchievementDefinition = {
+  id: string;
+  name: string;
+  condition: string;
+  hidden: boolean;
+};
+
+export type TableAchievementAward = {
+  id: string;
+  definitionId: string;
+  playerAccountId: string;
+  seatId: string;
+  source: "ai" | "milestone" | "host";
+  reason: string | null;
+  name: string;
+  condition: string;
+  hidden: boolean;
+  awardedAt: string;
+};
+
+export type TableSettlement = {
+  tableId: string;
+  kind: "settled" | "aborted";
+  summary: string;
+  seatSummaries: Record<string, unknown>;
+  revealedAt: string | null;
+  settledAt: string;
+  revealEntries: Array<{
+    entryId: string;
+    document: string;
+    documentKey: string;
+    summary: string | null;
+  }>;
+  achievements: TableAchievementAward[];
+};
+
+export type SettlementAction = {
+  tableId: string;
+  decisionId: string | null;
+  kind: "settled" | "aborted" | null;
+  narrative: string | null;
+  options: SettlementOption[];
+  expiresAt: string | null;
+  settlement: TableSettlement | null;
+};
+
+export type AchievementCorrection = {
+  id: string;
+  definitionId: string;
+  playerAccountId: string;
+  tableId: string;
+  seatId: string;
+  source: "ai" | "milestone" | "host";
+  reason: string | null;
+  awardedByAccountId: string | null;
+  awardedAt: string;
+  revokedAt: string | null;
+  revokedByAccountId: string | null;
 };
 
 export type TableIntermission = {
@@ -343,6 +420,35 @@ export function confirmDeparture(
   return post(`/platform/api/tables/${encodeURIComponent(tableId)}/departures/confirm`, choice);
 }
 
+export function requestSettlement(tableId: string): Promise<SettlementAction> {
+  return post<SettlementAction>(`/platform/api/tables/${encodeURIComponent(tableId)}/settlement`);
+}
+
+export function confirmSettlement(
+  tableId: string,
+  choice: { selection: number } | { customText: string },
+): Promise<SettlementAction> {
+  return post<SettlementAction>(`/platform/api/tables/${encodeURIComponent(tableId)}/settlement/confirm`, choice);
+}
+
+export function addAchievement(
+  tableId: string,
+  seatId: string,
+  definitionId: string,
+): Promise<AchievementCorrection> {
+  return post<AchievementCorrection>(`/platform/api/tables/${encodeURIComponent(tableId)}/achievements`, {
+    seatId,
+    definitionId,
+  });
+}
+
+export function revokeAchievement(
+  tableId: string,
+  awardId: string,
+): Promise<AchievementCorrection> {
+  return post<AchievementCorrection>(`/platform/api/tables/${encodeURIComponent(tableId)}/achievements/${encodeURIComponent(awardId)}/revoke`);
+}
+
 export const platformTables = {
   mine,
   preparation,
@@ -373,4 +479,8 @@ export const platformTables = {
   resumeTable,
   requestDeparture,
   confirmDeparture,
+  requestSettlement,
+  confirmSettlement,
+  addAchievement,
+  revokeAchievement,
 };

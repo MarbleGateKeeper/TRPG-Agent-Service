@@ -96,6 +96,26 @@ export type WorkbenchTarget = {
   entityId: string;
 };
 
+export type EvolutionProposal = {
+  id: string;
+  tableId: string;
+  seriesId: string;
+  scenarioId: string | null;
+  channel: "overlay" | "world";
+  payload: {
+    title: string;
+    summary: string;
+    materials?: Array<{ kind: string; name: string; description: string }>;
+    stateDelta?: Record<string, unknown>;
+  };
+  status: "pending" | "adopted" | "downgraded" | "archived";
+  adoptedResourceType: string | null;
+  adoptedResourceId: string | null;
+  decidedByAccountId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
@@ -240,6 +260,34 @@ export async function setScenarioEvolutionProfile(
   });
 }
 
+export async function evolutionProposals(): Promise<EvolutionProposal[]> {
+  const result = await request<{ proposals: EvolutionProposal[] }>(
+    "/platform/api/author/proposals",
+  );
+  return result.proposals;
+}
+
+export async function adoptEvolutionProposal(proposalId: string): Promise<void> {
+  await jsonRequest(
+    `/platform/api/author/proposals/${encodeURIComponent(proposalId)}/adopt`,
+    "POST",
+  );
+}
+
+export async function downgradeEvolutionProposal(proposalId: string): Promise<void> {
+  await jsonRequest(
+    `/platform/api/author/proposals/${encodeURIComponent(proposalId)}/downgrade`,
+    "POST",
+  );
+}
+
+export async function archiveEvolutionProposal(proposalId: string): Promise<void> {
+  await jsonRequest(
+    `/platform/api/author/proposals/${encodeURIComponent(proposalId)}/archive`,
+    "POST",
+  );
+}
+
 export const platformAuthor = {
   works,
   setPublishLevel,
@@ -257,4 +305,8 @@ export const platformAuthor = {
   deleteAchievement,
   setSeriesEvolutionProfile,
   setScenarioEvolutionProfile,
+  evolutionProposals,
+  adoptEvolutionProposal,
+  downgradeEvolutionProposal,
+  archiveEvolutionProposal,
 };

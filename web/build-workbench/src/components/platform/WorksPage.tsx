@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
+import { Archive, ArrowDown, Check, Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
 
 import {
   platformAuthor,
   type AuthorWorks,
   type EntityVersion,
+  type EvolutionProposal,
   type ProductType,
   type PublishGrant,
   type PublishLevel,
@@ -129,6 +130,7 @@ function VersionList({ versions }: { versions: EntityVersion[] }) {
 export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   const copy = workbenchCopy.platform.works;
   const [data, setData] = useState<AuthorWorks | null>(null);
+  const [proposals, setProposals] = useState<EvolutionProposal[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
@@ -151,13 +153,21 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
       ) {
         return copy.importInvalid;
       }
+      if (cause.message === "proposal_already_decided") {
+        return copy.proposalAlreadyDecided;
+      }
     }
     return copy.actionFailed;
   }
 
   async function load() {
     try {
-      setData(await platformAuthor.works());
+      const [nextWorks, nextProposals] = await Promise.all([
+        platformAuthor.works(),
+        platformAuthor.evolutionProposals(),
+      ]);
+      setData(nextWorks);
+      setProposals(nextProposals);
       setError(null);
     } catch (cause) {
       if (sessionLost(cause)) {
@@ -173,6 +183,9 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   }, []);
 
   async function run(operation: () => Promise<void>): Promise<boolean> {
+    if (busy) {
+      return false;
+    }
     setBusy(true);
     setError(null);
     setImported(false);
@@ -292,6 +305,45 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
         </button>
         {imported ? <p className="platform-success" role="status">{copy.importSuccess}</p> : null}
       </form>
+      <section className="platform-proposal-section" aria-labelledby="evolution-proposals-title">
+        <header>
+          <h2 id="evolution-proposals-title">{copy.proposalsTitle}</h2>
+          <p>{copy.proposalsBody}</p>
+        </header>
+        {proposals.length ? (
+          <div className="platform-proposal-grid">
+            {proposals.map((proposal) => (
+              <article className="platform-work-card" key={proposal.id}>
+                <header>
+                  <span className="platform-status-badge">{copy.proposalChannel(proposal.channel)}</span>
+                  <h3>{proposal.payload.title}</h3>
+                  <p>{proposal.payload.summary}</p>
+                  <small>{copy.proposalSource(proposal.tableId)}</small>
+                </header>
+                <p>{copy.proposalStatus(proposal.status)}</p>
+                {proposal.status === "pending" ? (
+                  <div className="platform-actions">
+                    <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformAuthor.adoptEvolutionProposal(proposal.id))} type="button">
+                      <Check aria-hidden="true" size={16} />
+                      {copy.adoptProposal}
+                    </button>
+                    {proposal.channel === "world" ? (
+                      <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformAuthor.downgradeEvolutionProposal(proposal.id))} type="button">
+                        <ArrowDown aria-hidden="true" size={16} />
+                        {copy.downgradeProposal}
+                      </button>
+                    ) : null}
+                    <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformAuthor.archiveEvolutionProposal(proposal.id))} type="button">
+                      <Archive aria-hidden="true" size={16} />
+                      {copy.archiveProposal}
+                    </button>
+                  </div>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        ) : <p>{copy.noProposals}</p>}
+      </section>
       <div className="platform-work-groups">
         <section>
           <h2>{copy.seriesTitle}</h2>

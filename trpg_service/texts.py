@@ -111,6 +111,7 @@ TABLE_ACTIVE_NOT_FOUND_MESSAGE = "当前群里没有可操作的进行中桌。"
 TABLE_SUSPENDED_NOT_FOUND_MESSAGE = "当前群里没有可续的挂起桌。"
 TABLE_INVITE_TARGET_REQUIRED = "请在 /邀请 后 @ 一位群成员。"
 TABLE_OPEN_CODE_REQUIRED = "请使用 /开桌 <剧本码>。"
+TABLE_REOPEN_ID_REQUIRED = "请使用 /重开 <桌号>。"
 TABLE_GENERIC_FAILURE = "桌操作没有成功，请稍后重试。"
 TABLE_ERROR_MESSAGES = {
     "account_not_active": "账号当前不可用，无法执行桌操作。",
@@ -156,7 +157,9 @@ TABLE_SUSPENSION_SUMMARY_FALLBACK = "桌在当前场景暂时挂起；原 run、
 TABLE_RESUME_NARRATIVE_FALLBACK = "前情仍在，众人重新回到未完的旅程中。"
 TABLE_DEPARTURE_TARGET_REQUIRED = "请在 /离场 后 @ 一位当前参与者。"
 TABLE_DEPARTURE_PLAYER_ACK = "离场申请已提交，发起者将选择离场方式。"
-TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE = "当前人数低于剧本最低人数；本期按“继续跑（减员）”处理并已记录。"
+TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE = (
+    "当前人数低于剧本最低人数；本期按“继续跑（减员）”处理并已记录。"
+)
 TABLE_SETTLEMENT_ABORT_OPTION = "中止收档，不延续本桌的世界演进"
 TABLE_SETTLEMENT_DEFAULT_OPTIONS = (
     ("撤离当前区域并向委托方上报未竟事项", "settled"),
@@ -166,7 +169,10 @@ TABLE_SETTLEMENT_DEFAULT_OPTIONS = (
 TABLE_SETTLEMENT_NARRATIVE_FALLBACK = "众人收起未竟的线索，为这段旅程写下暂时的句点。"
 TABLE_SETTLEMENT_SUMMARY_FALLBACK = "这段旅程在当前节点告一段落，桌内记录与角色经历已归档。"
 TABLE_SETTLEMENT_SEAT_SUMMARY_FALLBACK = "角色完成了本桌旅程，其经历已写入纪念树。"
-TABLE_SETTLEMENT_ANNOUNCEMENT_TEMPLATE = "桌 {table_id} 已结团，摘要、成就与揭幕内容现已对全桌成员开放。"
+TABLE_SETTLEMENT_ANNOUNCEMENT_TEMPLATE = (
+    "桌 {table_id} 已结团，摘要、成就与揭幕内容现已对全桌成员开放。"
+)
+TABLE_REOPENED_TEMPLATE = "原桌 {source_table_id} 已重开为 {table_id}，原参与者邀请已重新发送。"
 ACHIEVEMENT_SYSTEM_FIRST_TABLE_NAME = "初次归档"
 ACHIEVEMENT_SYSTEM_FIRST_TABLE_CONDITION = "完成第一场被归档的桌。"
 ACHIEVEMENT_SYSTEM_FIRST_TABLE_REASON = "这是玩家完成并归档的第一场桌。"
@@ -176,7 +182,9 @@ ACHIEVEMENT_SYSTEM_FIVE_TABLES_REASON = "这是玩家完成并归档的第五场
 ACHIEVEMENT_SYSTEM_THREE_CARD_SURVIVALS_NAME = "故人长行"
 ACHIEVEMENT_SYSTEM_THREE_CARD_SURVIVALS_CONDITION = "同一角色卡在三场正常结团中存续。"
 ACHIEVEMENT_SYSTEM_THREE_CARD_SURVIVALS_REASON = "这张角色卡已在三场正常结团中存续。"
-TABLE_ABORTED_ANNOUNCEMENT_TEMPLATE = "桌 {table_id} 已中止收档，角色经历与揭幕内容现已对全桌成员开放。"
+TABLE_ABORTED_ANNOUNCEMENT_TEMPLATE = (
+    "桌 {table_id} 已中止收档，角色经历与揭幕内容现已对全桌成员开放。"
+)
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
@@ -190,6 +198,22 @@ def table_settlement_announcement(table_id: str, kind: str) -> str:
         else TABLE_SETTLEMENT_ANNOUNCEMENT_TEMPLATE
     )
     return template.format(table_id=table_id)
+
+
+def table_settlement_options_message(*, table_id: str, options) -> str:
+    lines = [f"桌 {table_id} 需要确认收尾方式："]
+    for index, option in enumerate(options, start=1):
+        suffix = "（中止收档）" if option.kind == "aborted" else ""
+        lines.append(f"{index}. {option.text}{suffix}")
+    lines.append("发起者可在群内发送“/选 1”（或对应编号），或“/自定义 <收尾方式>”。")
+    return "\n".join(lines)
+
+
+def table_reopened_group_message(source_table_id: str, table_id: str) -> str:
+    return TABLE_REOPENED_TEMPLATE.format(
+        source_table_id=source_table_id,
+        table_id=table_id,
+    )
 
 
 def account_provisioned_private_message(

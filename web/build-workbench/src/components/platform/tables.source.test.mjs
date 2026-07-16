@@ -45,6 +45,10 @@ test("TableConsolePage covers preparation and active table controls", () => {
     "resumeTable",
     "requestDeparture",
     "confirmDeparture",
+    "requestSettlement",
+    "confirmSettlement",
+    "addAchievement",
+    "revokeAchievement",
   ]) {
     assert.match(consoleSource, new RegExp(`platformTables\\.${operation}`));
   }
@@ -53,6 +57,9 @@ test("TableConsolePage covers preparation and active table controls", () => {
   assert.match(consoleSource, /suspensionSummary/);
   assert.match(consoleSource, /departureKind/);
   assert.match(consoleSource, /data\.departure/);
+  assert.match(consoleSource, /data\.settlementDecision/);
+  assert.match(consoleSource, /data\.settlement/);
+  assert.match(consoleSource, /data\.achievementDefinitions/);
   assert.doesNotMatch(consoleSource, HARDCODED_CJK);
 });
 
@@ -89,6 +96,10 @@ test("platform table API client covers every Phase 3a endpoint", () => {
     "resumeTable",
     "requestDeparture",
     "confirmDeparture",
+    "requestSettlement",
+    "confirmSettlement",
+    "addAchievement",
+    "revokeAchievement",
   ]) {
     assert.match(apiSource, new RegExp(`function ${operation}`));
   }

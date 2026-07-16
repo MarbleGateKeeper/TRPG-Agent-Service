@@ -58,6 +58,7 @@ from trpg_service.texts import (
     TABLE_NOT_FOUND_MESSAGE,
     TABLE_ONLY_HOST_MESSAGE,
     TABLE_OPEN_CODE_REQUIRED,
+    TABLE_REOPEN_ID_REQUIRED,
     TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
     account_login_info_message,
     account_password_reset_message,
@@ -71,6 +72,9 @@ from trpg_service.texts import (
     table_invite_fallback_message,
     table_invite_private_message,
     table_opened_group_message,
+    table_reopened_group_message,
+    table_settlement_announcement,
+    table_settlement_options_message,
     table_started_message,
     table_status_message,
 )
@@ -270,15 +274,14 @@ class FloorRuntime:
     table_service: TableService | None = None
     table_run_service: object | None = None
     table_departure_service: object | None = None
+    table_settlement_service: object | None = None
     platform_clock: Callable[[], datetime] | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
     private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
     run_controls: dict[str, RunControlState] = field(default_factory=dict)
     stop_signals_by_artifact_id: dict[str, str | None] = field(default_factory=dict)
-    pending_table_invites: dict[str, PendingTableInviteDelivery] = field(
-        default_factory=dict
-    )
+    pending_table_invites: dict[str, PendingTableInviteDelivery] = field(default_factory=dict)
     processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
         default_factory=set
     )
@@ -532,7 +535,9 @@ class FloorRuntime:
             return []
         account = self.account_service.get_account(event.user_id)
         if account is None:
-            return self._group_message(event.group_id, table_command_error_message("account_not_found"))
+            return self._group_message(
+                event.group_id, table_command_error_message("account_not_found")
+            )
         if account.status != "active":
             return self._group_message(event.group_id, ACCOUNT_BANNED_NOTICE)
         normalized = " ".join(text.strip().split())
@@ -576,7 +581,7 @@ class FloorRuntime:
                 event.group_id,
                 table_status_message(self._table_status_payload(event.group_id)),
             )
-        if command in {"/挂桌", "/续桌", "/离场"} or command in {
+        if command in {"/挂桌", "/续桌", "/结团", "/离场"} or command in {
             "/选",
             "/自定义",
         }:
@@ -586,6 +591,12 @@ class FloorRuntime:
                 command,
                 argument,
                 text,
+            )
+        if command == "/重开":
+            return await self._handle_reopen_table_group_command(
+                event,
+                account,
+                argument,
             )
         table = self._latest_owned_table(event.group_id, account.id)
         if table is None:
@@ -671,6 +682,72 @@ class FloorRuntime:
             )
         return []
 
+    async def _handle_reopen_table_group_command(
+        self,
+        event: NormalizedNapCatEvent,
+        account,
+        table_id: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if not table_id:
+            return self._group_message(event.group_id, TABLE_REOPEN_ID_REQUIRED)
+        source = self.table_service.tables.get(table_id)
+        if source is None or source.group_id != event.group_id:
+            return self._group_message(event.group_id, TABLE_NOT_FOUND_MESSAGE)
+        if source.host_account_id != account.id:
+            return self._group_message(event.group_id, TABLE_ONLY_HOST_MESSAGE)
+        try:
+            result = await asyncio.to_thread(
+                self.table_service.reopen,
+                account.id,
+                source.id,
+                now=self._platform_now(),
+            )
+            scenario = await asyncio.to_thread(
+                self.table_service.scenario_for_table,
+                result.table,
+            )
+        except TableError as error:
+            return self._group_message(
+                event.group_id,
+                table_command_error_message(error.reason),
+            )
+        actions = []
+        for seat in result.seats:
+            participant = self.table_service.accounts.get_by_id(seat.player_account_id)
+            if participant is None:
+                continue
+            if not result.created and seat.reachable is not None:
+                continue
+            action = onebot_action(
+                "send_private_msg",
+                {
+                    "user_id": int(participant.qq_user_id),
+                    "message": table_invite_private_message(
+                        table_id=result.table.id,
+                        scenario_name=scenario.name,
+                        url=self._table_url(result.table.id),
+                        qq_user_id=participant.qq_user_id,
+                        initial_password=None,
+                    ),
+                },
+            )
+            self.pending_table_invites[action["echo"]] = PendingTableInviteDelivery(
+                table_id=result.table.id,
+                seat_id=seat.id,
+                group_id=event.group_id,
+                qq_user_id=participant.qq_user_id,
+            )
+            actions.append(action)
+        actions.extend(
+            self._group_message(
+                event.group_id,
+                table_reopened_group_message(source.id, result.table.id),
+            )
+        )
+        return actions
+
     async def _handle_table_private_command(
         self,
         event: NormalizedNapCatEvent,
@@ -736,6 +813,17 @@ class FloorRuntime:
     ) -> list[dict]:
         if event.group_id is None:
             return []
+        if command == "/结团":
+            return await self._request_table_settlement(event.group_id, account.id)
+        if command in {"/选", "/自定义"}:
+            settlement_actions = await self._confirm_table_settlement(
+                event.group_id,
+                account.id,
+                command,
+                argument,
+            )
+            if settlement_actions is not None:
+                return settlement_actions
         if command == "/续桌":
             table = self._latest_owned_table_by_status(
                 event.group_id,
@@ -863,6 +951,131 @@ class FloorRuntime:
             )
         return actions
 
+    async def _request_table_settlement(
+        self,
+        group_id: str,
+        account_id: str,
+    ) -> list[dict]:
+        if self.table_settlement_service is None:
+            return []
+        table = self._latest_owned_table_by_status(
+            group_id,
+            account_id,
+            {"active", "suspended"},
+        )
+        if table is None:
+            return self._missing_running_table_message(
+                group_id,
+                account_id,
+                {"active", "suspended"},
+                table_command_error_message("table_not_settleable"),
+            )
+        now = self._platform_now()
+        try:
+            result = await asyncio.to_thread(
+                self.table_settlement_service.request,
+                account_id,
+                table.id,
+                now=now,
+            )
+            if result.decision_id is not None:
+                return self._group_message(
+                    group_id,
+                    table_settlement_options_message(
+                        table_id=table.id,
+                        options=result.options,
+                    ),
+                )
+            if result.kind not in {"settled", "aborted"}:
+                raise TableError("invalid_settlement_kind")
+            await asyncio.to_thread(
+                self.table_settlement_service.settle,
+                account_id,
+                table.id,
+                kind=result.kind,
+                ending_narrative=result.narrative,
+                now=now,
+            )
+        except TableError as error:
+            return self._group_message(
+                group_id,
+                table_command_error_message(error.reason),
+            )
+        return self._group_message(
+            group_id,
+            table_settlement_announcement(table.id, result.kind),
+        )
+
+    async def _confirm_table_settlement(
+        self,
+        group_id: str,
+        account_id: str,
+        command: str,
+        argument: str,
+    ) -> list[dict] | None:
+        if self.table_settlement_service is None:
+            return None
+        table = self._latest_owned_pending_settlement_table(group_id, account_id)
+        if table is None:
+            return None
+        selection: int | str
+        if command == "/选":
+            try:
+                selection = int(argument)
+            except ValueError:
+                return self._group_message(
+                    group_id,
+                    table_command_error_message("settlement_selection_invalid"),
+                )
+        else:
+            selection = argument
+        now = self._platform_now()
+        try:
+            result = await asyncio.to_thread(
+                self.table_settlement_service.confirm,
+                account_id,
+                table.id,
+                selection=selection,
+                now=now,
+            )
+            if result.kind not in {"settled", "aborted"}:
+                raise TableError("invalid_settlement_kind")
+            await asyncio.to_thread(
+                self.table_settlement_service.settle,
+                account_id,
+                table.id,
+                kind=result.kind,
+                ending_narrative=result.narrative,
+                now=now,
+            )
+        except TableError as error:
+            return self._group_message(
+                group_id,
+                table_command_error_message(error.reason),
+            )
+        actions = self._group_message(group_id, result.narrative or "")
+        actions.extend(
+            self._group_message(
+                group_id,
+                table_settlement_announcement(table.id, result.kind),
+            )
+        )
+        return actions
+
+    def _latest_owned_pending_settlement_table(
+        self,
+        group_id: str,
+        account_id: str,
+    ):
+        for table in reversed(self.table_service.tables.list_by_group(group_id)):
+            if (
+                table.host_account_id == account_id
+                and table.status in {"active", "suspended"}
+                and self.table_settlement_service.decisions.pending_for_table(table.id) is not None
+            ):
+                return table
+        return None
+
     def _latest_owned_table_by_status(
         self,
         group_id: str,
@@ -916,8 +1129,7 @@ class FloorRuntime:
             (
                 table
                 for table in reversed(self.table_service.tables.list_by_group(group_id))
-                if table.host_account_id == account_id
-                and table.status in {"preparing", "ready"}
+                if table.host_account_id == account_id and table.status in {"preparing", "ready"}
             ),
             None,
         )
@@ -1037,9 +1249,7 @@ class FloorRuntime:
 
     def _is_removed_trpg_stage_command(self, text: str) -> bool:
         normalized = text.strip().casefold()
-        return normalized.startswith(
-            ("/trpg build", "/trpg prepare", "/trpg start")
-        )
+        return normalized.startswith(("/trpg build", "/trpg prepare", "/trpg start"))
 
     def _active_group_stage(self, event: NormalizedNapCatEvent) -> str | None:
         if self.stage_session_service is None:
@@ -1553,8 +1763,8 @@ class FloorRuntime:
                         stage=stage,
                         target_id=target_group_id,
                         text=message,
+                    )
                 )
-            )
         prepare_notice = self._prepare_seal_notification_action(
             inbound,
             target_group_id,
@@ -1566,9 +1776,7 @@ class FloorRuntime:
             try:
                 platform_user_id = int(user_id)
             except (TypeError, ValueError):
-                logger.warning(
-                    "withheld stage private reply: unresolvable target %r", user_id
-                )
+                logger.warning("withheld stage private reply: unresolvable target %r", user_id)
                 continue
             self._bind_private_stage_context(user_id, target_group_id, stage)
             action = onebot_action(
@@ -1730,11 +1938,7 @@ class FloorRuntime:
             if event.user_id is not None
             else None
         )
-        if (
-            seat is None
-            and event.user_id is not None
-            and self.seat_binding_store is not None
-        ):
+        if seat is None and event.user_id is not None and self.seat_binding_store is not None:
             stored_seat_key = self.seat_binding_store.seat_key_for_run_user(
                 context.table_id,
                 context.run_id,

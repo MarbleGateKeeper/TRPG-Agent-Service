@@ -172,6 +172,10 @@ class AchievementService:
             awards = ()
         return AchievementPlan(table_id=table.id, kind=kind, awards=awards)
 
+    def applicable_definitions(self, table_id: str) -> list[dict]:
+        _, _, definitions = self._adjudication_context(table_id)
+        return definitions
+
     def persist_in_session(
         self,
         session: Session,
@@ -194,15 +198,11 @@ class AchievementService:
             )
         )
         seats_by_id = {seat.id: seat for seat in seats}
-        allowed_definition_ids = set(
-            session.scalars(_applicable_definition_ids(scenario))
-        )
+        allowed_definition_ids = set(session.scalars(_applicable_definition_ids(scenario)))
         existing = {
             (award.definition_id, award.player_account_id): award
             for award in session.scalars(
-                select(AchievementAwardRecord).where(
-                    AchievementAwardRecord.table_id == table.id
-                )
+                select(AchievementAwardRecord).where(AchievementAwardRecord.table_id == table.id)
             )
         }
         for prepared in plan.awards:
@@ -295,15 +295,13 @@ class AchievementService:
                 seat is None
                 or seat.table_id != table.id
                 or seat.invite_status != "accepted"
-                or definition_id
-                not in set(session.scalars(_applicable_definition_ids(scenario)))
+                or definition_id not in set(session.scalars(_applicable_definition_ids(scenario)))
             ):
                 raise TableError("not_found")
             record = session.scalar(
                 select(AchievementAwardRecord).where(
                     AchievementAwardRecord.definition_id == definition_id,
-                    AchievementAwardRecord.player_account_id
-                    == seat.player_account_id,
+                    AchievementAwardRecord.player_account_id == seat.player_account_id,
                     AchievementAwardRecord.table_id == table.id,
                 )
             )
@@ -469,9 +467,7 @@ def _normalize_ai_awards(
 
 def _applicable_definition_filter(scenario: ScenarioRecord):
     clauses = [
-        (
-            AchievementDefinitionRecord.scope_type == "scenario"
-        )
+        (AchievementDefinitionRecord.scope_type == "scenario")
         & (AchievementDefinitionRecord.scope_id == scenario.id)
     ]
     if scenario.series_id is not None:
@@ -483,9 +479,7 @@ def _applicable_definition_filter(scenario: ScenarioRecord):
 
 
 def _applicable_definition_ids(scenario: ScenarioRecord):
-    return select(AchievementDefinitionRecord.id).where(
-        _applicable_definition_filter(scenario)
-    )
+    return select(AchievementDefinitionRecord.id).where(_applicable_definition_filter(scenario))
 
 
 def _scenario_in_session(
@@ -582,9 +576,7 @@ def _host_correction_context(
     if table is None or table.host_account_id != host_account_id:
         raise TableError("not_found")
     settlement = session.scalar(
-        select(PlayTableSettlementRecord).where(
-            PlayTableSettlementRecord.table_id == table.id
-        )
+        select(PlayTableSettlementRecord).where(PlayTableSettlementRecord.table_id == table.id)
     )
     if settlement is None:
         raise TableError("not_found")

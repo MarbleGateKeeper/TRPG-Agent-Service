@@ -91,6 +91,8 @@ def test_account_private_commands_have_a_distinct_classification(text):
         "/取消桌",
         "/挂桌",
         "/续桌",
+        "/结团",
+        "/重开 table_123",
         "/离场 @10005",
         "/选 2",
         "/自定义 从钟楼密道独自离开",

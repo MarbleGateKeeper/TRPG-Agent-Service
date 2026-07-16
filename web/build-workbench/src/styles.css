@@ -341,6 +341,34 @@ button {
   gap: var(--sp-4);
 }
 
+.platform-proposal-section {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.platform-proposal-section > header h2,
+.platform-proposal-section > header p {
+  margin: 0;
+}
+
+.platform-proposal-section > header p,
+.platform-proposal-section small {
+  color: var(--ink-soft);
+}
+
+.platform-proposal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--sp-3);
+}
+
+.platform-proposal-grid > *,
+.platform-proposal-grid header,
+.platform-proposal-grid small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .platform-work-groups > section {
   display: grid;
   align-content: start;

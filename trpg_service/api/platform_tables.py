@@ -24,6 +24,7 @@ from trpg_service.texts import (
     TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
     table_invite_fallback_message,
     table_invite_private_message,
+    table_settlement_announcement,
 )
 
 router = APIRouter(prefix="/platform/api/tables", tags=["platform-tables"])
@@ -180,6 +181,31 @@ class DepartureConfirmRequest(BaseModel):
         return self
 
 
+class SettlementConfirmRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    selection: int | None = Field(default=None, ge=1)
+    custom_text: str | None = Field(
+        default=None,
+        alias="customText",
+        min_length=1,
+        max_length=800,
+    )
+
+    @model_validator(mode="after")
+    def validate_choice(self):
+        if (self.selection is None) == (self.custom_text is None):
+            raise ValueError("provide exactly one settlement choice")
+        return self
+
+
+class AchievementAddRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    seat_id: str = Field(alias="seatId", min_length=1)
+    definition_id: str = Field(alias="definitionId", min_length=1)
+
+
 def _raise_table_http_error(error: TableError) -> None:
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail="not_found") from error
@@ -194,7 +220,10 @@ def _raise_table_http_error(error: TableError) -> None:
     if error.reason in {
         "departure_request_missing",
         "departure_request_pending",
+        "decision_pending",
         "group_active_table_conflict",
+        "settlement_decision_missing",
+        "table_not_settleable",
         "table_not_terminal",
         "table_not_active",
         "table_not_ready",
@@ -222,8 +251,7 @@ def _version_spectrum_payload(request: Request, version: ScenarioVersionRecord) 
             _package_version_payload(request, version_id) for version_id in version.rule_stack
         ],
         "backgroundStack": [
-            _package_version_payload(request, version_id)
-            for version_id in version.background_stack
+            _package_version_payload(request, version_id) for version_id in version.background_stack
         ],
     }
 
@@ -342,9 +370,7 @@ def _prime_scenario_versions(request: Request, version_ids: list[str]) -> None:
         cache = {}
         request.state._platform_scenario_versions = cache
     missing_ids = [
-        version_id
-        for version_id in dict.fromkeys(version_ids)
-        if version_id not in cache
+        version_id for version_id in dict.fromkeys(version_ids) if version_id not in cache
     ]
     if not missing_ids:
         return
@@ -369,17 +395,13 @@ def _prime_package_version_payloads(request: Request, version_ids: list[str]) ->
         cache = {}
         request.state._platform_package_version_payloads = cache
     missing_ids = [
-        version_id
-        for version_id in dict.fromkeys(version_ids)
-        if version_id not in cache
+        version_id for version_id in dict.fromkeys(version_ids) if version_id not in cache
     ]
     if not missing_ids:
         return
     store = request.app.state.library_service.content_packages
     versions = store.versions_by_id(missing_ids)
-    packages = store.packages_by_id(
-        [version.package_id for version in versions.values()]
-    )
+    packages = store.packages_by_id([version.package_id for version in versions.values()])
     for version_id in missing_ids:
         version = versions.get(version_id)
         if version is None:
@@ -407,17 +429,11 @@ def _prime_node_payloads(request: Request, table: PlayTableRecord, nodes: list) 
     if children_cache is None:
         children_cache = {}
         request.state._platform_card_node_children = children_cache
-    missing_node_ids = [
-        node.id for node in actual_nodes if node.id not in children_cache
-    ]
-    children_cache.update(
-        request.app.state.card_node_store.children_by_parent(missing_node_ids)
-    )
+    missing_node_ids = [node.id for node in actual_nodes if node.id not in children_cache]
+    children_cache.update(request.app.state.card_node_store.children_by_parent(missing_node_ids))
     scenario_version_ids = [table.scenario_version_id]
     scenario_version_ids.extend(
-        node.scenario_version_id
-        for node in actual_nodes
-        if node.scenario_version_id is not None
+        node.scenario_version_id for node in actual_nodes if node.scenario_version_id is not None
     )
     _prime_scenario_versions(request, scenario_version_ids)
     scenario_versions = request.state._platform_scenario_versions
@@ -428,9 +444,7 @@ def _prime_node_payloads(request: Request, table: PlayTableRecord, nodes: list) 
             version_ids.extend(version.rule_stack)
             version_ids.extend(version.background_stack)
     version_ids.extend(
-        node.rule_version_ref
-        for node in actual_nodes
-        if node.rule_version_ref is not None
+        node.rule_version_ref for node in actual_nodes if node.rule_version_ref is not None
     )
     _prime_package_version_payloads(request, version_ids)
 
@@ -533,10 +547,7 @@ def _departure_payload(record) -> dict:
         "tableId": record.table_id,
         "seatId": record.seat_id,
         "status": record.status,
-        "options": [
-            {"text": option["text"], "kind": option["kind"]}
-            for option in record.options
-        ],
+        "options": [{"text": option["text"], "kind": option["kind"]} for option in record.options],
         "expiresAt": record.expires_at.isoformat(),
     }
 
@@ -567,8 +578,7 @@ async def _deliver_table_invitation(
         table_id=table.id,
         scenario_name=scenario.name,
         url=(
-            f"{request.app.state.settings.public_base_url.rstrip('/')}"
-            f"/platform/tables/{table.id}"
+            f"{request.app.state.settings.public_base_url.rstrip('/')}/platform/tables/{table.id}"
         ),
         qq_user_id=qq_user_id,
         initial_password=initial_password,
@@ -626,7 +636,9 @@ def mine(request: Request, account: PlatformAccount):
             continue
         table = request.app.state.play_table_store.get(seat.table_id)
         if table is not None:
-            invitations.append({**_table_payload(request, table), "seat": _seat_payload(request, seat)})
+            invitations.append(
+                {**_table_payload(request, table), "seat": _seat_payload(request, seat)}
+            )
     return {
         "invitations": invitations,
         "hostedTables": [
@@ -698,6 +710,53 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
     }
 
 
+def _settlement_decision_payload(record) -> dict:
+    return {
+        "tableId": record.table_id,
+        "decisionId": record.id,
+        "kind": None,
+        "narrative": None,
+        "options": [{"text": option["text"], "kind": option["kind"]} for option in record.options],
+        "expiresAt": record.expires_at.isoformat(),
+    }
+
+
+def _settlement_trigger_payload(result) -> dict:
+    return {
+        "tableId": result.table_id,
+        "decisionId": result.decision_id,
+        "kind": result.kind,
+        "narrative": result.narrative,
+        "options": [{"text": option.text, "kind": option.kind} for option in result.options],
+        "expiresAt": _iso(result.expires_at),
+    }
+
+
+def _achievement_definition_payload(definition: dict) -> dict:
+    return {
+        "id": definition["definitionId"],
+        "name": definition["name"],
+        "condition": definition["condition"],
+        "hidden": definition["hidden"],
+    }
+
+
+def _achievement_award_payload(record) -> dict:
+    return {
+        "id": record.id,
+        "definitionId": record.definition_id,
+        "playerAccountId": record.player_account_id,
+        "tableId": record.table_id,
+        "seatId": record.seat_id,
+        "source": record.source,
+        "reason": record.reason,
+        "awardedByAccountId": record.awarded_by_account_id,
+        "awardedAt": record.awarded_at.isoformat(),
+        "revokedAt": _iso(record.revoked_at),
+        "revokedByAccountId": record.revoked_by_account_id,
+    }
+
+
 @router.get("/{table_id}/settlement")
 def settlement(table_id: str, request: Request, account: PlatformAccount):
     try:
@@ -707,6 +766,138 @@ def settlement(table_id: str, request: Request, account: PlatformAccount):
         )
     except TableError as error:
         _raise_table_http_error(error)
+
+
+@router.post("/{table_id}/settlement")
+async def request_settlement(
+    table_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    table = _host_table(request, table_id, account.id)
+    now = platform_now(request)
+    try:
+        result = await asyncio.to_thread(
+            request.app.state.table_settlement_service.request,
+            account.id,
+            table.id,
+            now=now,
+        )
+        if result.decision_id is not None:
+            return {**_settlement_trigger_payload(result), "settlement": None}
+        if result.kind not in {"settled", "aborted"}:
+            raise TableError("invalid_settlement_kind")
+        await asyncio.to_thread(
+            request.app.state.table_settlement_service.settle,
+            account.id,
+            table.id,
+            kind=result.kind,
+            ending_narrative=result.narrative,
+            now=now,
+        )
+        visible = await asyncio.to_thread(
+            request.app.state.settlement_visibility_service.read_settlement,
+            account.id,
+            table.id,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    await _send_table_group_message(
+        request,
+        table,
+        table_settlement_announcement(table.id, result.kind),
+    )
+    return {**_settlement_trigger_payload(result), "settlement": visible}
+
+
+@router.post("/{table_id}/settlement/confirm")
+async def confirm_settlement(
+    table_id: str,
+    payload: SettlementConfirmRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    table = _host_table(request, table_id, account.id)
+    selection: int | str = (
+        payload.selection if payload.selection is not None else payload.custom_text or ""
+    )
+    now = platform_now(request)
+    try:
+        result = await asyncio.to_thread(
+            request.app.state.table_settlement_service.confirm,
+            account.id,
+            table.id,
+            selection=selection,
+            now=now,
+        )
+        if result.kind not in {"settled", "aborted"}:
+            raise TableError("invalid_settlement_kind")
+        await asyncio.to_thread(
+            request.app.state.table_settlement_service.settle,
+            account.id,
+            table.id,
+            kind=result.kind,
+            ending_narrative=result.narrative,
+            now=now,
+        )
+        visible = await asyncio.to_thread(
+            request.app.state.settlement_visibility_service.read_settlement,
+            account.id,
+            table.id,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    if result.narrative:
+        await _send_table_group_message(request, table, result.narrative)
+    await _send_table_group_message(
+        request,
+        table,
+        table_settlement_announcement(table.id, result.kind),
+    )
+    return {**_settlement_trigger_payload(result), "settlement": visible}
+
+
+@router.post("/{table_id}/achievements", status_code=status.HTTP_201_CREATED)
+async def add_achievement(
+    table_id: str,
+    payload: AchievementAddRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    _host_table(request, table_id, account.id)
+    try:
+        award = await asyncio.to_thread(
+            request.app.state.achievement_service.add_by_host,
+            account.id,
+            table_id,
+            payload.seat_id,
+            payload.definition_id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return _achievement_award_payload(award)
+
+
+@router.post("/{table_id}/achievements/{award_id}/revoke")
+async def revoke_achievement(
+    table_id: str,
+    award_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    _host_table(request, table_id, account.id)
+    try:
+        award = await asyncio.to_thread(
+            request.app.state.achievement_service.revoke_by_host,
+            account.id,
+            table_id,
+            award_id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return _achievement_award_payload(award)
 
 
 @router.get("/{table_id}/usable-nodes")
@@ -819,8 +1010,15 @@ def upgrade_options(
             if error.reason == "card_upgrade_target_invalid":
                 continue
             _raise_table_http_error(error)
-        options.append({"targetVersion": _package_version_payload(request, version_id), "migrationChain": chain})
-    selected = next((item for item in options if item["targetVersion"]["id"] == target_version_id), None)
+        options.append(
+            {
+                "targetVersion": _package_version_payload(request, version_id),
+                "migrationChain": chain,
+            }
+        )
+    selected = next(
+        (item for item in options if item["targetVersion"]["id"] == target_version_id), None
+    )
     if target_version_id is not None and selected is None:
         raise HTTPException(status_code=400, detail="card_upgrade_target_invalid")
     return {
@@ -1141,6 +1339,19 @@ def console(table_id: str, request: Request, account: PlatformAccount):
     table = _host_table(request, table_id, account.id)
     audits = request.app.state.play_table_audit_store.list_for_table(table.id)
     departure = request.app.state.play_table_departure_store.pending_for_table(table.id)
+    settlement_decision = request.app.state.play_table_settlement_decision_store.pending_for_table(
+        table.id
+    )
+    settlement_payload = None
+    if table.status in {"settled", "aborted"}:
+        try:
+            settlement_payload = request.app.state.settlement_visibility_service.read_settlement(
+                account.id,
+                table.id,
+            )
+        except TableError as error:
+            _raise_table_http_error(error)
+    definitions = request.app.state.achievement_service.applicable_definitions(table.id)
     return {
         "table": _table_payload(request, table),
         "seats": [
@@ -1148,6 +1359,15 @@ def console(table_id: str, request: Request, account: PlatformAccount):
             for seat in request.app.state.play_table_seat_store.seats_for(table.id)
         ],
         "departure": _departure_payload(departure) if departure is not None else None,
+        "settlementDecision": (
+            _settlement_decision_payload(settlement_decision)
+            if settlement_decision is not None
+            else None
+        ),
+        "settlement": settlement_payload,
+        "achievementDefinitions": [
+            _achievement_definition_payload(definition) for definition in definitions
+        ],
     }
 
 
@@ -1239,9 +1459,7 @@ async def reopen(table_id: str, request: Request, account: PlatformAccount):
                 initial_password=None,
                 now=now,
             )
-        invitations.append(
-            await asyncio.to_thread(_seat_payload, request, delivered)
-        )
+        invitations.append(await asyncio.to_thread(_seat_payload, request, delivered))
     return {
         "sourceTableId": result.source_table.id,
         "table": await asyncio.to_thread(_table_payload, request, result.table),
@@ -1366,10 +1584,7 @@ async def request_departure(
         "id": proposal.id,
         "tableId": proposal.table_id,
         "seatId": proposal.seat_id,
-        "options": [
-            {"text": option.text, "kind": option.kind}
-            for option in proposal.options
-        ],
+        "options": [{"text": option.text, "kind": option.kind} for option in proposal.options],
         "expiresAt": proposal.expires_at.isoformat(),
     }
 

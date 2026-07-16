@@ -14,6 +14,7 @@ from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.table_run_repository import get_run
 
 NOW = datetime(2035, 5, 1, tzinfo=UTC)
@@ -199,16 +200,12 @@ def test_open_invite_status_and_start_commands_complete_the_group_flow(tmp_path)
             )
             client.app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
 
-        websocket.send_json(
-            _group_event(message_id=3, user_id=60002, text="/桌况")
-        )
+        websocket.send_json(_group_event(message_id=3, user_id=60002, text="/桌况"))
         status = websocket.receive_json()
         assert status["action"] == "send_group_msg"
         assert "已就绪" in status["params"]["message"]
 
-        websocket.send_json(
-            _group_event(message_id=4, user_id=60002, text="/开始")
-        )
+        websocket.send_json(_group_event(message_id=4, user_id=60002, text="/开始"))
         started = websocket.receive_json()
         assert started["action"] == "send_group_msg"
         assert "正式开始" in started["params"]["message"]
@@ -319,10 +316,13 @@ def test_invite_auto_provisions_target_and_includes_credentials_and_disclosure(t
     assert "初始密码" in message
     provisioned = client.app.state.account_store.get_by_qq_user_id("60006")
     assert provisioned is not None
-    assert client.app.state.play_table_seat_store.get_by_player(
-        table.id,
-        provisioned.id,
-    ).reachable is True
+    assert (
+        client.app.state.play_table_seat_store.get_by_player(
+            table.id,
+            provisioned.id,
+        ).reachable
+        is True
+    )
 
 
 def test_table_status_hides_removed_seats_and_preserves_other_states(tmp_path):
@@ -360,9 +360,7 @@ def test_table_status_hides_removed_seats_and_preserves_other_states(tmp_path):
     )
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _group_event(message_id=9, user_id=60002, text="/桌况")
-        )
+        websocket.send_json(_group_event(message_id=9, user_id=60002, text="/桌况"))
         response = websocket.receive_json()
 
     message = response["params"]["message"]
@@ -416,9 +414,7 @@ def test_invite_private_dispatch_failure_falls_back_to_group_at(
         group_messages = [websocket.receive_json(), websocket.receive_json()]
 
     fallback = next(
-        action
-        for action in group_messages
-        if "先私聊 bot 一句话" in action["params"]["message"]
+        action for action in group_messages if "先私聊 bot 一句话" in action["params"]["message"]
     )
     assert "@60005" in fallback["params"]["message"]
     invited = client.app.state.account_store.get_by_qq_user_id("60005")
@@ -436,9 +432,7 @@ def test_non_host_start_gets_host_only_message(tmp_path):
     )
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _group_event(message_id=20, user_id=60003, text="/开始")
-        )
+        websocket.send_json(_group_event(message_id=20, user_id=60003, text="/开始"))
         response = websocket.receive_json()
 
     assert response["action"] == "send_group_msg"
@@ -460,9 +454,9 @@ def test_table_group_commands_are_silent_in_private_chat(tmp_path):
         websocket.send_json(_private_event(message_id=32, user_id=60002, text="/挂桌"))
         websocket.send_json(_private_event(message_id=33, user_id=60002, text="/续桌"))
         websocket.send_json(_private_event(message_id=34, user_id=60002, text="/选 1"))
-        websocket.send_json(
-            _private_event(message_id=31, user_id=60002, text="/登录")
-        )
+        websocket.send_json(_private_event(message_id=35, user_id=60002, text="/结团"))
+        websocket.send_json(_private_event(message_id=36, user_id=60002, text="/重开 table_123"))
+        websocket.send_json(_private_event(message_id=31, user_id=60002, text="/登录"))
         delimiter = websocket.receive_json()
 
     assert delimiter["action"] == "send_private_msg"
@@ -476,17 +470,13 @@ def test_suspend_and_resume_commands_use_fallback_copy_without_blocking_state(tm
     table = _activate_table(client, scenario, host, player)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _group_event(message_id=40, user_id=60002, text="/挂桌")
-        )
+        websocket.send_json(_group_event(message_id=40, user_id=60002, text="/挂桌"))
         suspended = websocket.receive_json()
         assert suspended["action"] == "send_group_msg"
         assert "暂告段落" in suspended["params"]["message"]
         assert client.app.state.play_table_store.get(table.id).status == "suspended"
 
-        websocket.send_json(
-            _group_event(message_id=41, user_id=60002, text="/续桌")
-        )
+        websocket.send_json(_group_event(message_id=41, user_id=60002, text="/续桌"))
         resumed = websocket.receive_json()
 
     assert resumed["action"] == "send_group_msg"
@@ -494,9 +484,7 @@ def test_suspend_and_resume_commands_use_fallback_copy_without_blocking_state(tm
     assert client.app.state.play_table_store.get(table.id).status == "active"
     raw_provider = client.app.state.model_provider.inner
     assert [
-        request.purpose
-        for request in raw_provider.requests
-        if request.purpose == "table-narrative"
+        request.purpose for request in raw_provider.requests if request.purpose == "table-narrative"
     ] == ["table-narrative", "table-narrative"]
 
 
@@ -505,9 +493,7 @@ def test_player_private_departure_notifies_host_and_host_choice_completes(tmp_pa
     table = _activate_table(client, scenario, host, player)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _private_event(message_id=50, user_id=60003, text="/离场")
-        )
+        websocket.send_json(_private_event(message_id=50, user_id=60003, text="/离场"))
         player_ack = websocket.receive_json()
         host_options = websocket.receive_json()
         assert player_ack["action"] == "send_private_msg"
@@ -517,9 +503,7 @@ def test_player_private_departure_notifies_host_and_host_choice_completes(tmp_pa
         assert host_options["params"]["user_id"] == 60002
         assert "/选 1" in host_options["params"]["message"]
 
-        websocket.send_json(
-            _group_event(message_id=51, user_id=60002, text="/选 1")
-        )
+        websocket.send_json(_group_event(message_id=51, user_id=60002, text="/选 1"))
         narrative = websocket.receive_json()
         reduced = websocket.receive_json()
 
@@ -542,9 +526,7 @@ def test_host_group_departure_requires_target_then_returns_options(tmp_path):
     _activate_table(client, scenario, host, player)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _group_event(message_id=60, user_id=60002, text="/离场")
-        )
+        websocket.send_json(_group_event(message_id=60, user_id=60002, text="/离场"))
         missing = websocket.receive_json()
         assert "@" in missing["params"]["message"]
 
@@ -582,23 +564,17 @@ def test_run_state_table_commands_enforce_host_banned_and_missing_table_rules(tm
     _activate_table(client, scenario, host, player)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _group_event(message_id=70, user_id=60003, text="/挂桌")
-        )
+        websocket.send_json(_group_event(message_id=70, user_id=60003, text="/挂桌"))
         non_host = websocket.receive_json()
         assert "只有发起者" in non_host["params"]["message"]
 
-        websocket.send_json(
-            _group_event(message_id=71, user_id=60003, text="/离场", mention=60003)
-        )
+        websocket.send_json(_group_event(message_id=71, user_id=60003, text="/离场", mention=60003))
         non_host_departure = websocket.receive_json()
         assert "只有发起者" in non_host_departure["params"]["message"]
 
     client.app.state.account_store.set_status(player.id, "banned", now=NOW)
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _private_event(message_id=72, user_id=60003, text="/离场")
-        )
+        websocket.send_json(_private_event(message_id=72, user_id=60003, text="/离场"))
         banned = websocket.receive_json()
     assert "停用" in banned["params"]["message"] or "封禁" in banned["params"]["message"]
 
@@ -607,14 +583,140 @@ def test_run_state_table_commands_report_missing_active_and_suspended_tables(tmp
     client, _, _, _ = _client(tmp_path)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            _private_event(message_id=80, user_id=60003, text="/离场")
-        )
+        websocket.send_json(_private_event(message_id=80, user_id=60003, text="/离场"))
         no_active_private = websocket.receive_json()
         assert "进行中" in no_active_private["params"]["message"]
 
-        websocket.send_json(
-            _group_event(message_id=81, user_id=60002, text="/续桌")
-        )
+        websocket.send_json(_group_event(message_id=81, user_id=60002, text="/续桌"))
         no_suspended = websocket.receive_json()
     assert "挂起" in no_suspended["params"]["message"]
+
+
+def test_settlement_command_uses_slash_choices_and_completes_the_pipeline(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    table = _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=90, user_id=60002, text="/结团"))
+        options = websocket.receive_json()
+        assert options["action"] == "send_group_msg"
+        assert "/选 1" in options["params"]["message"]
+        assert "/自定义 " in options["params"]["message"]
+        assert client.app.state.play_table_store.get(table.id).status == "active"
+
+        websocket.send_json(_group_event(message_id=91, user_id=60002, text="/选 1"))
+        narrative = websocket.receive_json()
+        announcement = websocket.receive_json()
+
+    assert narrative["action"] == "send_group_msg"
+    assert narrative["params"]["message"]
+    assert announcement["action"] == "send_group_msg"
+    assert "已结团" in announcement["params"]["message"]
+    assert client.app.state.play_table_store.get(table.id).status == "settled"
+    assert PlayTableSettlementStore(client.app.state.engine).get_for_table(table.id) is not None
+
+
+def test_settlement_command_enforces_host_banned_and_missing_table_rules(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=92, user_id=60003, text="/结团"))
+        non_host = websocket.receive_json()
+        assert "只有发起者" in non_host["params"]["message"]
+
+    client.app.state.account_store.set_status(player.id, "banned", now=NOW)
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=93, user_id=60003, text="/结团"))
+        banned = websocket.receive_json()
+    assert "封禁" in banned["params"]["message"]
+
+    empty, _, _, _ = _client(tmp_path / "empty")
+    with empty.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=94, user_id=60002, text="/结团"))
+        missing = websocket.receive_json()
+    assert "可结团" in missing["params"]["message"]
+
+
+def test_reopen_command_clones_roster_delivers_once_and_requires_same_group(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    source = client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    client.app.state.table_service.invite(
+        host.id,
+        source.id,
+        player.qq_user_id,
+        now=NOW,
+    )
+    client.app.state.table_service.respond(player.id, source.id, accept=True, now=NOW)
+    client.app.state.table_service.cancel(host.id, source.id, now=NOW)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(
+                message_id=95,
+                user_id=60002,
+                text=f"/重开 {source.id}",
+            )
+        )
+        actions = [
+            websocket.receive_json(),
+            websocket.receive_json(),
+            websocket.receive_json(),
+        ]
+        private = [action for action in actions if action["action"] == "send_private_msg"]
+        [ack] = [action for action in actions if action["action"] == "send_group_msg"]
+        assert {action["params"]["user_id"] for action in private} == {60002, 60003}
+        replay_id = client.app.state.play_table_store.get(source.id).reopened_as
+        assert replay_id and all(replay_id in action["params"]["message"] for action in private)
+        assert source.id in ack["params"]["message"] and replay_id in ack["params"]["message"]
+
+        websocket.send_json(
+            _group_event(
+                message_id=96,
+                user_id=60002,
+                text=f"/重开 {source.id}",
+            )
+        )
+        retry = websocket.receive_json()
+
+    assert retry["action"] == "send_group_msg"
+    assert replay_id in retry["params"]["message"]
+    assert len(client.app.state.play_table_store.list_by_host(host.id)) == 2
+
+    client.app.state.group_whitelist_store.add("70002")
+    other = client.app.state.table_service.open_table(
+        host.id,
+        "70002",
+        scenario.share_code,
+        now=NOW,
+    )
+    client.app.state.table_service.cancel(host.id, other.id, now=NOW)
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=97, user_id=60002, text=f"/重开 {other.id}"))
+        wrong_group = websocket.receive_json()
+    assert "没有可操作" in wrong_group["params"]["message"]
+    assert client.app.state.play_table_store.get(other.id).reopened_as is None
+
+
+def test_reopen_command_rejects_a_group_removed_from_the_whitelist(tmp_path):
+    client, scenario, host, _ = _client(tmp_path)
+    source = client.app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    client.app.state.table_service.cancel(host.id, source.id, now=NOW)
+    client.app.state.group_whitelist_store.remove("70001")
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(_group_event(message_id=98, user_id=60002, text=f"/重开 {source.id}"))
+        response = websocket.receive_json()
+
+    assert "未开通" in response["params"]["message"]
+    assert client.app.state.play_table_store.get(source.id).reopened_as is None

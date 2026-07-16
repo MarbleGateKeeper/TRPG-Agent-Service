@@ -30,6 +30,10 @@ test("platform author client covers works management and targeted workbench sess
     "revokeSubject",
     "importPackage",
     "openWorkbenchSession",
+    "evolutionProposals",
+    "adoptEvolutionProposal",
+    "downgradeEvolutionProposal",
+    "archiveEvolutionProposal",
   ]) {
     assert.match(apiSource, new RegExp(`function ${operation}`));
   }
@@ -73,4 +77,13 @@ test("WorksPage guards double submits and distinguishes failure copy", () => {
   assert.match(worksSource, /failureCopy/);
   assert.match(worksSource, /upload_too_large/);
   assert.match(worksSource, /\{error\}/);
+});
+
+test("WorksPage reviews settlement evolution proposals without hardcoded CJK", () => {
+  assert.match(worksSource, /platformAuthor\.evolutionProposals/);
+  assert.match(worksSource, /platformAuthor\.adoptEvolutionProposal/);
+  assert.match(worksSource, /platformAuthor\.downgradeEvolutionProposal/);
+  assert.match(worksSource, /platformAuthor\.archiveEvolutionProposal/);
+  assert.match(worksSource, /proposal\.channel === "world"/);
+  assert.doesNotMatch(worksSource, HARDCODED_CJK);
 });

@@ -242,9 +242,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         snapshots=app.state.card_snapshot_store,
     )
     app.state.play_table_run_store = PlayTableRunStore(app.state.engine)
-    app.state.scenario_run_validation_store = ScenarioRunValidationStore(
-        app.state.engine
-    )
+    app.state.scenario_run_validation_store = ScenarioRunValidationStore(app.state.engine)
     app.state.table_run_service = TableRunService(
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
@@ -502,6 +500,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         table_service=app.state.table_service,
         table_run_service=app.state.table_run_service,
         table_departure_service=app.state.table_departure_service,
+        table_settlement_service=app.state.table_settlement_service,
         platform_clock=lambda: app.state.platform_clock(),
     )
     pacing_model_arbiter = (

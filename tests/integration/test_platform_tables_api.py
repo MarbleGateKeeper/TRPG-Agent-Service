@@ -237,9 +237,7 @@ def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_p
         position=2,
     )
 
-    before = setup["host_client"].get(
-        f"/platform/api/tables/{table.id}/settlement"
-    )
+    before = setup["host_client"].get(f"/platform/api/tables/{table.id}/settlement")
     assert before.status_code == 404
     assert setup["host_client"].post(f"/platform/api/tables/{table.id}/start").status_code == 200
     app.state.table_settlement_service.settle(
@@ -250,18 +248,10 @@ def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_p
         now=NOW,
     )
 
-    host_payload = setup["host_client"].get(
-        f"/platform/api/tables/{table.id}/settlement"
-    )
-    player_payload = setup["player_client"].get(
-        f"/platform/api/tables/{table.id}/settlement"
-    )
-    author_payload = setup["author_client"].get(
-        f"/platform/api/tables/{table.id}/settlement"
-    )
-    outsider = setup["outsider_client"].get(
-        f"/platform/api/tables/{table.id}/settlement"
-    )
+    host_payload = setup["host_client"].get(f"/platform/api/tables/{table.id}/settlement")
+    player_payload = setup["player_client"].get(f"/platform/api/tables/{table.id}/settlement")
+    author_payload = setup["author_client"].get(f"/platform/api/tables/{table.id}/settlement")
+    outsider = setup["outsider_client"].get(f"/platform/api/tables/{table.id}/settlement")
 
     assert host_payload.status_code == 200
     assert player_payload.status_code == 200
@@ -274,16 +264,11 @@ def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_p
     assert payload["publicLog"]["memberId"]
     assert len(payload["privateLines"]) == 2
     assert all("events" not in item for item in payload["privateLines"])
-    assert all(
-        item["artifactId"] and item["runtimeSeatKey"]
-        for item in payload["privateLines"]
-    )
+    assert all(item["artifactId"] and item["runtimeSeatKey"] for item in payload["privateLines"])
     assert {item["seatId"] for item in payload["privateLines"]} == {
         item["seatId"] for item in host_payload.json()["privateLines"]
     }
-    [truth] = [
-        item for item in payload["revealEntries"] if item["documentKey"] == "truth"
-    ]
+    [truth] = [item for item in payload["revealEntries"] if item["documentKey"] == "truth"]
     assert truth["payloadKind"] == "json"
     assert truth["summary"] == "REVEAL_ENTRY_CANARY"
     assert payload["achievements"]
@@ -318,11 +303,20 @@ def _targeted_assist_table(
     background_packages = []
     if include_backgrounds:
         base_background, base_version = _publish_package(
-            setup, "Base Setting", "background", False, 4,
+            setup,
+            "Base Setting",
+            "background",
+            False,
+            4,
         )
         overlay_background, overlay_version = _publish_package(
-            setup, "Storm Overlay", "background", True, 6,
-            notes="Carry the storm forward.", major=True,
+            setup,
+            "Storm Overlay",
+            "background",
+            True,
+            6,
+            notes="Carry the storm forward.",
+            major=True,
         )
         background_stack = [overlay_version.id, base_version.id]
         background_packages = [
@@ -356,9 +350,7 @@ def _targeted_assist_table(
         },
     )
     assert created.status_code == 201
-    preparation = setup["host_client"].get(
-        f"/platform/api/tables/{table.id}/preparation"
-    )
+    preparation = setup["host_client"].get(f"/platform/api/tables/{table.id}/preparation")
     assert preparation.status_code == 200
     package = app.state.library_service.content_packages.get(current.package_id)
     assert package is not None
@@ -386,7 +378,9 @@ def _targeted_assist_table(
     }
 
 
-def _publish_package(setup, name, kind, overlay, minute, *, notes=None, major=False, preserve=False):
+def _publish_package(
+    setup, name, kind, overlay, minute, *, notes=None, major=False, preserve=False
+):
     app = setup["app"]
     package = app.state.library_service.create_content_package(
         setup["author"].id,
@@ -491,14 +485,20 @@ def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
     )
     assert mismatch.status_code == 400
     assert mismatch.json() == {"detail": "card_version_mismatch"}
-    assert player_client.post(
-        f"/platform/api/tables/{table.id}/assign-card",
-        json={"cardId": player_card.json()["card"]["id"]},
-    ).status_code == 200
-    assert player_client.post(
-        f"/platform/api/tables/{table.id}/ready",
-        json={"ready": True},
-    ).status_code == 200
+    assert (
+        player_client.post(
+            f"/platform/api/tables/{table.id}/assign-card",
+            json={"cardId": player_card.json()["card"]["id"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        player_client.post(
+            f"/platform/api/tables/{table.id}/ready",
+            json={"ready": True},
+        ).status_code
+        == 200
+    )
 
     host_card = host_client.post(
         f"/platform/api/tables/{table.id}/cards",
@@ -509,10 +509,13 @@ def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
         },
     )
     assert host_card.status_code == 201
-    assert host_client.post(
-        f"/platform/api/tables/{table.id}/ready",
-        json={"ready": True},
-    ).status_code == 200
+    assert (
+        host_client.post(
+            f"/platform/api/tables/{table.id}/ready",
+            json={"ready": True},
+        ).status_code
+        == 200
+    )
 
     console = host_client.get(f"/platform/api/tables/{table.id}/console")
     assert console.status_code == 200
@@ -527,12 +530,11 @@ def test_player_preparation_and_host_console_api_start_with_snapshots(tmp_path):
     assert len(started.json()["snapshots"]) == 2
     assert len(app.state.card_snapshot_store.list_for_table(table.id)) == 2
 
-    assert setup["outsider_client"].get(
-        f"/platform/api/tables/{table.id}/preparation"
-    ).status_code == 404
-    assert setup["player_client"].get(
-        f"/platform/api/tables/{table.id}/console"
-    ).status_code == 404
+    assert (
+        setup["outsider_client"].get(f"/platform/api/tables/{table.id}/preparation").status_code
+        == 404
+    )
+    assert setup["player_client"].get(f"/platform/api/tables/{table.id}/console").status_code == 404
 
 
 def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(tmp_path):
@@ -714,18 +716,26 @@ def test_card_unfit_http_mapping_projects_independently_oversized_issues(tmp_pat
 
 def test_console_exposes_revision_bound_fitness_block_and_override(tmp_path):
     issues = ["The card conflicts with the pinned setting."]
-    setup = _setup(tmp_path, min_players=1, fake_build_response=json.dumps({"fit": False, "issues": issues}))
+    setup = _setup(
+        tmp_path, min_players=1, fake_build_response=json.dumps({"fit": False, "issues": issues})
+    )
     table = setup["table"]
     host_client = setup["host_client"]
     created = host_client.post(
         f"/platform/api/tables/{table.id}/cards",
-        json={"name": "Blocked Hero", "sheet": {"background": "A starship engineer."}, "ruleVersionRef": setup["rule_v1"].id},
+        json={
+            "name": "Blocked Hero",
+            "sheet": {"background": "A starship engineer."},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
     )
     assert created.status_code == 201
     blocked = host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True})
     assert blocked.status_code == 400
     console = host_client.get(f"/platform/api/tables/{table.id}/console")
-    seat = next(item for item in console.json()["seats"] if item["id"] == created.json()["seat"]["id"])
+    seat = next(
+        item for item in console.json()["seats"] if item["id"] == created.json()["seat"]["id"]
+    )
     assert seat["fitnessBlocked"] is True
     assert seat["fitnessIssues"] == issues
     revision = seat["workingRevision"]
@@ -738,9 +748,21 @@ def test_console_exposes_revision_bound_fitness_block_and_override(tmp_path):
     refreshed_seat = next(item for item in refreshed.json()["seats"] if item["id"] == seat["id"])
     assert refreshed_seat["fitnessBlocked"] is False
     assert refreshed_seat["fitnessIssues"] == []
-    assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 400
-    assert host_client.post(f"/platform/api/tables/{table.id}/override-fitness", json={"seatId": seat["id"], "expectedRevision": refreshed_seat["workingRevision"]}).status_code == 200
-    assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 200
+    assert (
+        host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code
+        == 400
+    )
+    assert (
+        host_client.post(
+            f"/platform/api/tables/{table.id}/override-fitness",
+            json={"seatId": seat["id"], "expectedRevision": refreshed_seat["workingRevision"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code
+        == 200
+    )
     overridden = host_client.get(f"/platform/api/tables/{table.id}/console")
     overridden_seat = next(item for item in overridden.json()["seats"] if item["id"] == seat["id"])
     assert overridden_seat["fitnessBlocked"] is False
@@ -788,10 +810,15 @@ def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
 def _ready_phase4_table(setup):
     app = setup["app"]
     table = setup["table"]
-    assert setup["player_client"].post(
-        f"/platform/api/tables/{table.id}/respond",
-        json={"accept": True},
-    ).status_code == 200
+    assert (
+        setup["player_client"]
+        .post(
+            f"/platform/api/tables/{table.id}/respond",
+            json={"accept": True},
+        )
+        .status_code
+        == 200
+    )
     for account, name in (
         (setup["host"], "Host Phase Four"),
         (setup["player"], "Player Phase Four"),
@@ -845,9 +872,7 @@ def test_phase4_console_start_suspend_resume_and_departure_endpoints(tmp_path):
     )
     assert proposal.status_code == 201
     assert len(proposal.json()["options"]) == 3
-    pending_console = setup["host_client"].get(
-        f"/platform/api/tables/{table.id}/console"
-    )
+    pending_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
     assert pending_console.json()["departure"]["seatId"] == player_seat.id
 
     completed = setup["host_client"].post(
@@ -858,17 +883,118 @@ def test_phase4_console_start_suspend_resume_and_departure_endpoints(tmp_path):
     assert completed.json()["kind"] == "departed"
     assert completed.json()["belowMinimum"] is True
     final_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
-    removed = next(
-        seat for seat in final_console.json()["seats"] if seat["id"] == player_seat.id
-    )
+    removed = next(seat for seat in final_console.json()["seats"] if seat["id"] == player_seat.id)
     assert removed["inviteStatus"] == "removed"
     assert removed["departureKind"] == "departed"
     assert removed["departureNarrative"]
     assert final_console.json()["departure"] is None
 
-    assert setup["player_client"].post(
-        f"/platform/api/tables/{table.id}/suspend"
-    ).status_code == 404
+
+def test_phase5_console_settlement_and_achievement_correction_endpoints(
+    tmp_path,
+):
+    setup = _setup(
+        tmp_path,
+        fake_build_response=json.dumps(
+            {
+                "hasNaturalEnding": False,
+                "options": [{"text": "Return to the crossing and seal the breach."}],
+            }
+        ),
+    )
+    app = setup["app"]
+    table = _ready_phase4_table(setup)
+    definition = app.state.library_service.create_achievement(
+        setup["author"].id,
+        scope_type="series",
+        scope_id=setup["series"].id,
+        name="Crossing Keeper",
+        condition_text="Seal the crossing before leaving.",
+        hidden=False,
+        now=NOW,
+    )
+    assert setup["host_client"].post(f"/platform/api/tables/{table.id}/start").status_code == 200
+
+    initial = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
+    assert initial.status_code == 200
+    assert initial.json()["settlementDecision"] is None
+    assert initial.json()["settlement"] is None
+    assert initial.json()["achievementDefinitions"] == [
+        {
+            "id": definition.id,
+            "name": definition.name,
+            "condition": definition.condition_text,
+            "hidden": False,
+        }
+    ]
+
+    requested = setup["host_client"].post(f"/platform/api/tables/{table.id}/settlement")
+    assert requested.status_code == 200
+    assert requested.json()["decisionId"]
+    assert requested.json()["kind"] is None
+    assert [option["kind"] for option in requested.json()["options"]] == [
+        "settled",
+        "settled",
+        "aborted",
+    ]
+    assert all(option["text"] for option in requested.json()["options"])
+    pending = setup["host_client"].get(f"/platform/api/tables/{table.id}/console").json()
+    assert pending["settlementDecision"]["decisionId"] == requested.json()["decisionId"]
+    assert (
+        setup["player_client"].post(f"/platform/api/tables/{table.id}/settlement").status_code
+        == 404
+    )
+
+    confirmed = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/settlement/confirm",
+        json={"selection": 1},
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["kind"] == "settled"
+    assert confirmed.json()["settlement"]["tableId"] == table.id
+    assert app.state.napcat_dispatcher.actions[-2]["action"] == "send_group_msg"
+    assert app.state.napcat_dispatcher.actions[-1]["action"] == "send_group_msg"
+    assert "已结团" in app.state.napcat_dispatcher.actions[-1]["params"]["message"]
+
+    player_seat = app.state.play_table_seat_store.get_by_player(
+        table.id,
+        setup["player"].id,
+    )
+    added = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/achievements",
+        json={"seatId": player_seat.id, "definitionId": definition.id},
+    )
+    assert added.status_code == 201
+    assert added.json()["definitionId"] == definition.id
+    assert added.json()["source"] == "host"
+    assert (
+        setup["player_client"]
+        .post(
+            f"/platform/api/tables/{table.id}/achievements",
+            json={"seatId": player_seat.id, "definitionId": definition.id},
+        )
+        .status_code
+        == 404
+    )
+    corrected = setup["host_client"].get(f"/platform/api/tables/{table.id}/console").json()
+    assert corrected["settlementDecision"] is None
+    assert any(
+        award["id"] == added.json()["id"] for award in corrected["settlement"]["achievements"]
+    )
+
+    revoked = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/achievements/{added.json()['id']}/revoke"
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["revokedAt"] is not None
+    final_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console").json()
+    assert all(
+        award["id"] != added.json()["id"] for award in final_console["settlement"]["achievements"]
+    )
+
+    assert (
+        setup["player_client"].post(f"/platform/api/tables/{table.id}/suspend").status_code == 404
+    )
     unauthenticated = TestClient(app).post(f"/platform/api/tables/{table.id}/resume")
     assert unauthenticated.status_code == 401
 
@@ -981,9 +1107,12 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
     setup = _setup(tmp_path)
     table = setup["table"]
     player_client = setup["player_client"]
-    assert player_client.post(
-        f"/platform/api/tables/{table.id}/respond", json={"accept": True}
-    ).status_code == 200
+    assert (
+        player_client.post(
+            f"/platform/api/tables/{table.id}/respond", json={"accept": True}
+        ).status_code
+        == 200
+    )
     card = setup["app"].state.card_service.create_card(
         setup["player"].id,
         series_id=setup["series"].id,
@@ -1021,7 +1150,9 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
         f"/platform/api/tables/{table.id}/safety", json={"text": "No spiders"}
     )
     assert safety.status_code == 200
-    assert player_client.get(f"/platform/api/tables/{table.id}/safety").json()["text"] == "No spiders"
+    assert (
+        player_client.get(f"/platform/api/tables/{table.id}/safety").json()["text"] == "No spiders"
+    )
     console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
     assert console.status_code == 200
     assert console.json()["table"]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
@@ -1029,9 +1160,7 @@ def test_node_preparation_working_copy_safety_and_version_spectrum(tmp_path):
     assert merged.status_code == 200
     assert merged.json()["items"] == ["No spiders"]
     assert "playerAccountId" not in merged.text
-    detail = setup["host_client"].get(
-        f"/platform/api/library/scenarios/{setup['scenario'].id}"
-    )
+    detail = setup["host_client"].get(f"/platform/api/library/scenarios/{setup['scenario'].id}")
     assert detail.status_code == 200
     assert detail.json()["versions"][0]["ruleStackPackages"][0]["id"] == setup["rule_v1"].id
 
@@ -1124,9 +1253,7 @@ def test_node_payload_batch_primes_source_spectra_and_reuses_request_cache(
         "ruleStack": [
             _package_payload(
                 setup["rule_v1"],
-                app.state.library_service.content_packages.get(
-                    setup["rule_v1"].package_id
-                ),
+                app.state.library_service.content_packages.get(setup["rule_v1"].package_id),
             )
         ],
         "backgroundStack": [],
@@ -1143,9 +1270,7 @@ def test_node_payload_batch_primes_source_spectra_and_reuses_request_cache(
         "ruleStack": [
             _package_payload(
                 setup["rule_v2"],
-                app.state.library_service.content_packages.get(
-                    setup["rule_v2"].package_id
-                ),
+                app.state.library_service.content_packages.get(setup["rule_v2"].package_id),
             )
         ],
         "backgroundStack": [_package_payload(background_v1, background)],
@@ -1188,9 +1313,7 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         assert response.status_code == 200
         baseline_profiles[route] = statements
 
-    first_package = app.state.library_service.content_packages.get(
-        setup["rule_v1"].package_id
-    )
+    first_package = app.state.library_service.content_packages.get(setup["rule_v1"].package_id)
     assert first_package is not None
     historical_rules = [(setup["rule_v1"], first_package, first_scenario_version)]
     active_rule_versions = [setup["rule_v2"]]
@@ -1330,9 +1453,9 @@ def test_node_listing_queries_are_batched_across_memorial_forest_and_rule_stack(
         assert by_id[root.id]["scenarioVersionId"] == expected_scenario_version_ids[root.id]
         assert by_id[child.id]["scenarioVersionId"] == expected_scenario_version_ids[child.id]
 
-    assert len(
-        {by_id[root.id]["scenarioVersionId"] for root, _child in roots_and_children}
-    ) == len(roots_and_children)
+    assert len({by_id[root.id]["scenarioVersionId"] for root, _child in roots_and_children}) == len(
+        roots_and_children
+    )
 
     for route in ("usable-nodes", "preparation"):
         baseline = baseline_profiles[route]
@@ -1514,16 +1637,12 @@ def test_working_copy_responses_batch_source_version_spectrum_queries(
         responses.append(response.json())
 
     baseline_response, expanded_response = responses
-    assert len(
-        baseline_response["workingCopy"]["sourceNode"]["versionSpectrum"]["ruleStack"]
-    ) == 1
+    assert len(baseline_response["workingCopy"]["sourceNode"]["versionSpectrum"]["ruleStack"]) == 1
     assert len(
         expanded_response["workingCopy"]["sourceNode"]["versionSpectrum"]["ruleStack"]
     ) == 1 + len(expanded_rule_versions)
     assert len(
-        expanded_response["workingCopy"]["sourceNode"]["versionSpectrum"][
-            "backgroundStack"
-        ]
+        expanded_response["workingCopy"]["sourceNode"]["versionSpectrum"]["backgroundStack"]
     ) == 1 + len(expanded_background_versions)
 
     baseline_profile, expanded_profile = profiles
@@ -1544,9 +1663,12 @@ def test_card_assist_and_fork_routes_hide_nonparticipants(tmp_path):
     table = setup["table"]
     player_client = setup["player_client"]
     outsider_client = setup["outsider_client"]
-    assert player_client.post(
-        f"/platform/api/tables/{table.id}/respond", json={"accept": True}
-    ).status_code == 200
+    assert (
+        player_client.post(
+            f"/platform/api/tables/{table.id}/respond", json={"accept": True}
+        ).status_code
+        == 200
+    )
     assert player_client.get(f"/platform/api/tables/{table.id}/card-assist").json() == {
         "messages": [],
         "cardDraft": None,
@@ -1559,13 +1681,18 @@ def test_working_copy_revision_is_required_and_upgrade_card_checks_identity(tmp_
     setup = _setup(tmp_path)
     table = setup["table"]
     client = setup["player_client"]
-    assert client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code == 200
+    assert (
+        client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code
+        == 200
+    )
     created = client.post(
         f"/platform/api/tables/{table.id}/cards",
         json={"name": "CAS Hero", "sheet": {"resolve": 2}, "ruleVersionRef": setup["rule_v1"].id},
     )
     assert created.status_code == 201
-    missing = client.post(f"/platform/api/tables/{table.id}/working-copy", json={"sheet": {"resolve": 3}})
+    missing = client.post(
+        f"/platform/api/tables/{table.id}/working-copy", json={"sheet": {"resolve": 3}}
+    )
     assert missing.status_code == 422
     stale = client.post(
         f"/platform/api/tables/{table.id}/working-copy",
@@ -1574,7 +1701,11 @@ def test_working_copy_revision_is_required_and_upgrade_card_checks_identity(tmp_
     assert stale.status_code == 400
     stale_adapt = client.post(
         f"/platform/api/tables/{table.id}/adapt",
-        json={"sheet": {"resolve": 3}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 0},
+        json={
+            "sheet": {"resolve": 3},
+            "targetVersionId": setup["rule_v1"].id,
+            "expectedRevision": 0,
+        },
     )
     assert stale_adapt.status_code == 400
     current = client.post(
@@ -1582,10 +1713,17 @@ def test_working_copy_revision_is_required_and_upgrade_card_checks_identity(tmp_
         json={"sheet": {"resolve": 3}, "expectedRevision": 1},
     )
     assert current.status_code == 200
-    assert client.post(
-        f"/platform/api/tables/{table.id}/upgrade-card",
-        json={"sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
-    ).status_code == 422
+    assert (
+        client.post(
+            f"/platform/api/tables/{table.id}/upgrade-card",
+            json={
+                "sheet": {"resolve": 4},
+                "targetVersionId": setup["rule_v1"].id,
+                "expectedRevision": 2,
+            },
+        ).status_code
+        == 422
+    )
     other = setup["app"].state.card_service.create_card(
         setup["player"].id,
         series_id=setup["series"].id,
@@ -1596,18 +1734,31 @@ def test_working_copy_revision_is_required_and_upgrade_card_checks_identity(tmp_
     )
     wrong = client.post(
         f"/platform/api/tables/{table.id}/upgrade-card",
-        json={"cardId": other.id, "sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
+        json={
+            "cardId": other.id,
+            "sheet": {"resolve": 4},
+            "targetVersionId": setup["rule_v1"].id,
+            "expectedRevision": 2,
+        },
     )
     assert wrong.status_code == 400
-    assert setup["app"].state.play_table_seat_store.get_by_player(table.id, setup["player"].id).card_id == created.json()["card"]["id"]
+    assert (
+        setup["app"].state.play_table_seat_store.get_by_player(table.id, setup["player"].id).card_id
+        == created.json()["card"]["id"]
+    )
 
 
 def test_card_assist_fork_and_adaptation_routes_preserve_contracts(tmp_path):
     setup = _setup(tmp_path, fake_build_response="A concise card guide.")
     table = setup["table"]
     client = setup["player_client"]
-    assert client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code == 200
-    assist = client.post(f"/platform/api/tables/{table.id}/card-assist", json={"text": "Suggest a grounded motive."})
+    assert (
+        client.post(f"/platform/api/tables/{table.id}/respond", json={"accept": True}).status_code
+        == 200
+    )
+    assist = client.post(
+        f"/platform/api/tables/{table.id}/card-assist", json={"text": "Suggest a grounded motive."}
+    )
     assert assist.status_code == 200
     assert assist.json()["message"]["role"] == "assistant"
     history = client.get(f"/platform/api/tables/{table.id}/card-assist")
@@ -1622,32 +1773,51 @@ def test_card_assist_fork_and_adaptation_routes_preserve_contracts(tmp_path):
     assert options.json()["options"][0]["targetVersion"]["id"] == setup["rule_v1"].id
     adapted = client.post(
         f"/platform/api/tables/{table.id}/adapt",
-        json={"sheet": {"resolve": 3}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 1},
+        json={
+            "sheet": {"resolve": 3},
+            "targetVersionId": setup["rule_v1"].id,
+            "expectedRevision": 1,
+        },
     )
     assert adapted.status_code == 200
     upgraded = client.post(
         f"/platform/api/tables/{table.id}/upgrade-card",
-        json={"cardId": created.json()["card"]["id"], "sheet": {"resolve": 4}, "targetVersionId": setup["rule_v1"].id, "expectedRevision": 2},
+        json={
+            "cardId": created.json()["card"]["id"],
+            "sheet": {"resolve": 4},
+            "targetVersionId": setup["rule_v1"].id,
+            "expectedRevision": 2,
+        },
     )
     assert upgraded.status_code == 200
     source_before = setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet
     forked = client.post(
         f"/platform/api/tables/{table.id}/fork-card",
-        json={"sourceCardId": created.json()["card"]["id"], "name": "Forked Depth Hero", "sheet": {"resolve": 8}},
+        json={
+            "sourceCardId": created.json()["card"]["id"],
+            "name": "Forked Depth Hero",
+            "sheet": {"resolve": 8},
+        },
     )
     assert forked.status_code == 201
     assert forked.json()["forkedFrom"] == created.json()["card"]["id"]
-    assert setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet == source_before
+    assert (
+        setup["app"].state.character_card_store.get(created.json()["card"]["id"]).sheet
+        == source_before
+    )
 
 
 def test_card_sheet_limit_covers_create_working_copy_adapt_upgrade_and_fork(tmp_path):
     setup = _setup(tmp_path)
     table = setup["table"]
     client = setup["player_client"]
-    assert client.post(
-        f"/platform/api/tables/{table.id}/respond",
-        json={"accept": True},
-    ).status_code == 200
+    assert (
+        client.post(
+            f"/platform/api/tables/{table.id}/respond",
+            json={"accept": True},
+        ).status_code
+        == 200
+    )
 
     def sheet_with_size(byte_size: int) -> dict:
         empty_size = len(
@@ -1659,9 +1829,10 @@ def test_card_sheet_limit_covers_create_working_copy_adapt_upgrade_and_fork(tmp_
         )
         content_size = byte_size - empty_size
         sheet = {"text": "界" * (content_size // 3) + "x" * (content_size % 3)}
-        assert len(
-            json.dumps(sheet, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ) == byte_size
+        assert (
+            len(json.dumps(sheet, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            == byte_size
+        )
         return sheet
 
     boundary_sheet = sheet_with_size(64 * 1024)
@@ -1868,9 +2039,12 @@ def test_targeted_card_assist_revision_race_persists_no_exchange(tmp_path):
     assert response.status_code == 400
     assert response.json() == {"detail": "card_adaptation_context_changed"}
     assert len(delayed.requests) == 1
-    assert setup["host_client"].get(
-        f"/platform/api/tables/{context['table'].id}/card-assist"
-    ).json()["messages"] == []
+    assert (
+        setup["host_client"]
+        .get(f"/platform/api/tables/{context['table'].id}/card-assist")
+        .json()["messages"]
+        == []
+    )
 
 
 def test_upgrade_options_major_adapt_and_non_leaf_entry_http_contract(tmp_path):
@@ -1962,13 +2136,9 @@ def test_preparation_console_and_library_preserve_complete_version_spectrum(tmp_
     setup = _setup(tmp_path)
     spectrum = _targeted_assist_table(setup, include_backgrounds=True)
     table_id = spectrum["table"].id
-    preparation = setup["host_client"].get(
-        f"/platform/api/tables/{table_id}/preparation"
-    )
+    preparation = setup["host_client"].get(f"/platform/api/tables/{table_id}/preparation")
     console = setup["host_client"].get(f"/platform/api/tables/{table_id}/console")
-    library = setup["host_client"].get(
-        f"/platform/api/library/scenarios/{setup['scenario'].id}"
-    )
+    library = setup["host_client"].get(f"/platform/api/library/scenarios/{setup['scenario'].id}")
 
     assert preparation.status_code == 200
     assert console.status_code == 200
@@ -1990,9 +2160,7 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
     setup = _setup(tmp_path)
     app = setup["app"]
     source = _ready_phase4_table(setup)
-    assert setup["host_client"].post(
-        f"/platform/api/tables/{source.id}/start"
-    ).status_code == 200
+    assert setup["host_client"].post(f"/platform/api/tables/{source.id}/start").status_code == 200
     app.state.table_settlement_service.settle(
         setup["host"].id,
         source.id,
@@ -2042,9 +2210,8 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
         async def send_action(self, action):
             self.actions.append(action)
             self.loop_threads.append(get_ident())
-            if (
-                action["action"] == "send_private_msg"
-                and action["params"]["user_id"] == int(setup["player"].qq_user_id)
+            if action["action"] == "send_private_msg" and action["params"]["user_id"] == int(
+                setup["player"].qq_user_id
             ):
                 return DispatchResult(False, "unreachable")
             return DispatchResult(True)
@@ -2052,12 +2219,10 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
     dispatcher = SelectiveDispatcher()
     app.state.napcat_dispatcher = dispatcher
 
-    assert setup["player_client"].post(
-        f"/platform/api/tables/{source.id}/reopen"
-    ).status_code == 404
-    reopened = setup["host_client"].post(
-        f"/platform/api/tables/{source.id}/reopen"
+    assert (
+        setup["player_client"].post(f"/platform/api/tables/{source.id}/reopen").status_code == 404
     )
+    reopened = setup["host_client"].post(f"/platform/api/tables/{source.id}/reopen")
 
     assert reopened.status_code == 201
     payload = reopened.json()
@@ -2133,9 +2298,7 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
     assert app.state.play_table_store.get(replay_id).status == "ready"
 
     action_count = len(dispatcher.actions)
-    retried = setup["host_client"].post(
-        f"/platform/api/tables/{source.id}/reopen"
-    )
+    retried = setup["host_client"].post(f"/platform/api/tables/{source.id}/reopen")
     assert retried.status_code == 201
     assert retried.json()["table"]["id"] == replay_id
     assert len(app.state.play_table_store.list_by_host(setup["host"].id)) == 2
@@ -2150,13 +2313,9 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
         None,
         now=NOW,
     )
-    recovered = setup["host_client"].post(
-        f"/platform/api/tables/{source.id}/reopen"
-    )
+    recovered = setup["host_client"].post(f"/platform/api/tables/{source.id}/reopen")
     assert recovered.status_code == 201
     assert len(dispatcher.actions) == action_count + 2
     assert dispatcher.actions[-2]["action"] == "send_private_msg"
-    assert dispatcher.actions[-2]["params"]["user_id"] == int(
-        setup["player"].qq_user_id
-    )
+    assert dispatcher.actions[-2]["params"]["user_id"] == int(setup["player"].qq_user_id)
     assert dispatcher.actions[-1]["action"] == "send_group_msg"
