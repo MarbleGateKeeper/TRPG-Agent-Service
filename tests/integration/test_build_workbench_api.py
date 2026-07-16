@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1852,6 +1853,48 @@ def test_accepted_without_terminal_projects_interrupted_and_allows_recovery(
     recovered = send_message_and_wait(client, {"text": "从已保存成果继续。"})
 
     assert recovered["status"] == "completed"
+
+
+def test_task_status_keeps_running_when_completion_races_event_snapshot(
+    tmp_path,
+    monkeypatch,
+):
+    from trpg_service.api import build_workbench as build_workbench_api
+
+    client = owner_cookie_client(tmp_path)
+    root_turn_id = "task_snapshot_race"
+    with session_scope(client.app.state.engine) as session:
+        append_stage_session_event(
+            session,
+            "stg_workbench_api",
+            "workbench-task-accepted",
+            {"rootTurnId": root_turn_id, "text": "Continue the scenario."},
+        )
+
+    future = Future()
+    build_workbench_api._active_tasks["stg_workbench_api"] = (
+        build_workbench_api._ActiveTask(
+            root_turn_id=root_turn_id,
+            task=future,
+            pause_requested=threading.Event(),
+        )
+    )
+    original_list = build_workbench_api.list_stage_session_events
+
+    def complete_after_event_snapshot(session, stage_session_id):
+        events = original_list(session, stage_session_id)
+        future.set_result(None)
+        return events
+
+    monkeypatch.setattr(
+        build_workbench_api,
+        "list_stage_session_events",
+        complete_after_event_snapshot,
+    )
+
+    task = client.get(f"/build-workbench/api/turns/{root_turn_id}").json()
+
+    assert task["status"] == "running"
 
 
 def test_message_endpoint_rejects_removed_selected_patch_proposal_id(

@@ -2176,21 +2176,22 @@ async def send_message(request: Request):
 def get_task(rootTurnId: str, request: Request) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
-    with session_scope(request.app.state.engine) as session:
-        events = _event_views(
-            list_stage_session_events(session, context.stage_session_id)
-        )
     active = _active_tasks.get(context.stage_session_id)
     has_active_task = (
         active is not None
         and active.root_turn_id == rootTurnId
         and not active.task.done()
     )
+    pause_requested = bool(active and active.pause_requested.is_set())
+    with session_scope(request.app.state.engine) as session:
+        events = _event_views(
+            list_stage_session_events(session, context.stage_session_id)
+        )
     task = project_task(
         events,
         rootTurnId,
         has_active_task=has_active_task,
-        pause_requested=bool(active and active.pause_requested.is_set()),
+        pause_requested=pause_requested,
     )
     if task is None:
         raise HTTPException(status_code=404, detail="task_not_found")
