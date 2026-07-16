@@ -18,6 +18,9 @@ export type TableSeat = {
   workingContextRevision: number;
   fitnessBlocked?: boolean;
   fitnessIssues?: string[];
+  departureKind: "departed" | "died" | null;
+  departureNarrative: string | null;
+  departedAt: string | null;
 };
 
 export type VersionPackage = {
@@ -100,6 +103,7 @@ export type TableSummary = {
   halfwayRemindedAt: string | null;
   finalRemindedAt: string | null;
   decisionRequestedAt: string | null;
+  suspensionSummary: string | null;
 };
 
 export type MineTables = {
@@ -118,6 +122,28 @@ export type TablePreparation = {
 export type TableConsole = {
   table: TableSummary;
   seats: TableSeat[];
+  departure: PendingDeparture | null;
+};
+
+export type DepartureOption = {
+  text: string;
+  kind: "departed" | "died";
+};
+
+export type PendingDeparture = {
+  id: string;
+  tableId: string;
+  seatId: string;
+  status: "pending";
+  options: DepartureOption[];
+  expiresAt: string;
+};
+
+export type TableIntermission = {
+  table: TableSummary;
+  runId: string;
+  narrative: string;
+  summary: string | null;
 };
 
 export type CardAssistMessage = {
@@ -286,6 +312,37 @@ export function start(tableId: string): Promise<StartResult> {
   return post<StartResult>(`/platform/api/tables/${encodeURIComponent(tableId)}/start`);
 }
 
+export function suspendTable(tableId: string): Promise<TableIntermission> {
+  return post<TableIntermission>(`/platform/api/tables/${encodeURIComponent(tableId)}/suspend`);
+}
+
+export function resumeTable(tableId: string): Promise<TableIntermission> {
+  return post<TableIntermission>(`/platform/api/tables/${encodeURIComponent(tableId)}/resume`);
+}
+
+export function requestDeparture(
+  tableId: string,
+  seatId: string,
+): Promise<PendingDeparture> {
+  return post<PendingDeparture>(`/platform/api/tables/${encodeURIComponent(tableId)}/departures`, { seatId });
+}
+
+export function confirmDeparture(
+  tableId: string,
+  choice: { selection: number } | { customText: string },
+): Promise<{
+  departureId: string;
+  seatId: string;
+  kind: "departed" | "died";
+  narrative: string;
+  cardNodeId: string;
+  belowMinimum: boolean;
+  playerCount: number;
+  minPlayers: number | null;
+}> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/departures/confirm`, choice);
+}
+
 export const platformTables = {
   mine,
   preparation,
@@ -312,4 +369,8 @@ export const platformTables = {
   invite,
   decide,
   start,
+  suspendTable,
+  resumeTable,
+  requestDeparture,
+  confirmDeparture,
 };

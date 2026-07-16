@@ -34,12 +34,25 @@ test("table cards keep long identifiers inside the mobile viewport", () => {
   assert.match(stylesSource, /\.platform-table-card\s+p\s*\{[^}]*overflow-wrap:\s*anywhere/s);
 });
 
-test("TableConsolePage covers readiness, configuration, invitation, decisions, and start", () => {
-  for (const operation of ["console", "configure", "invite", "decide", "start"]) {
+test("TableConsolePage covers preparation and active table controls", () => {
+  for (const operation of [
+    "console",
+    "configure",
+    "invite",
+    "decide",
+    "start",
+    "suspendTable",
+    "resumeTable",
+    "requestDeparture",
+    "confirmDeparture",
+  ]) {
     assert.match(consoleSource, new RegExp(`platformTables\\.${operation}`));
   }
   assert.match(consoleSource, /start_without_unready/);
   assert.match(consoleSource, /disabled=\{busy/);
+  assert.match(consoleSource, /suspensionSummary/);
+  assert.match(consoleSource, /departureKind/);
+  assert.match(consoleSource, /data\.departure/);
   assert.doesNotMatch(consoleSource, HARDCODED_CJK);
 });
 
@@ -54,6 +67,8 @@ test("table pages migrate 401 to logout and split non-401 reason copy", () => {
   assert.match(consoleSource, /group_active_table_conflict/);
   assert.match(consoleSource, /cause\.message === "invalid_table_transition"/);
   assert.match(consoleSource, /copy\.errors\.invalidTableTransition/);
+  assert.match(consoleSource, /cause\.message === "table_not_active"/);
+  assert.match(consoleSource, /cause\.message === "table_run_validation_failed"/);
   assert.match(copySource, /invalidTableTransition:/);
 });
 
@@ -70,6 +85,10 @@ test("platform table API client covers every Phase 3a endpoint", () => {
     "invite",
     "decide",
     "start",
+    "suspendTable",
+    "resumeTable",
+    "requestDeparture",
+    "confirmDeparture",
   ]) {
     assert.match(apiSource, new RegExp(`function ${operation}`));
   }
@@ -99,6 +118,10 @@ test("table user-facing copy is centralized", () => {
     "extendAction",
     "startWithoutUnready",
     "startAction",
+    "suspendAction",
+    "resumeAction",
+    "departureAction",
+    "departureCustomAction",
     "actionFailed",
     "invalidJson",
   ]) {

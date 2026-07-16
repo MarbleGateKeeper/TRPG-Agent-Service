@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Clock3, Play, Send, ShieldCheck, UsersRound } from "lucide-react";
+import { Clock3, LogOut, Pause, Play, RotateCcw, Send, ShieldCheck, UsersRound } from "lucide-react";
 
 import { platformTables, type TableConsole } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
@@ -32,6 +32,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
   const [deadline, setDeadline] = useState("");
   const [hostPlays, setHostPlays] = useState(true);
   const [safetyItems, setSafetyItems] = useState<string[]>([]);
+  const [customDeparture, setCustomDeparture] = useState("");
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -44,6 +45,21 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
       }
       if (cause.message === "invalid_table_transition") {
         return copy.errors.invalidTableTransition;
+      }
+      if (cause.message === "table_not_active") {
+        return copy.errors.notActive;
+      }
+      if (cause.message === "table_not_suspended") {
+        return copy.errors.notSuspended;
+      }
+      if (cause.message === "table_run_validation_failed") {
+        return copy.errors.runValidationFailed;
+      }
+      if (cause.message === "departure_request_missing") {
+        return copy.errors.departureMissing;
+      }
+      if (cause.message === "departure_selection_invalid") {
+        return copy.errors.departureSelectionInvalid;
       }
       if (cause.message === "table_not_ready") {
         return copy.errors.notReady;
@@ -135,6 +151,17 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
     }
   }
 
+  async function submitCustomDeparture(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const customText = customDeparture.trim();
+    if (!customText) {
+      return;
+    }
+    if (await run(() => platformTables.confirmDeparture(tableId, { customText }))) {
+      setCustomDeparture("");
+    }
+  }
+
   const terminal = Boolean(data && ["active", "suspended", "settled", "cancelled"].includes(data.table.status));
 
   if (!data && !error) {
@@ -158,11 +185,12 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
             <h2>{copy.readinessTitle}</h2>
             <ul className="platform-table-list">
               {data.seats.map((seat) => <li key={seat.id}>
-                <span>{seat.qqUserId || copy.unknownPlayer}<small>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</small></span>
+                <span>{seat.qqUserId || copy.unknownPlayer}<small>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</small>{seat.departureKind ? <small>{copy.departureOutcome(seat.departureKind, seat.departureNarrative)}</small> : null}</span>
                 <div className="platform-actions">
                   {seat.fitnessBlocked ? <span className="platform-error">{copy.fitnessBlocked}</span> : null}
                   {seat.fitnessBlocked && seat.fitnessIssues?.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{seat.fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
                   {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id, seat.workingRevision ?? 0))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
+                  {data.table.status === "active" && seat.inviteStatus === "accepted" ? <button className="platform-secondary-button" disabled={busy || Boolean(data.departure)} onClick={() => void run(() => platformTables.requestDeparture(tableId, seat.id))} type="button"><LogOut aria-hidden="true" size={16} />{copy.departureAction}</button> : null}
                 </div>
               </li>)}
             </ul>
@@ -191,6 +219,29 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
                 <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.decide(tableId, "start_without_unready"))} type="button">{copy.startWithoutUnready}</button>
                 <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.decide(tableId, "cancel"))} type="button">{copy.cancelAction}</button>
               </div>
+            </article>
+          ) : null}
+          {data.table.status === "active" || data.table.status === "suspended" ? (
+            <article className="platform-table-card">
+              <h2>{copy.intermissionTitle}</h2>
+              <div className="platform-actions">
+                {data.table.status === "active" ? <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.suspendTable(tableId))} type="button"><Pause aria-hidden="true" size={16} />{copy.suspendAction}</button> : null}
+                {data.table.status === "suspended" ? <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.resumeTable(tableId))} type="button"><RotateCcw aria-hidden="true" size={16} />{copy.resumeAction}</button> : null}
+              </div>
+              <h3>{copy.suspensionSummaryTitle}</h3>
+              <p>{data.table.suspensionSummary || copy.noSuspensionSummary}</p>
+            </article>
+          ) : null}
+          {data.departure ? (
+            <article className="platform-table-card platform-form">
+              <h2>{copy.departurePending}</h2>
+              <div className="platform-actions">
+                {data.departure.options.map((option, index) => <button className="platform-secondary-button" disabled={busy} key={`${option.kind}-${index}`} onClick={() => void run(() => platformTables.confirmDeparture(tableId, { selection: index + 1 }))} type="button">{copy.departureChoose(index + 1)} · {option.text}{option.kind === "died" ? ` · ${copy.departureDiedOption}` : ""}</button>)}
+              </div>
+              <form className="platform-form" onSubmit={submitCustomDeparture}>
+                <label className="platform-field"><span>{copy.departureCustomLabel}</span><input disabled={busy} maxLength={800} onChange={(event) => setCustomDeparture(event.target.value)} required value={customDeparture} /></label>
+                <button className="platform-primary-button" disabled={busy || !customDeparture.trim()} type="submit">{copy.departureCustomAction}</button>
+              </form>
             </article>
           ) : null}
           <article className="platform-table-card">

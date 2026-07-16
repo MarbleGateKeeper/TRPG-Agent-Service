@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -20,6 +21,7 @@ from trpg_service.tables.card_assist import (
 )
 from trpg_service.tables.service import StartResult, TableError
 from trpg_service.texts import (
+    TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
     table_invite_fallback_message,
     table_invite_private_message,
 )
@@ -140,6 +142,25 @@ class DecideRequest(BaseModel):
     deadline_at: datetime | None = Field(default=None, alias="deadlineAt")
 
 
+class DepartureRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    seat_id: str = Field(alias="seatId", min_length=1)
+
+
+class DepartureConfirmRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    selection: int | None = Field(default=None, ge=1)
+    custom_text: str | None = Field(default=None, alias="customText", min_length=1, max_length=800)
+
+    @model_validator(mode="after")
+    def validate_choice(self):
+        if (self.selection is None) == (self.custom_text is None):
+            raise ValueError("provide exactly one departure choice")
+        return self
+
+
 def _raise_table_http_error(error: TableError) -> None:
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail="not_found") from error
@@ -151,7 +172,15 @@ def _raise_table_http_error(error: TableError) -> None:
                 "issues": bounded_fitness_issues(error.details.get("issues")),
             },
         ) from error
-    if error.reason in {"group_active_table_conflict", "table_not_ready"}:
+    if error.reason in {
+        "departure_request_missing",
+        "departure_request_pending",
+        "group_active_table_conflict",
+        "table_not_active",
+        "table_not_ready",
+        "table_not_suspended",
+        "table_run_validation_failed",
+    }:
         raise HTTPException(status_code=409, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error
 
@@ -207,6 +236,7 @@ def _table_payload(request: Request, table: PlayTableRecord) -> dict:
         "halfwayRemindedAt": _iso(table.halfway_reminded_at),
         "finalRemindedAt": _iso(table.final_reminded_at),
         "decisionRequestedAt": _iso(table.decision_requested_at),
+        "suspensionSummary": table.suspension_summary,
     }
 
 
@@ -256,6 +286,9 @@ def _seat_payload(request: Request, seat: PlayTableSeatRecord, *, audits=None) -
         "workingContextRevision": seat.working_context_revision,
         "fitnessBlocked": fitness_blocked,
         "fitnessIssues": blocked_issues,
+        "departureKind": seat.departure_kind,
+        "departureNarrative": seat.departure_narrative,
+        "departedAt": _iso(seat.departed_at),
     }
 
 
@@ -471,6 +504,29 @@ def _start_payload(result: StartResult) -> dict:
         "status": result.table.status,
         "snapshots": [_snapshot_payload(snapshot) for snapshot in result.snapshots],
     }
+
+
+def _departure_payload(record) -> dict:
+    return {
+        "id": record.id,
+        "tableId": record.table_id,
+        "seatId": record.seat_id,
+        "status": record.status,
+        "options": [
+            {"text": option["text"], "kind": option["kind"]}
+            for option in record.options
+        ],
+        "expiresAt": record.expires_at.isoformat(),
+    }
+
+
+async def _send_table_group_message(request: Request, table: PlayTableRecord, text: str) -> None:
+    await request.app.state.napcat_dispatcher.send_action(
+        onebot_action(
+            "send_group_msg",
+            {"group_id": int(table.group_id), "message": text},
+        )
+    )
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -991,12 +1047,14 @@ def override_fitness(
 def console(table_id: str, request: Request, account: PlatformAccount):
     table = _host_table(request, table_id, account.id)
     audits = request.app.state.play_table_audit_store.list_for_table(table.id)
+    departure = request.app.state.play_table_departure_store.pending_for_table(table.id)
     return {
         "table": _table_payload(request, table),
         "seats": [
             _seat_payload(request, seat, audits=audits)
             for seat in request.app.state.play_table_seat_store.seats_for(table.id)
         ],
+        "departure": _departure_payload(departure) if departure is not None else None,
     }
 
 
@@ -1099,6 +1157,14 @@ def decide(
     except TableError as error:
         _raise_table_http_error(error)
     if isinstance(result, StartResult):
+        try:
+            request.app.state.table_run_service.begin_run(
+                account.id,
+                result.table.id,
+                now=platform_now(request),
+            )
+        except TableError as error:
+            _raise_table_http_error(error)
         return _start_payload(result)
     return _table_payload(request, result)
 
@@ -1114,7 +1180,127 @@ def start(table_id: str, request: Request, account: PlatformAccount):
         )
     except TableError as error:
         _raise_table_http_error(error)
+    try:
+        request.app.state.table_run_service.begin_run(
+            account.id,
+            result.table.id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
     return _start_payload(result)
+
+
+@router.post("/{table_id}/suspend")
+async def suspend(table_id: str, request: Request, account: PlatformAccount):
+    table = _host_table(request, table_id, account.id)
+    try:
+        result = await asyncio.to_thread(
+            request.app.state.table_run_service.suspend,
+            account.id,
+            table.id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    await _send_table_group_message(request, result.table, result.narrative)
+    return {
+        "table": _table_payload(request, result.table),
+        "runId": result.run_id,
+        "narrative": result.narrative,
+        "summary": result.summary,
+    }
+
+
+@router.post("/{table_id}/resume")
+async def resume(table_id: str, request: Request, account: PlatformAccount):
+    table = _host_table(request, table_id, account.id)
+    try:
+        result = await asyncio.to_thread(
+            request.app.state.table_run_service.resume,
+            account.id,
+            table.id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    await _send_table_group_message(request, result.table, result.narrative)
+    return {
+        "table": _table_payload(request, result.table),
+        "runId": result.run_id,
+        "narrative": result.narrative,
+        "summary": result.summary,
+    }
+
+
+@router.post("/{table_id}/departures", status_code=status.HTTP_201_CREATED)
+async def request_departure(
+    table_id: str,
+    payload: DepartureRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    table = _host_table(request, table_id, account.id)
+    try:
+        proposal = await asyncio.to_thread(
+            request.app.state.table_departure_service.request_by_host,
+            account.id,
+            table.id,
+            payload.seat_id,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "id": proposal.id,
+        "tableId": proposal.table_id,
+        "seatId": proposal.seat_id,
+        "options": [
+            {"text": option.text, "kind": option.kind}
+            for option in proposal.options
+        ],
+        "expiresAt": proposal.expires_at.isoformat(),
+    }
+
+
+@router.post("/{table_id}/departures/confirm")
+async def confirm_departure(
+    table_id: str,
+    payload: DepartureConfirmRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    table = _host_table(request, table_id, account.id)
+    choice: int | str = (
+        payload.selection if payload.selection is not None else payload.custom_text or ""
+    )
+    try:
+        completion = await asyncio.to_thread(
+            request.app.state.table_departure_service.confirm,
+            account.id,
+            table.id,
+            selection=choice,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    await _send_table_group_message(request, table, completion.narrative)
+    if completion.below_minimum:
+        await _send_table_group_message(
+            request,
+            table,
+            TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
+        )
+    return {
+        "departureId": completion.departure_id,
+        "seatId": completion.seat_id,
+        "kind": completion.kind,
+        "narrative": completion.narrative,
+        "cardNodeId": completion.card_node_id,
+        "belowMinimum": completion.below_minimum,
+        "playerCount": completion.player_count,
+        "minPlayers": completion.min_players,
+    }
 
 
 def _rule_ref_matches(rule_version_ref: str | None, rule_stack: list[str]) -> bool:

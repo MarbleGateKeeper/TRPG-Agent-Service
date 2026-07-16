@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,9 @@ from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.api.platform_tables import _node_payload, _prime_node_payloads
 from trpg_service.config import Settings
+from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
+from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.library import ContentPackageStore, ScenarioStore
 from trpg_service.tables.service import TableError
 
@@ -48,6 +51,9 @@ def _app(tmp_path: Path, *, fake_build_response: str = ""):
     app.state.platform_clock = lambda: NOW
     app.state.group_whitelist_store.add("81001")
     app.state.napcat_dispatcher = FakeDispatcher()
+    app.state.table_run_service.validation_bridge = SimpleNamespace(
+        validate=lambda _path, schema=None: SimpleNamespace(ok=True, returncode=0)
+    )
     return app
 
 
@@ -106,7 +112,7 @@ def _published_scenario(
         series_id=series.id,
         now=NOW,
     )
-    app.state.library_service.publish_scenario_version(
+    scenario_version = app.state.library_service.publish_scenario_version(
         author_id,
         scenario.id,
         rule_stack=[rule_v1.id],
@@ -116,6 +122,15 @@ def _published_scenario(
         artifact_id=None,
         migration_notes=None,
         now=NOW,
+    )
+    ContentEntryService(ContentEntryStore(app.state.engine)).persist_document(
+        scenario_version.id,
+        "scenario",
+        {
+            "meta": {"scenarioId": scenario.id, "title": scenario.name},
+            "scenes": [{"id": "scene.entry", "title": "Opening"}],
+        },
+        audience_by_key={"meta": ["public"], "scenes": ["public"]},
     )
     root = app.state.library_service.create_canon_node(
         author_id,
@@ -676,6 +691,120 @@ def test_host_config_and_web_invite_use_same_delivery_chain(tmp_path):
         json={"qqUserId": "82006"},
     )
     assert non_host.status_code == 404
+
+
+def _ready_phase4_table(setup):
+    app = setup["app"]
+    table = setup["table"]
+    assert setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    ).status_code == 200
+    for account, name in (
+        (setup["host"], "Host Phase Four"),
+        (setup["player"], "Player Phase Four"),
+    ):
+        card = app.state.card_service.create_card(
+            account.id,
+            series_id=setup["series"].id,
+            name=name,
+            sheet={"name": name, "resolve": 4},
+            rule_version_ref=setup["rule_v1"].id,
+            now=NOW,
+        )
+        app.state.card_service.assign_card(account.id, table.id, card.id, now=NOW)
+        app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
+    return table
+
+
+def test_phase4_console_start_suspend_resume_and_departure_endpoints(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = _ready_phase4_table(setup)
+    started = setup["host_client"].post(f"/platform/api/tables/{table.id}/start")
+    assert started.status_code == 200
+    link = app.state.play_table_run_store.get_for_play_table(table.id)
+    assert link is not None
+
+    console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
+    assert console.status_code == 200
+    assert console.json()["table"]["suspensionSummary"] is None
+    assert console.json()["departure"] is None
+    assert all("departureKind" in seat for seat in console.json()["seats"])
+
+    suspended = setup["host_client"].post(f"/platform/api/tables/{table.id}/suspend")
+    assert suspended.status_code == 200
+    assert suspended.json()["table"]["status"] == "suspended"
+    assert suspended.json()["table"]["suspensionSummary"]
+    assert app.state.napcat_dispatcher.actions[-1]["action"] == "send_group_msg"
+
+    resumed = setup["host_client"].post(f"/platform/api/tables/{table.id}/resume")
+    assert resumed.status_code == 200
+    assert resumed.json()["table"]["status"] == "active"
+    assert resumed.json()["runId"] == link.run_id
+
+    player_seat = app.state.play_table_seat_store.get_by_player(
+        table.id,
+        setup["player"].id,
+    )
+    proposal = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/departures",
+        json={"seatId": player_seat.id},
+    )
+    assert proposal.status_code == 201
+    assert len(proposal.json()["options"]) == 3
+    pending_console = setup["host_client"].get(
+        f"/platform/api/tables/{table.id}/console"
+    )
+    assert pending_console.json()["departure"]["seatId"] == player_seat.id
+
+    completed = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/departures/confirm",
+        json={"selection": 1},
+    )
+    assert completed.status_code == 200
+    assert completed.json()["kind"] == "departed"
+    assert completed.json()["belowMinimum"] is True
+    final_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
+    removed = next(
+        seat for seat in final_console.json()["seats"] if seat["id"] == player_seat.id
+    )
+    assert removed["inviteStatus"] == "removed"
+    assert removed["departureKind"] == "departed"
+    assert removed["departureNarrative"]
+    assert final_console.json()["departure"] is None
+
+    assert setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/suspend"
+    ).status_code == 404
+    unauthenticated = TestClient(app).post(f"/platform/api/tables/{table.id}/resume")
+    assert unauthenticated.status_code == 401
+
+
+def test_console_start_engine_gate_failure_returns_ready_and_stable_error(tmp_path):
+    setup = _setup(tmp_path)
+    table = _ready_phase4_table(setup)
+    setup["app"].state.table_run_service.validation_cache = type(
+        "EmptyValidationCache",
+        (),
+        {
+            "get": lambda _self, _version_id: None,
+            "remember": lambda _self, version_id, *, passed, reason, now: SimpleNamespace(
+                scenario_version_id=version_id,
+                passed=passed,
+                reason=reason,
+            ),
+        },
+    )()
+    setup["app"].state.table_run_service.validation_bridge = SimpleNamespace(
+        validate=lambda _path, schema=None: SimpleNamespace(ok=False, returncode=1)
+    )
+
+    response = setup["host_client"].post(f"/platform/api/tables/{table.id}/start")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "table_run_validation_failed"
+    assert setup["app"].state.play_table_store.get(table.id).status == "ready"
 
 
 def test_deadline_decisions_extend_start_without_unready_and_cancel(tmp_path):
