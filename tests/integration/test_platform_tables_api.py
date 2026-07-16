@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -1981,3 +1981,182 @@ def test_preparation_console_and_library_preserve_complete_version_spectrum(tmp_
         if version["id"] == spectrum["scenarioVersion"]["id"]
     )
     _assert_version_spectrum(library_version, spectrum, direct_scenario_version=False)
+
+
+def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choices(
+    tmp_path,
+    monkeypatch,
+):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    source = _ready_phase4_table(setup)
+    assert setup["host_client"].post(
+        f"/platform/api/tables/{source.id}/start"
+    ).status_code == 200
+    app.state.table_settlement_service.settle(
+        setup["host"].id,
+        source.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+    player_source_seat = app.state.play_table_seat_store.get_by_player(
+        source.id,
+        setup["player"].id,
+    )
+    player_current = next(
+        node
+        for node in app.state.card_node_store.tree_for_card(player_source_seat.card_id)
+        if node.source_table_id == source.id and node.kind == "settled"
+    )
+
+    database_threads = []
+    table_store_type = type(app.state.play_table_store)
+    seat_store_type = type(app.state.play_table_seat_store)
+    account_store_type = type(app.state.account_store)
+    original_table_get = table_store_type.get
+    original_set_reachable = seat_store_type.set_reachable
+    original_account_get = account_store_type.get_by_id
+
+    def tracked_table_get(self, *args, **kwargs):
+        database_threads.append(get_ident())
+        return original_table_get(self, *args, **kwargs)
+
+    def tracked_set_reachable(self, *args, **kwargs):
+        database_threads.append(get_ident())
+        return original_set_reachable(self, *args, **kwargs)
+
+    def tracked_account_get(self, *args, **kwargs):
+        database_threads.append(get_ident())
+        return original_account_get(self, *args, **kwargs)
+
+    monkeypatch.setattr(table_store_type, "get", tracked_table_get)
+    monkeypatch.setattr(seat_store_type, "set_reachable", tracked_set_reachable)
+    monkeypatch.setattr(account_store_type, "get_by_id", tracked_account_get)
+
+    class SelectiveDispatcher:
+        def __init__(self):
+            self.actions = []
+            self.loop_threads = []
+
+        async def send_action(self, action):
+            self.actions.append(action)
+            self.loop_threads.append(get_ident())
+            if (
+                action["action"] == "send_private_msg"
+                and action["params"]["user_id"] == int(setup["player"].qq_user_id)
+            ):
+                return DispatchResult(False, "unreachable")
+            return DispatchResult(True)
+
+    dispatcher = SelectiveDispatcher()
+    app.state.napcat_dispatcher = dispatcher
+
+    assert setup["player_client"].post(
+        f"/platform/api/tables/{source.id}/reopen"
+    ).status_code == 404
+    reopened = setup["host_client"].post(
+        f"/platform/api/tables/{source.id}/reopen"
+    )
+
+    assert reopened.status_code == 201
+    payload = reopened.json()
+    replay_id = payload["table"]["id"]
+    assert payload["sourceTableId"] == source.id
+    assert payload["table"]["status"] == "preparing"
+    assert payload["table"]["scenarioVersionId"] == source.scenario_version_id
+    assert payload["table"]["canonNodeId"] == source.canon_node_id
+    assert payload["table"]["hostPlays"] is True
+    assert {item["playerAccountId"] for item in payload["invitations"]} == {
+        setup["host"].id,
+        setup["player"].id,
+    }
+    assert all(item["inviteStatus"] == "invited" for item in payload["invitations"])
+    assert app.state.play_table_store.get(source.id).reopened_as == replay_id
+    private = [item for item in dispatcher.actions if item["action"] == "send_private_msg"]
+    fallback = [item for item in dispatcher.actions if item["action"] == "send_group_msg"]
+    assert {item["params"]["user_id"] for item in private} == {
+        int(setup["host"].qq_user_id),
+        int(setup["player"].qq_user_id),
+    }
+    assert all(replay_id in item["params"]["message"] for item in private)
+    assert len(fallback) == 1
+    assert setup["player"].qq_user_id in fallback[0]["params"]["message"]
+    delivered = {
+        seat.player_account_id: seat.reachable
+        for seat in app.state.play_table_seat_store.seats_for(replay_id)
+    }
+    assert delivered == {setup["host"].id: True, setup["player"].id: False}
+    assert dispatcher.loop_threads
+    assert set(dispatcher.loop_threads).isdisjoint(database_threads)
+
+    invalid_current = setup["player_client"].post(
+        f"/platform/api/tables/{replay_id}/respond",
+        json={"accept": True, "cardChoice": "current"},
+    )
+    invalid_snapshot = setup["player_client"].post(
+        f"/platform/api/tables/{replay_id}/respond",
+        json={
+            "accept": True,
+            "cardChoice": "snapshot",
+            "nodeId": player_current.id,
+        },
+    )
+    assert invalid_current.status_code == 422
+    assert invalid_snapshot.status_code == 422
+    missing_choice = setup["host_client"].post(
+        f"/platform/api/tables/{replay_id}/respond",
+        json={"accept": True},
+    )
+    assert missing_choice.status_code == 400
+    assert missing_choice.json() == {"detail": "reopen_card_choice_required"}
+
+    host_choice = setup["host_client"].post(
+        f"/platform/api/tables/{replay_id}/respond",
+        json={"accept": True, "cardChoice": "snapshot"},
+    )
+    player_choice = setup["player_client"].post(
+        f"/platform/api/tables/{replay_id}/respond",
+        json={
+            "accept": True,
+            "cardChoice": "current",
+            "nodeId": player_current.id,
+        },
+    )
+
+    assert host_choice.status_code == 200
+    assert host_choice.json()["seat"]["ready"] is True
+    assert host_choice.json()["workingCopy"]["sheet"]["name"] == "Host Phase Four"
+    assert player_choice.status_code == 200
+    assert player_choice.json()["seat"]["ready"] is True
+    assert player_choice.json()["seat"]["sourceNodeId"] == player_current.id
+    assert app.state.play_table_store.get(replay_id).status == "ready"
+
+    action_count = len(dispatcher.actions)
+    retried = setup["host_client"].post(
+        f"/platform/api/tables/{source.id}/reopen"
+    )
+    assert retried.status_code == 201
+    assert retried.json()["table"]["id"] == replay_id
+    assert len(app.state.play_table_store.list_by_host(setup["host"].id)) == 2
+    assert len(dispatcher.actions) == action_count
+
+    player_replay_seat = app.state.play_table_seat_store.get_by_player(
+        replay_id,
+        setup["player"].id,
+    )
+    app.state.play_table_seat_store.set_reachable(
+        player_replay_seat.id,
+        None,
+        now=NOW,
+    )
+    recovered = setup["host_client"].post(
+        f"/platform/api/tables/{source.id}/reopen"
+    )
+    assert recovered.status_code == 201
+    assert len(dispatcher.actions) == action_count + 2
+    assert dispatcher.actions[-2]["action"] == "send_private_msg"
+    assert dispatcher.actions[-2]["params"]["user_id"] == int(
+        setup["player"].qq_user_id
+    )
+    assert dispatcher.actions[-1]["action"] == "send_group_msg"

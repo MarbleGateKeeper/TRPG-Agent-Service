@@ -42,6 +42,14 @@ class StartResult:
     snapshots: list[CardSnapshotRecord]
 
 
+@dataclass(frozen=True)
+class ReopenResult:
+    source_table: PlayTableRecord
+    table: PlayTableRecord
+    seats: list[PlayTableSeatRecord]
+    created: bool
+
+
 TableDecisionResult = PlayTableRecord | StartResult
 
 
@@ -140,6 +148,7 @@ class TableService:
         table_id: str,
         *,
         accept: bool,
+        with_reopen_choice: bool = False,
         now: datetime,
     ) -> PlayTableSeatRecord:
         table = self.tables.get(table_id)
@@ -149,6 +158,12 @@ class TableService:
             raise TableError("not_found")
         if table.status not in {"preparing", "ready"}:
             raise TableError("table_not_preparing")
+        if (
+            accept
+            and not with_reopen_choice
+            and self.tables.source_for_reopen(table.id) is not None
+        ):
+            raise TableError("reopen_card_choice_required")
         if accept and seat.invite_status != "accepted":
             version = self.scenario_version_for_table(table)
             accepted_count = sum(
@@ -395,6 +410,35 @@ class TableService:
             return self.tables.transition(table.id, "cancelled", now=now)
         except ValueError as exc:
             raise TableError(str(exc)) from exc
+
+    def reopen(
+        self,
+        host_account_id: str,
+        table_id: str,
+        *,
+        now: datetime,
+    ) -> ReopenResult:
+        source = self._host_table(host_account_id, table_id)
+        if source.status not in {"settled", "aborted", "cancelled"}:
+            raise TableError("table_not_terminal")
+        if not self.groups.is_whitelisted(source.group_id):
+            raise TableError("group_not_whitelisted")
+        deadline_at = now + PREPARATION_WINDOW
+        try:
+            replay, seats, created = self.tables.reopen(
+                source.id,
+                host_account_id,
+                deadline_at=deadline_at,
+                hard_deadline_at=deadline_at + HARD_EXPIRY_WINDOW,
+                now=now,
+            )
+        except ValueError as exc:
+            reason = "not_found" if str(exc) == "table_not_found" else str(exc)
+            raise TableError(reason) from exc
+        refreshed = self.tables.get(source.id)
+        if refreshed is None:
+            raise TableError("not_found")
+        return ReopenResult(refreshed, replay, seats, created)
 
     def migrate_group(
         self,

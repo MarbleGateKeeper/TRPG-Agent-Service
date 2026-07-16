@@ -25,6 +25,7 @@ _TABLE_TRANSITIONS = {
     "suspended": {"active"},
 }
 _INVITE_STATUSES = {"invited", "accepted", "declined", "removed"}
+_REOPENABLE_TABLE_STATUSES = {"settled", "aborted", "cancelled"}
 
 
 def _detach(session, record):
@@ -200,6 +201,103 @@ class PlayTableStore:
     def get(self, table_id: str) -> PlayTableRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(PlayTableRecord, table_id))
+
+    def source_for_reopen(self, table_id: str) -> PlayTableRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(PlayTableRecord)
+                .where(PlayTableRecord.reopened_as == table_id)
+                .order_by(PlayTableRecord.created_at, PlayTableRecord.id)
+                .limit(1)
+            )
+            return _detach(session, record)
+
+    def reopen(
+        self,
+        table_id: str,
+        host_account_id: str,
+        *,
+        deadline_at: datetime,
+        hard_deadline_at: datetime,
+        now: datetime,
+    ) -> tuple[PlayTableRecord, list[PlayTableSeatRecord], bool]:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            source = session.get(PlayTableRecord, table_id)
+            if source is None or source.host_account_id != host_account_id:
+                raise ValueError("table_not_found")
+            if source.status not in _REOPENABLE_TABLE_STATUSES:
+                raise ValueError("table_not_terminal")
+            if source.reopened_as is not None:
+                existing = session.get(PlayTableRecord, source.reopened_as)
+                if existing is None:
+                    raise ValueError("reopened_table_not_found")
+                seats = list(
+                    session.scalars(
+                        select(PlayTableSeatRecord)
+                        .where(PlayTableSeatRecord.table_id == existing.id)
+                        .order_by(
+                            PlayTableSeatRecord.created_at,
+                            PlayTableSeatRecord.id,
+                        )
+                    )
+                )
+                session.expunge(existing)
+                for seat in seats:
+                    session.expunge(seat)
+                return existing, seats, False
+
+            replay = PlayTableRecord(
+                group_id=source.group_id,
+                scenario_version_id=source.scenario_version_id,
+                canon_node_id=source.canon_node_id,
+                host_account_id=source.host_account_id,
+                host_plays=source.host_plays,
+                status="preparing",
+                deadline_at=deadline_at,
+                hard_deadline_at=hard_deadline_at,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(replay)
+            session.flush()
+            roster = list(
+                session.scalars(
+                    select(PlayTableSeatRecord)
+                    .where(
+                        PlayTableSeatRecord.table_id == source.id,
+                        PlayTableSeatRecord.invite_status.in_(("invited", "accepted")),
+                    )
+                    .order_by(
+                        PlayTableSeatRecord.created_at,
+                        PlayTableSeatRecord.id,
+                    )
+                )
+            )
+            seats = [
+                PlayTableSeatRecord(
+                    table_id=replay.id,
+                    player_account_id=seat.player_account_id,
+                    invite_status="invited",
+                    reachable=None,
+                    ready=False,
+                    created_at=now,
+                    updated_at=now,
+                )
+                for seat in roster
+            ]
+            session.add_all(seats)
+            source.reopened_as = replay.id
+            source.updated_at = now
+            session.flush()
+            session.refresh(replay)
+            for seat in seats:
+                session.refresh(seat)
+            seats.sort(key=lambda seat: (seat.created_at, seat.id))
+            session.expunge(replay)
+            for seat in seats:
+                session.expunge(seat)
+            return replay, seats, True
 
     def list_by_group(self, group_id: str) -> list[PlayTableRecord]:
         with session_scope(self.engine) as session:

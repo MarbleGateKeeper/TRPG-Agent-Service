@@ -753,6 +753,12 @@ class PlayTableRecord(Base):
         nullable=False,
         index=True,
     )
+    reopened_as: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=True,
+        index=True,
+    )
     host_plays: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(
         String(16),

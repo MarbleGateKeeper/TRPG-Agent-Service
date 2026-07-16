@@ -60,16 +60,33 @@ def _ensure_nullable_columns(engine: Engine) -> None:
     if engine.dialect.name != "sqlite":
         return
     inspector = inspect(engine)
-    if "achievement_awards" not in inspector.get_table_names():
-        return
-    columns = {
+    table_names = set(inspector.get_table_names())
+    if "achievement_awards" in table_names and "reason" not in {
         str(column["name"])
         for column in inspector.get_columns("achievement_awards")
-    }
-    if "reason" not in columns:
+    }:
         with engine.begin() as connection:
             connection.execute(
                 text("ALTER TABLE achievement_awards ADD COLUMN reason TEXT")
+            )
+    if "play_tables" in table_names and "reopened_as" not in {
+        str(column["name"])
+        for column in inspector.get_columns("play_tables")
+    }:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE play_tables ADD COLUMN reopened_as VARCHAR(64) "
+                    "REFERENCES play_tables (id)"
+                )
+            )
+    if "play_tables" in table_names:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_play_tables_reopened_as "
+                    "ON play_tables (reopened_as)"
+                )
             )
 
 

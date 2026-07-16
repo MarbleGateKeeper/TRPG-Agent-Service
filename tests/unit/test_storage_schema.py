@@ -35,6 +35,20 @@ def test_create_tables_adds_achievement_reason_to_existing_phase5_table(tmp_path
     }
 
 
+def test_create_tables_adds_reopened_as_to_existing_play_tables(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'reopen-upgrade.db'}")
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE play_tables (id VARCHAR(64) PRIMARY KEY)"))
+
+    create_tables(engine)
+    create_tables(engine)
+
+    assert "reopened_as" in {
+        str(column["name"])
+        for column in inspect(engine).get_columns("play_tables")
+    }
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -276,6 +290,7 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
 
     with session_scope(engine) as session:
         assert "suspension_summary" in _table_columns(session, "play_tables")
+        assert "reopened_as" in _table_columns(session, "play_tables")
         assert "reason" in _table_columns(session, "achievement_awards")
         index_sql = session.execute(
             text(

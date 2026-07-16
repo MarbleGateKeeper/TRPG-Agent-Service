@@ -497,6 +497,7 @@ class CardNodeStore:
         table_id: str,
         player_account_id: str,
         ready: bool,
+        expected_context: PlayTableSeatRecord | None = None,
         validate: CardValidationCallback | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
@@ -508,6 +509,11 @@ class CardNodeStore:
                 table_id=table_id,
                 player_account_id=player_account_id,
             )
+            if expected_context is not None and not _working_context_matches(
+                seat,
+                expected_context,
+            ):
+                raise ValueError("card_working_copy_context_changed")
             set_seat_ready_state(session, table, seat, ready=ready, now=now)
             if ready and validate is not None:
                 scenario_version = session.get(
@@ -534,6 +540,7 @@ class CardNodeStore:
         seat_id: str,
         table_id: str,
         player_account_id: str,
+        expected_context: PlayTableSeatRecord | None = None,
         validate: CardValidationCallback | None = None,
         has_fitness_override: CardFitnessOverrideCallback | None = None,
         now: datetime,
@@ -546,6 +553,11 @@ class CardNodeStore:
                 table_id=table_id,
                 player_account_id=player_account_id,
             )
+            if expected_context is not None and not _working_context_matches(
+                seat,
+                expected_context,
+            ):
+                raise ValueError("card_working_copy_context_changed")
             scenario_version = validate_seat_ready_state(session, table, seat)
             if validate is not None:
                 validate(
@@ -723,6 +735,23 @@ def _ready_context_matches(
     expected = context.seat
     return (
         table.scenario_version_id == context.scenario_version_id
+        and seat.card_id == expected.card_id
+        and seat.source_node_id == expected.source_node_id
+        and seat.working_sheet == expected.working_sheet
+        and seat.working_rule_version_ref == expected.working_rule_version_ref
+        and seat.working_revision == expected.working_revision
+        and seat.working_context_revision == expected.working_context_revision
+    )
+
+
+def _working_context_matches(
+    seat: PlayTableSeatRecord,
+    expected: PlayTableSeatRecord,
+) -> bool:
+    return (
+        seat.id == expected.id
+        and seat.table_id == expected.table_id
+        and seat.player_account_id == expected.player_account_id
         and seat.card_id == expected.card_id
         and seat.source_node_id == expected.source_node_id
         and seat.working_sheet == expected.working_sheet

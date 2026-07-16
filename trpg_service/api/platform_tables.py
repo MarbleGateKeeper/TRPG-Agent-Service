@@ -31,7 +31,26 @@ PlatformAccount = Annotated[AccountRecord, Depends(require_platform_account)]
 
 
 class RespondRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     accept: bool
+    card_choice: Literal["snapshot", "current"] | None = Field(
+        default=None,
+        alias="cardChoice",
+    )
+    node_id: str | None = Field(default=None, alias="nodeId", min_length=1)
+
+    @model_validator(mode="after")
+    def validate_reopen_choice(self):
+        if self.card_choice is None:
+            if self.node_id is not None:
+                raise ValueError("nodeId requires cardChoice")
+            return self
+        if not self.accept:
+            raise ValueError("cardChoice requires acceptance")
+        if (self.card_choice == "current") != (self.node_id is not None):
+            raise ValueError("current requires nodeId and snapshot forbids nodeId")
+        return self
 
 
 class CreateCardRequest(BaseModel):
@@ -176,6 +195,7 @@ def _raise_table_http_error(error: TableError) -> None:
         "departure_request_missing",
         "departure_request_pending",
         "group_active_table_conflict",
+        "table_not_terminal",
         "table_not_active",
         "table_not_ready",
         "table_not_suspended",
@@ -230,6 +250,7 @@ def _table_payload(request: Request, table: PlayTableRecord) -> dict:
         "canonNodeId": table.canon_node_id,
         "hostAccountId": table.host_account_id,
         "hostPlays": table.host_plays,
+        "reopenedAs": table.reopened_as,
         "status": table.status,
         "deadlineAt": table.deadline_at.isoformat(),
         "hardDeadlineAt": table.hard_deadline_at.isoformat(),
@@ -529,6 +550,55 @@ async def _send_table_group_message(request: Request, table: PlayTableRecord, te
     )
 
 
+async def _deliver_table_invitation(
+    request: Request,
+    table: PlayTableRecord,
+    seat: PlayTableSeatRecord,
+    *,
+    qq_user_id: str,
+    initial_password: str | None,
+    now: datetime,
+) -> PlayTableSeatRecord:
+    scenario = await asyncio.to_thread(
+        request.app.state.table_service.scenario_for_table,
+        table,
+    )
+    message = table_invite_private_message(
+        table_id=table.id,
+        scenario_name=scenario.name,
+        url=(
+            f"{request.app.state.settings.public_base_url.rstrip('/')}"
+            f"/platform/tables/{table.id}"
+        ),
+        qq_user_id=qq_user_id,
+        initial_password=initial_password,
+    )
+    result = await request.app.state.napcat_dispatcher.send_action(
+        onebot_action(
+            "send_private_msg",
+            {"user_id": int(qq_user_id), "message": message},
+        )
+    )
+    reachable = bool(getattr(result, "ok", False))
+    delivered = await asyncio.to_thread(
+        request.app.state.play_table_seat_store.set_reachable,
+        seat.id,
+        reachable,
+        now=now,
+    )
+    if not reachable:
+        await request.app.state.napcat_dispatcher.send_action(
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(table.group_id),
+                    "message": table_invite_fallback_message(qq_user_id),
+                },
+            )
+        )
+    return delivered
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -568,8 +638,20 @@ def mine(request: Request, account: PlatformAccount):
 
 @router.post("/{table_id}/respond")
 def respond(table_id: str, payload: RespondRequest, request: Request, account: PlatformAccount):
-    _participant_seat(request, table_id, account.id)
+    table, _ = _participant_seat(request, table_id, account.id)
     try:
+        if payload.card_choice is not None:
+            seat = request.app.state.card_service.accept_reopen(
+                account.id,
+                table_id,
+                choice=payload.card_choice,
+                node_id=payload.node_id,
+                now=platform_now(request),
+            )
+            return {
+                "seat": _seat_payload(request, seat),
+                "workingCopy": _working_copy_payload(request, table, seat),
+            }
         seat = request.app.state.table_service.respond(
             account.id,
             table_id,
@@ -1110,42 +1192,60 @@ async def invite(
             payload.qq_user_id,
             now=platform_now(request),
         )
-        scenario = request.app.state.table_service.scenario_for_table(table)
     except TableError as error:
         _raise_table_http_error(error)
-    message = table_invite_private_message(
-        table_id=table.id,
-        scenario_name=scenario.name,
-        url=f"{request.app.state.settings.public_base_url.rstrip('/')}/platform/tables/{table.id}",
+    seat = await _deliver_table_invitation(
+        request,
+        table,
+        invitation.seat,
         qq_user_id=payload.qq_user_id.strip(),
         initial_password=invitation.provision.initial_password,
-    )
-    result = await request.app.state.napcat_dispatcher.send_action(
-        onebot_action(
-            "send_private_msg",
-            {"user_id": int(payload.qq_user_id), "message": message},
-        )
-    )
-    reachable = bool(getattr(result, "ok", False))
-    seat = request.app.state.play_table_seat_store.set_reachable(
-        invitation.seat.id,
-        reachable,
         now=platform_now(request),
     )
-    if not reachable:
-        await request.app.state.napcat_dispatcher.send_action(
-            onebot_action(
-                "send_group_msg",
-                {
-                    "group_id": int(table.group_id),
-                    "message": table_invite_fallback_message(payload.qq_user_id.strip()),
-                },
-            )
-        )
     return {
         **_seat_payload(request, seat),
         "membership": "unverified",
         "provisioned": invitation.provision.created,
+    }
+
+
+@router.post("/{table_id}/reopen", status_code=status.HTTP_201_CREATED)
+async def reopen(table_id: str, request: Request, account: PlatformAccount):
+    now = platform_now(request)
+    try:
+        result = await asyncio.to_thread(
+            request.app.state.table_service.reopen,
+            account.id,
+            table_id,
+            now=now,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    invitations = []
+    for seat in result.seats:
+        participant = await asyncio.to_thread(
+            request.app.state.account_store.get_by_id,
+            seat.player_account_id,
+        )
+        if participant is None:
+            raise HTTPException(status_code=404, detail="not_found")
+        delivered = seat
+        if result.created or seat.reachable is None:
+            delivered = await _deliver_table_invitation(
+                request,
+                result.table,
+                seat,
+                qq_user_id=participant.qq_user_id,
+                initial_password=None,
+                now=now,
+            )
+        invitations.append(
+            await asyncio.to_thread(_seat_payload, request, delivered)
+        )
+    return {
+        "sourceTableId": result.source_table.id,
+        "table": await asyncio.to_thread(_table_payload, request, result.table),
+        "invitations": invitations,
     }
 
 

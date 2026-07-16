@@ -449,6 +449,7 @@ class CardService:
         table_id: str,
         ready: bool,
         *,
+        expected_context: PlayTableSeatRecord | None = None,
         now: datetime,
     ) -> PlayTableSeatRecord:
         table, seat = self._accepted_seat(player_account_id, table_id)
@@ -462,6 +463,7 @@ class CardService:
                     seat_id=seat.id,
                     table_id=table.id,
                     player_account_id=player_account_id,
+                    expected_context=expected_context,
                     validate=(
                         self.validator.validate if self.validator is not None else None
                     ),
@@ -490,6 +492,7 @@ class CardService:
                     table_id=table.id,
                     player_account_id=player_account_id,
                     ready=ready,
+                    expected_context=expected_context,
                     validate=(
                         self.validator.validate
                         if ready and self.validator is not None
@@ -502,6 +505,105 @@ class CardService:
         except ValueError as exc:
             raise TableError(str(exc)) from exc
         return updated
+
+    def accept_reopen(
+        self,
+        player_account_id: str,
+        table_id: str,
+        *,
+        choice: str,
+        node_id: str | None,
+        now: datetime,
+    ) -> PlayTableSeatRecord:
+        source = self.table_service.tables.source_for_reopen(table_id)
+        seat = self.table_service.seats.get_by_player(table_id, player_account_id)
+        if source is None or seat is None:
+            raise TableError("not_found")
+        if choice not in {"snapshot", "current"}:
+            raise TableError("invalid_reopen_card_choice")
+        if choice == "current" and node_id is None:
+            raise TableError("reopen_current_node_required")
+        if choice == "snapshot" and node_id is not None:
+            raise TableError("reopen_snapshot_node_forbidden")
+
+        if choice == "snapshot":
+            if self.table_service.snapshots is None:
+                raise RuntimeError("table_card_stores_not_configured")
+            source_seat = self.table_service.seats.get_by_player(
+                source.id,
+                player_account_id,
+            )
+            if (
+                source_seat is None
+                or source_seat.card_id is None
+                or source_seat.source_node_id is None
+            ):
+                raise TableError("reopen_snapshot_not_found")
+            snapshot = self.table_service.snapshots.get_for_card_table(
+                source_seat.card_id,
+                source.id,
+            )
+            if snapshot is None or not isinstance(snapshot.sheet, dict):
+                raise TableError("reopen_snapshot_not_found")
+            validate_card_sheet_size(snapshot.sheet)
+            if (
+                seat.invite_status == "accepted"
+                and seat.ready
+                and seat.card_id == source_seat.card_id
+                and seat.source_node_id == source_seat.source_node_id
+                and seat.working_sheet == snapshot.sheet
+                and seat.working_rule_version_ref
+                == source_seat.working_rule_version_ref
+            ):
+                return seat
+            self.table_service.respond(
+                player_account_id,
+                table_id,
+                accept=True,
+                with_reopen_choice=True,
+                now=now,
+            )
+            self.enter_with_node(
+                player_account_id,
+                table_id,
+                source_seat.source_node_id,
+                now=now,
+            )
+            try:
+                chosen = self.table_service.seats.set_working_copy(
+                    seat.id,
+                    source_node_id=source_seat.source_node_id,
+                    sheet=snapshot.sheet,
+                    rule_version_ref=source_seat.working_rule_version_ref,
+                    now=now,
+                )
+            except ValueError as exc:
+                raise TableError(str(exc)) from exc
+        else:
+            if node_id is not None and self.node_store.children_of(node_id):
+                raise TableError("reopen_current_node_not_leaf")
+            if seat.invite_status == "accepted" and seat.ready and seat.source_node_id == node_id:
+                return seat
+            self.table_service.respond(
+                player_account_id,
+                table_id,
+                accept=True,
+                with_reopen_choice=True,
+                now=now,
+            )
+            chosen = self.enter_with_node(
+                player_account_id,
+                table_id,
+                node_id,
+                now=now,
+            )
+        return self.set_ready(
+            player_account_id,
+            table_id,
+            True,
+            expected_context=chosen,
+            now=now,
+        )
 
     def _validate_card_values(
         self,
