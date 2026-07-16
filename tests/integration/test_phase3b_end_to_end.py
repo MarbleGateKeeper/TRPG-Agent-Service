@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -49,6 +50,9 @@ def _app(tmp_path: Path):
     clock = FakeClock()
     app.state.platform_clock = clock
     app.state.napcat_dispatcher = FakeDispatcher()
+    app.state.table_run_service.validation_bridge = SimpleNamespace(
+        validate=lambda _path, schema=None: SimpleNamespace(ok=True, returncode=0)
+    )
     for group_id in (GROUP_ONE, GROUP_TWO):
         app.state.group_whitelist_store.add(group_id)
     return app, clock
@@ -129,6 +133,12 @@ def _publish_base_world(app, author_id: str, *, min_players: int = 1):
         artifact_id=None,
         migration_notes=None,
         now=NOW,
+    )
+    app.state.content_entry_service.persist_document(
+        scenario_v1.id,
+        "scenario",
+        {"meta": {"scenarioId": scenario.id, "title": scenario.name}},
+        audience_by_key={"meta": ["public"]},
     )
     library.create_canon_node(
         author_id,
@@ -720,6 +730,12 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         major_upgrade=True,
         preserve_previous=True,
         now=clock.now,
+    )
+    app.state.content_entry_service.persist_document(
+        scenario_v2.id,
+        "scenario",
+        {"meta": {"scenarioId": world["scenario"].id, "title": world["scenario"].name}},
+        audience_by_key={"meta": ["public"]},
     )
     upgraded_table = app.state.table_service.open_table(
         host.id,
