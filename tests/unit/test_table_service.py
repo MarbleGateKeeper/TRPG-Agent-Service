@@ -3,11 +3,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import update
 
 from trpg_service.accounts.service import AccountService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
-from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import (
     AchievementDefinitionStore,
     CanonNodeStore,
@@ -16,6 +17,7 @@ from trpg_service.storage.library import (
     ScenarioStore,
     SeriesStore,
 )
+from trpg_service.storage.models import PlayTableRecord
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.tables.service import TableError, TableService
 
@@ -323,8 +325,14 @@ def test_host_config_cancel_admin_and_migrate_group_constraints(tmp_path):
     domain.tables.transition(occupying.id, "active", now=NOW)
     with pytest.raises(TableError, match="group_active_table_conflict"):
         domain.service.migrate_group(host.id, table.id, "group-2", now=NOW)
-    migrated = domain.service.migrate_group(host.id, table.id, "group-3", now=NOW)
-    assert migrated.group_id == "group-3"
+    with session_scope(domain.tables.engine) as session:
+        session.execute(
+            update(PlayTableRecord)
+            .where(PlayTableRecord.id == occupying.id)
+            .values(status="suspended")
+        )
+    migrated = domain.service.migrate_group(host.id, table.id, "group-2", now=NOW)
+    assert migrated.group_id == "group-2"
 
     with pytest.raises(TableError, match="not_found"):
         domain.service.cancel(stranger.id, table.id, now=NOW)

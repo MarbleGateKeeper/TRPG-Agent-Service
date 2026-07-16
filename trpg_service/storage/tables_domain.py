@@ -305,7 +305,7 @@ class PlayTableStore:
                 .where(
                     PlayTableRecord.id != table.id,
                     PlayTableRecord.group_id == table.group_id,
-                    PlayTableRecord.status.in_(("active", "suspended")),
+                    PlayTableRecord.status == "active",
                 )
                 .limit(1)
             )
@@ -382,6 +382,23 @@ class PlayTableStore:
             )
             if not result.rowcount:
                 raise ValueError("table_not_found")
+
+    def set_suspension_summary(
+        self,
+        table_id: str,
+        summary: str | None,
+        *,
+        now: datetime,
+    ) -> PlayTableRecord:
+        with session_scope(self.engine) as session:
+            record = session.get(PlayTableRecord, table_id)
+            if record is None:
+                raise ValueError("table_not_found")
+            record.suspension_summary = summary
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
 
     def reset_deadline_events(self, table_id: str, *, now: datetime) -> None:
         with session_scope(self.engine) as session:

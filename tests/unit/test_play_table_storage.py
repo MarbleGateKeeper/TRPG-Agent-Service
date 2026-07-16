@@ -122,13 +122,15 @@ def test_play_table_store_enforces_transition_whitelist_and_timestamps(tmp_path)
     assert cancelled.cancelled_at == (NOW + timedelta(minutes=5)).replace(tzinfo=None)
 
 
-def test_active_and_suspended_tables_share_one_group_exclusivity_slot(tmp_path):
+def test_only_active_tables_hold_the_group_exclusivity_slot(tmp_path):
     engine, tables, _, host, _, version = _stores(tmp_path)
     first = _create_table(tables, host.id, version.id)
     second = _create_table(tables, host.id, version.id)
+    third = _create_table(tables, host.id, version.id)
     tables.transition(first.id, "ready", now=NOW)
     tables.transition(first.id, "active", now=NOW)
     tables.transition(second.id, "ready", now=NOW)
+    tables.transition(third.id, "ready", now=NOW)
 
     with pytest.raises(IntegrityError):
         tables.transition(second.id, "active", now=NOW)
@@ -138,8 +140,24 @@ def test_active_and_suspended_tables_share_one_group_exclusivity_slot(tmp_path):
             update(PlayTableRecord).where(PlayTableRecord.id == first.id).values(status="suspended")
         )
 
+    resumed_slot = tables.transition(second.id, "active", now=NOW)
+    assert resumed_slot.status == "active"
     with pytest.raises(IntegrityError):
-        tables.transition(second.id, "active", now=NOW)
+        tables.transition(third.id, "active", now=NOW)
+
+
+def test_play_table_store_persists_nullable_suspension_summary(tmp_path):
+    _, tables, _, host, _, version = _stores(tmp_path)
+    table = _create_table(tables, host.id, version.id)
+
+    assert table.suspension_summary is None
+    updated = tables.set_suspension_summary(
+        table.id,
+        "The party camps beneath the silent bell.",
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert updated.suspension_summary == "The party camps beneath the silent bell."
 
 
 def test_play_table_seats_track_invitation_reachability_cards_and_readiness(tmp_path):

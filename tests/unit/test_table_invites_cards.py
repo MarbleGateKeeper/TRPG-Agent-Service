@@ -3,12 +3,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import update
 
 from trpg_service.accounts.service import AccountService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
-from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import (
     AchievementDefinitionStore,
     CanonNodeStore,
@@ -17,6 +18,7 @@ from trpg_service.storage.library import (
     ScenarioStore,
     SeriesStore,
 )
+from trpg_service.storage.models import PlayTableRecord
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError, TableService
@@ -386,6 +388,17 @@ def test_same_group_second_start_is_rejected_before_creating_snapshots(tmp_path)
     with pytest.raises(TableError, match="group_active_table_conflict"):
         game.tables_service.start(game.host_id, second.id, now=NOW)
     assert game.snapshots.list_for_table(second.id) == []
+
+    with session_scope(game.tables.engine) as session:
+        session.execute(
+            update(PlayTableRecord)
+            .where(PlayTableRecord.id == first.id)
+            .values(status="suspended")
+        )
+
+    started = game.tables_service.start(game.host_id, second.id, now=NOW)
+    assert started.table.status == "active"
+    assert len(started.snapshots) == 1
 
 
 def test_remove_seat_releases_capacity_and_declined_removed_do_not_count_for_start(tmp_path):

@@ -261,7 +261,7 @@ class TableService:
                 },
             )
         if any(
-            candidate.id != table.id and candidate.status in {"active", "suspended"}
+            candidate.id != table.id and candidate.status == "active"
             for candidate in self.tables.list_by_group(table.group_id)
         ):
             raise TableError("group_active_table_conflict")
@@ -410,7 +410,7 @@ class TableService:
         if not self.groups.is_whitelisted(target_group_id):
             raise TableError("group_not_whitelisted")
         if any(
-            candidate.status in {"active", "suspended"}
+            candidate.status == "active"
             for candidate in self.tables.list_by_group(target_group_id)
         ):
             raise TableError("group_active_table_conflict")

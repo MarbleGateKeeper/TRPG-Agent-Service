@@ -760,6 +760,7 @@ class PlayTableRecord(Base):
         default="preparing",
         index=True,
     )
+    suspension_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     hard_deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     halfway_reminded_at: Mapped[datetime | None] = mapped_column(
@@ -787,9 +788,61 @@ class PlayTableRecord(Base):
             "uq_active_play_table_per_group",
             "group_id",
             unique=True,
-            sqlite_where=status.in_(("active", "suspended")),
+            sqlite_where=status == "active",
         ),
     )
+
+
+class PlayTableRunRecord(Base):
+    __tablename__ = "play_table_runs"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("ptr"),
+    )
+    play_table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("tables.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("runs.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ScenarioRunValidationRecord(Base):
+    __tablename__ = "scenario_run_validations"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        default=lambda: new_id("srv"),
+    )
+    scenario_version_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("scenario_versions.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    validated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class CardNodeRecord(Base):

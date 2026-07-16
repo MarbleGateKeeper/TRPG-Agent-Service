@@ -248,9 +248,22 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
         "character_cards",
         "play_tables",
         "play_table_seats",
+        "play_table_runs",
         "runs",
+        "scenario_run_validations",
         "tables",
     } <= table_names
+
+    with session_scope(engine) as session:
+        assert "suspension_summary" in _table_columns(session, "play_tables")
+        index_sql = session.execute(
+            text(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'index' AND name = 'uq_active_play_table_per_group'"
+            )
+        ).scalar_one()
+    assert "status = 'active'" in index_sql
+    assert "suspended" not in index_sql
 
 
 def test_active_seat_binding_unique(tmp_path):
