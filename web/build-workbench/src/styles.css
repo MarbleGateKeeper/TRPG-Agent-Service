@@ -626,6 +626,314 @@ button {
   }
 }
 
+.platform-records-page {
+  display: grid;
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  gap: var(--sp-4);
+}
+
+.platform-records-hero {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-4);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background:
+    linear-gradient(120deg, var(--amber-wash), transparent 44%),
+    var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: clamp(var(--sp-4), 4vw, var(--sp-6));
+}
+
+.platform-records-hero > svg {
+  color: var(--amber);
+}
+
+.platform-records-hero > div,
+.platform-records-panel,
+.platform-records-panel > *,
+.platform-record-list > *,
+.platform-card-tree,
+.platform-card-tree > *,
+.platform-author-table-list > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.platform-records-hero h1,
+.platform-records-hero p,
+.platform-records-hero span,
+.platform-records-panel h2,
+.platform-records-panel h3,
+.platform-records-panel p,
+.platform-record-list strong,
+.platform-record-list small {
+  margin: 0;
+}
+
+.platform-records-hero h1 {
+  font-family: var(--font-doc);
+  font-size: var(--fs-page);
+  line-height: 1.2;
+}
+
+.platform-records-hero p {
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  letter-spacing: 0.08em;
+}
+
+.platform-records-hero span,
+.platform-record-list p,
+.platform-record-list small,
+.platform-records-panel > p,
+.platform-author-table-list p,
+.platform-card-tree small {
+  color: var(--ink-soft);
+  line-height: 1.65;
+}
+
+.platform-records-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.platform-records-panel {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-4);
+}
+
+.platform-records-panel > header,
+.platform-card-tree > header,
+.platform-author-table-list article > header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.platform-records-panel > header {
+  justify-content: flex-start;
+  border-bottom: var(--line-w) solid var(--line);
+  padding-bottom: var(--sp-3);
+}
+
+.platform-records-panel > header svg {
+  flex: 0 0 auto;
+  color: var(--amber);
+}
+
+.platform-records-panel h2 {
+  font-family: var(--font-doc);
+  font-size: var(--fs-panel);
+}
+
+.platform-record-list,
+.platform-author-table-list,
+.platform-card-tree-grid {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.platform-record-list article,
+.platform-record-timeline li,
+.platform-card-tree,
+.platform-author-table-list > article {
+  display: grid;
+  gap: var(--sp-2);
+  border-left: 3px solid var(--amber-wash);
+  background: var(--paper-inset);
+  padding: var(--sp-3);
+}
+
+.platform-record-list article.is-memorial,
+.platform-card-tree li.is-memorial {
+  border-left-color: var(--vermilion);
+  background: var(--vermilion-wash);
+}
+
+.platform-card-tree li.is-aborted {
+  border-left-color: var(--ink-faint);
+}
+
+.platform-record-timeline,
+.platform-plain-list,
+.platform-card-tree ol {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.platform-records-panel a,
+.platform-record-list a,
+.platform-card-tree a {
+  width: fit-content;
+  color: var(--ink);
+  text-underline-offset: 0.2em;
+}
+
+.platform-records-panel pre,
+.platform-record-reader pre,
+.platform-card-tree pre,
+.platform-author-terminal-record pre {
+  max-width: 100%;
+  margin: 0;
+  overflow: auto;
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: var(--fs-note);
+  line-height: 1.55;
+  padding: var(--sp-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.platform-record-summary blockquote,
+.platform-author-terminal-record blockquote {
+  margin: 0;
+  border-left: 3px solid var(--bamboo);
+  background: var(--bamboo-wash);
+  color: var(--ink);
+  font-family: var(--font-doc);
+  line-height: 1.7;
+  padding: var(--sp-3);
+}
+
+.platform-record-reader-panel {
+  grid-row: span 2;
+}
+
+.platform-resource-tabs {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.platform-resource-tabs button {
+  min-height: var(--control-h);
+  border: var(--line-w) solid var(--line);
+  border-radius: 999px;
+  background: var(--paper-inset);
+  color: var(--ink-soft);
+  cursor: pointer;
+  padding: 0 var(--sp-3);
+}
+
+.platform-resource-tabs button.is-active {
+  border-color: var(--amber);
+  background: var(--amber-wash);
+  color: var(--ink);
+}
+
+.platform-record-reader {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.platform-record-reader > pre {
+  min-height: 16rem;
+  max-height: 34rem;
+}
+
+.platform-card-tree-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+}
+
+.platform-card-tree ol {
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-2);
+}
+
+.platform-card-tree li {
+  display: grid;
+  gap: var(--sp-2);
+  border-left: 3px solid var(--amber-wash);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.platform-author-terminal-record {
+  display: grid;
+  gap: var(--sp-3);
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3);
+}
+
+.platform-author-terminal-record section {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.platform-author-terminal-record h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-section);
+}
+
+@media (max-width: 960px) {
+  .platform-records-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .platform-records-hero {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .platform-records-hero > .platform-status-badge,
+  .platform-records-hero > .platform-secondary-button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .platform-record-reader-panel {
+    grid-row: auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .platform-shell {
+    padding: var(--sp-3);
+  }
+
+  .platform-nav {
+    overflow-x: auto;
+  }
+
+  .platform-nav a {
+    flex: 0 0 auto;
+  }
+
+  .platform-records-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .platform-records-hero > svg {
+    display: none;
+  }
+
+  .platform-records-panel,
+  .platform-records-hero {
+    padding: var(--sp-3);
+  }
+}
+
 .home-page {
   min-height: 100vh;
   background: var(--paper);

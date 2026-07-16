@@ -371,6 +371,9 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                 onRevoke={revokeSubject}
               />
               <a className="platform-secondary-button" href={`/platform/series/${encodeURIComponent(series.id)}`}>
+                {workbenchCopy.platform.records.seriesHome}
+              </a>
+              <a className="platform-secondary-button" href={`/platform/series/${encodeURIComponent(series.id)}/manage`}>
                 {copy.seriesDetails}
               </a>
             </article>
@@ -402,6 +405,9 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                 onGrant={grantSubject}
                 onRevoke={revokeSubject}
               />
+              <a className="platform-secondary-button" href={`/platform/author/scenarios/${encodeURIComponent(scenario.id)}/records`}>
+                {workbenchCopy.platform.records.authorRecords}
+              </a>
               <button
                 className="platform-primary-button"
                 disabled={busy}

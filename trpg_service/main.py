@@ -25,6 +25,7 @@ from trpg_service.api import (
     platform_author,
     platform_cards,
     platform_library,
+    platform_records,
     platform_tables,
     runs,
     tables,
@@ -56,6 +57,7 @@ from trpg_service.library.workbench_publish import WorkbenchSealMaterializer
 from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
+from trpg_service.records import RecordsService
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.runners.tokenizer import ProviderTokenizer
 from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
@@ -110,6 +112,7 @@ from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
+from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.tables_domain import PlayTableSeatStore, PlayTableStore
@@ -344,6 +347,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.play_table_settlement_decision_store = PlayTableSettlementDecisionStore(
         app.state.engine
     )
+    app.state.play_table_settlement_store = PlayTableSettlementStore(app.state.engine)
     app.state.achievement_service = AchievementService(
         engine=app.state.engine,
         completion_bridge=app.state.card_assist_service._complete_from_sync_context,
@@ -369,6 +373,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settlement_visibility_service = SettlementVisibilityService(
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
+    )
+    app.state.records_service = RecordsService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+        visibility=app.state.settlement_visibility_service,
     )
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,
@@ -530,6 +539,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(platform_author.router)
     app.include_router(platform_cards.router)
     app.include_router(platform_library.router)
+    app.include_router(platform_records.router)
     app.include_router(platform_tables.router)
     home.mount_frontend_assets(app)
     app.include_router(home.router)

@@ -607,8 +607,14 @@ def test_phase5_settlement_evolution_reopen_abort_and_suspended_end_to_end(
             for proposal in generated_proposals
             if proposal.channel == "overlay"
         )
+        downgrade_table = app.state.table_service.open_table(
+            host.id,
+            GROUP_ID,
+            scenario.share_code,
+            now=clock.advance(minutes=1),
+        )
         downgrade_candidate = proposal_store.create(
-            table_id=main_table.id,
+            table_id=downgrade_table.id,
             series_id=series.id,
             channel="world",
             payload={

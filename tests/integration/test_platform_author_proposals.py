@@ -1,10 +1,12 @@
+from datetime import timedelta
+
 from tests.integration.test_platform_tables_api import NOW, _setup
 from trpg_service.storage.evolution_proposals import EvolutionProposalStore
 
 
-def _proposal(store, setup, channel, payload):
+def _proposal(store, setup, channel, payload, *, table_id=None):
     return store.create(
-        table_id=setup["table"].id,
+        table_id=table_id or setup["table"].id,
         series_id=setup["series"].id,
         channel=channel,
         payload=payload,
@@ -39,6 +41,18 @@ def _world_payload(title):
 def test_author_proposal_api_filters_and_enforces_owner_and_decision_states(tmp_path):
     setup = _setup(tmp_path)
     store = EvolutionProposalStore(setup["app"].state.engine)
+    archive_table = setup["app"].state.table_service.open_table(
+        setup["host"].id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW + timedelta(minutes=1),
+    )
+    invalid_table = setup["app"].state.table_service.open_table(
+        setup["host"].id,
+        "81001",
+        setup["scenario"].share_code,
+        now=NOW + timedelta(minutes=2),
+    )
     overlay = _proposal(
         store,
         setup,
@@ -56,12 +70,14 @@ def test_author_proposal_api_filters_and_enforces_owner_and_decision_states(tmp_
         setup,
         "overlay",
         _overlay_payload("Discarded Echo"),
+        table_id=archive_table.id,
     )
     invalid_downgrade = _proposal(
         store,
         setup,
         "overlay",
         _overlay_payload("Not a World Change"),
+        table_id=invalid_table.id,
     )
 
     by_series = setup["author_client"].get(
@@ -85,9 +101,16 @@ def test_author_proposal_api_filters_and_enforces_owner_and_decision_states(tmp_
     assert {item["id"] for item in by_scenario.json()["proposals"]} == expected_ids
     assert all(
         item["scenarioId"] == setup["scenario"].id
-        and item["tableId"] == setup["table"].id
         for item in by_series.json()["proposals"]
     )
+    assert {
+        item["id"]: item["tableId"] for item in by_series.json()["proposals"]
+    } == {
+        overlay.id: setup["table"].id,
+        world.id: setup["table"].id,
+        archived_candidate.id: archive_table.id,
+        invalid_downgrade.id: invalid_table.id,
+    }
 
     hidden_list = setup["outsider_client"].get(
         "/platform/api/author/proposals",

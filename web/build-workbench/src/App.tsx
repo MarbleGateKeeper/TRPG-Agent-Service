@@ -8,9 +8,13 @@ import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
 import AccountPage from "./components/platform/AccountPage";
 import AchievementsPage from "./components/platform/AchievementsPage";
+import AuthorRecordsPage from "./components/platform/AuthorRecordsPage";
 import CardLibraryPage from "./components/platform/CardLibraryPage";
 import CanonTreePage from "./components/platform/CanonTreePage";
 import LoginPage from "./components/platform/LoginPage";
+import PersonalRecordPage from "./components/platform/PersonalRecordPage";
+import SeriesHomePage from "./components/platform/SeriesHomePage";
+import TableRecordPage from "./components/platform/TableRecordPage";
 import TablesPage from "./components/platform/TablesPage";
 import WorksPage from "./components/platform/WorksPage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
@@ -98,10 +102,18 @@ function PlatformRoute() {
   const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
   const seriesMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)$/);
   const seriesId = decodedPathSegment(seriesMatch);
+  const seriesManageMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)\/manage$/);
+  const seriesManageId = decodedPathSegment(seriesManageMatch);
+  const tableRecordMatch = window.location.pathname.match(/^\/platform\/tables\/([^/]+)\/record$/);
+  const tableRecordId = decodedPathSegment(tableRecordMatch);
+  const authorScenarioMatch = window.location.pathname.match(/^\/platform\/author\/scenarios\/([^/]+)\/records$/);
+  const authorScenarioId = decodedPathSegment(authorScenarioMatch);
   const tablesMatch = window.location.pathname.match(/^\/platform\/tables(?:\/([^/]+))?$/);
   const tableId = decodedPathSegment(tablesMatch);
+  const showPersonalRecord = window.location.pathname === "/platform/record";
   const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
-  const showSeries = auth.account.canCreate && seriesId !== null;
+  const showSeries = seriesId !== null;
+  const showSeriesManage = auth.account.canCreate && seriesManageId !== null;
   const showTables = tablesMatch !== null;
   const showCards = window.location.pathname === "/platform/cards";
   return (
@@ -110,17 +122,26 @@ function PlatformRoute() {
         <a href="/platform">{copy.nav.account}</a>
         <a href="/platform/tables">{copy.nav.tables}</a>
         <a href="/platform/cards">{copy.nav.cards}</a>
+        <a href="/platform/record">{copy.nav.records}</a>
         {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
-        {showSeries ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
+        {showSeries || showSeriesManage ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
       </nav>
-      {showCards ? (
+      {showPersonalRecord ? (
+        <PersonalRecordPage onLoggedOut={loggedOut} />
+      ) : tableRecordId ? (
+        <TableRecordPage tableId={tableRecordId} onLoggedOut={loggedOut} />
+      ) : authorScenarioId ? (
+        <AuthorRecordsPage scenarioId={authorScenarioId} onLoggedOut={loggedOut} />
+      ) : showCards ? (
         <CardLibraryPage onLoggedOut={loggedOut} />
       ) : showTables ? (
         <TablesPage tableId={tableId} onLoggedOut={loggedOut} />
       ) : showSeries ? (
+        <SeriesHomePage seriesId={seriesId} onLoggedOut={loggedOut} />
+      ) : showSeriesManage ? (
         <div className="platform-series-detail">
-          <CanonTreePage seriesId={seriesId} onLoggedOut={loggedOut} />
-          <AchievementsPage seriesId={seriesId} onLoggedOut={loggedOut} />
+          <CanonTreePage seriesId={seriesManageId} onLoggedOut={loggedOut} />
+          <AchievementsPage seriesId={seriesManageId} onLoggedOut={loggedOut} />
         </div>
       ) : showWorks ? (
         <WorksPage onLoggedOut={loggedOut} />
