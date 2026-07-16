@@ -273,8 +273,14 @@ def test_table_bound_run_batches_private_seat_and_persists_next_savepoint(tmp_pa
 
     assert provider.requests[0].purpose == "run"
     prompt = provider.requests[0].messages[1]["content"]
+    player_seat_key = app.state.floor_runtime.seat_binding_store.seat_key_for_run_user(
+        bootstrap.table_id,
+        bootstrap.run_id,
+        player.qq_user_id,
+    )
+    assert player_seat_key is not None
     assert "PRIVATE_ACTION_CANARY" in prompt
-    assert '"seat":"s2"' in prompt
+    assert f'"seat":"{player_seat_key}"' in prompt
     assert actions[0]["action"] == "send_group_msg"
     assert actions[0]["params"]["message"] == "The lantern answers."
     link = app.state.play_table_run_store.get_for_play_table(table.id)
