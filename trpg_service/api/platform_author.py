@@ -10,6 +10,7 @@ from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.api.platform_auth import platform_now, require_platform_account
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
 from trpg_service.library.derive import PackageDeriveError
+from trpg_service.library.evolution import EvolutionError
 from trpg_service.library.imports import LibraryImportError
 from trpg_service.library.service import LibraryError
 from trpg_service.storage.models import (
@@ -18,6 +19,7 @@ from trpg_service.storage.models import (
     CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
+    EvolutionProposalRecord,
     PublishGrantRecord,
     ScenarioRecord,
     ScenarioVersionRecord,
@@ -271,6 +273,34 @@ def _achievement_payload(record: AchievementDefinitionRecord) -> dict:
     }
 
 
+def _evolution_proposal_payload(request: Request, record: EvolutionProposalRecord) -> dict:
+    table = request.app.state.play_table_store.get(record.table_id)
+    version = (
+        request.app.state.scenario_store.get_version(table.scenario_version_id)
+        if table is not None
+        else None
+    )
+    scenario = (
+        request.app.state.scenario_store.get(version.scenario_id)
+        if version is not None
+        else None
+    )
+    return {
+        "id": record.id,
+        "tableId": record.table_id,
+        "seriesId": record.series_id,
+        "scenarioId": scenario.id if scenario is not None else None,
+        "channel": record.channel,
+        "payload": record.payload,
+        "status": record.status,
+        "adoptedResourceType": record.adopted_resource_type,
+        "adoptedResourceId": record.adopted_resource_id,
+        "decidedByAccountId": record.decided_by_account_id,
+        "createdAt": record.created_at.isoformat(),
+        "decidedAt": record.decided_at.isoformat() if record.decided_at else None,
+    }
+
+
 def _subject_type(path_segment: str) -> str:
     if path_segment == "series":
         return "series"
@@ -285,6 +315,14 @@ def _raise_library_http_error(error: LibraryError) -> None:
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail=error.reason) from error
     if error.reason == "canon_node_has_children":
+        raise HTTPException(status_code=409, detail=error.reason) from error
+    raise HTTPException(status_code=400, detail=error.reason) from error
+
+
+def _raise_evolution_http_error(error: EvolutionError) -> None:
+    if error.reason == "not_found":
+        raise HTTPException(status_code=404, detail=error.reason) from error
+    if error.reason == "proposal_already_decided":
         raise HTTPException(status_code=409, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error
 
@@ -836,3 +874,72 @@ def delete_achievement(
     except LibraryError as error:
         _raise_library_http_error(error)
     return {"removed": removed}
+
+
+@router.get("/proposals")
+def list_evolution_proposals(
+    request: Request,
+    account: PlatformAccount,
+    series_id: str | None = Query(default=None, alias="seriesId"),
+    scenario_id: str | None = Query(default=None, alias="scenarioId"),
+):
+    try:
+        records = request.app.state.evolution_service.list_for_owner(
+            account.id,
+            series_id=series_id,
+            scenario_id=scenario_id,
+        )
+    except EvolutionError as error:
+        _raise_evolution_http_error(error)
+    return {
+        "proposals": [
+            _evolution_proposal_payload(request, record) for record in records
+        ]
+    }
+
+
+def _decide_evolution_proposal(
+    action: str,
+    proposal_id: str,
+    request: Request,
+    account: AccountRecord,
+) -> dict:
+    try:
+        method = getattr(request.app.state.evolution_service, action)
+        record = method(
+            account.id,
+            proposal_id,
+            now=platform_now(request),
+        )
+    except EvolutionError as error:
+        _raise_evolution_http_error(error)
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _evolution_proposal_payload(request, record)
+
+
+@router.post("/proposals/{proposal_id}/adopt")
+def adopt_evolution_proposal(
+    proposal_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    return _decide_evolution_proposal("adopt", proposal_id, request, account)
+
+
+@router.post("/proposals/{proposal_id}/downgrade")
+def downgrade_evolution_proposal(
+    proposal_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    return _decide_evolution_proposal("downgrade", proposal_id, request, account)
+
+
+@router.post("/proposals/{proposal_id}/archive")
+def archive_evolution_proposal(
+    proposal_id: str,
+    request: Request,
+    account: PlatformAccount,
+):
+    return _decide_evolution_proposal("archive", proposal_id, request, account)

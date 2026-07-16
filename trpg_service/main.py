@@ -48,6 +48,7 @@ from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
 from trpg_service.library.content import ContentEntryService
 from trpg_service.library.derive import RowNativePackageDeriver
+from trpg_service.library.evolution import EvolutionService
 from trpg_service.library.imports import LibraryImportService
 from trpg_service.library.publishing import LibraryPublishingService
 from trpg_service.library.service import LibraryService
@@ -89,6 +90,7 @@ from trpg_service.storage.cards import (
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.departures import PlayTableDepartureStore
+from trpg_service.storage.evolution_proposals import EvolutionProposalStore
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.library import (
@@ -219,6 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.card_snapshot_store = CardSnapshotStore(app.state.engine)
     app.state.card_assist_message_store = CardAssistMessageStore(app.state.engine)
     app.state.play_table_audit_store = PlayTableAuditStore(app.state.engine)
+    app.state.evolution_proposal_store = EvolutionProposalStore(app.state.engine)
     app.state.library_service = LibraryService(
         accounts=app.state.account_store,
         series=app.state.series_store,
@@ -348,6 +351,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         completion_bridge=app.state.card_assist_service._complete_from_sync_context,
         audits=app.state.play_table_audit_store,
     )
+    app.state.evolution_service = EvolutionService(
+        engine=app.state.engine,
+        completion_bridge=app.state.card_assist_service._complete_from_sync_context,
+        audits=app.state.play_table_audit_store,
+        library=app.state.library_service,
+        content=app.state.content_entry_service,
+    )
     app.state.table_settlement_service = TableSettlementService(
         engine=app.state.engine,
         artifact_root=settings.trpg_artifact_root,
@@ -356,6 +366,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audits=app.state.play_table_audit_store,
         card_service=app.state.card_service,
         achievement_service=app.state.achievement_service,
+        evolution_service=app.state.evolution_service,
     )
     app.state.settlement_visibility_service = SettlementVisibilityService(
         engine=app.state.engine,

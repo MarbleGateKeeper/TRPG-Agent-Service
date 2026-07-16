@@ -59,6 +59,7 @@ class SettlementServiceContext(Protocol):
     audits: PlayTableAuditStore
     card_service: CardService | None
     achievement_service: AchievementService | None
+    evolution_service: object | None
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,17 @@ def settle_table(
         if service.achievement_service is not None
         else None
     )
+    evolution_plan = (
+        service.evolution_service.prepare(
+            table.id,
+            kind=kind,
+            summary=summary,
+            seat_summaries=seat_summaries,
+            now=now,
+        )
+        if service.evolution_service is not None
+        else None
+    )
     return _commit_settlement(
         service,
         host_account_id,
@@ -128,6 +140,7 @@ def settle_table(
         summary=summary,
         seat_summaries=seat_summaries,
         achievement_plan=achievement_plan,
+        evolution_plan=evolution_plan,
         now=now,
     )
 
@@ -338,6 +351,7 @@ def _commit_settlement(
     summary: str,
     seat_summaries: dict,
     achievement_plan: AchievementPlan | None,
+    evolution_plan: object | None,
     now: datetime,
 ) -> SettlementResult:
     if service.card_service is None:
@@ -402,6 +416,12 @@ def _commit_settlement(
             and achievement_plan is not None
             else ()
         )
+        if service.evolution_service is not None and evolution_plan is not None:
+            service.evolution_service.persist_in_session(
+                session,
+                evolution_plan,
+                now=now,
+            )
         current.status = kind
         current.updated_at = now
         link = session.scalar(

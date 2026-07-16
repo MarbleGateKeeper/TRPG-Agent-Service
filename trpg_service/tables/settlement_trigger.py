@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.library.content import ContentEntryService
+from trpg_service.library.evolution import EvolutionService
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.content_entries import ContentEntryStore
@@ -71,6 +72,7 @@ class TableSettlementService:
     audits: PlayTableAuditStore
     card_service: CardService | None = None
     achievement_service: AchievementService | None = None
+    evolution_service: EvolutionService | None = None
 
     @property
     def decisions(self) -> PlayTableSettlementDecisionStore:
