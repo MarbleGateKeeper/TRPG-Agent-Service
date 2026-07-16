@@ -14,6 +14,7 @@ from trpg_service.floor.commands import (
     is_build_workbench_entry,
     is_run_management_command,
     is_table_group_command,
+    is_table_private_command,
     is_unknown_slash,
     queue_text_for_pacing,
 )
@@ -269,6 +270,10 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 if normalized.scope == "private":
                     for action in await runtime.handle_event(normalized):
                         await dispatcher.send_action(action)
+                continue
+            if is_table_private_command(text) and normalized.scope == "private":
+                for action in await runtime.handle_event(normalized):
+                    await dispatcher.send_action(action)
                 continue
             if is_table_group_command(text):
                 if normalized.scope == "group":

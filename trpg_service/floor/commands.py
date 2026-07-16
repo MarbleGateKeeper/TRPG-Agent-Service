@@ -9,6 +9,7 @@ class CommandKind(StrEnum):
     ENTRY = "entry"
     ACCOUNT_PRIVATE = "account-private"
     TABLE_GROUP = "table-group"
+    TABLE_PRIVATE = "table-private"
     RUN_MANAGEMENT = "run-management"
     SAFETY = "safety"
     UNKNOWN_SLASH = "unknown-slash"
@@ -32,7 +33,17 @@ _ENTRY_STAGES = {
 }
 _BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
 _ACCOUNT_PRIVATE_COMMANDS = {"/登录", "/重置密码"}
-_TABLE_GROUP_COMMANDS = {"/开桌", "/邀请", "/桌况", "/开始", "/取消桌"}
+_TABLE_GROUP_COMMANDS = {
+    "/开桌",
+    "/邀请",
+    "/桌况",
+    "/开始",
+    "/取消桌",
+    "/挂桌",
+    "/续桌",
+    "/离场",
+}
+_TABLE_PRIVATE_COMMANDS = {"/离场"}
 _RUN_MANAGEMENT_COMMANDS = {"/join", "/leave", "/status", "/go", "/swap"}
 STRUCTURED_STOP_SIGNALS = frozenset(
     normalize_stop_signal(value)
@@ -82,6 +93,8 @@ def classify_command(text: str) -> CommandDecision:
         return CommandDecision(CommandKind.SAFETY, normalized=normalized)
     if normalized in _ACCOUNT_PRIVATE_COMMANDS:
         return CommandDecision(CommandKind.ACCOUNT_PRIVATE, normalized=normalized)
+    if normalized in _TABLE_PRIVATE_COMMANDS:
+        return CommandDecision(CommandKind.TABLE_PRIVATE, normalized=normalized)
     if _is_table_group_normalized(normalized):
         return CommandDecision(CommandKind.TABLE_GROUP, normalized=normalized)
     if normalized in _RUN_MANAGEMENT_COMMANDS or normalized.startswith("/swap "):
@@ -114,7 +127,12 @@ def is_account_private_command(text: str) -> bool:
 
 
 def is_table_group_command(text: str) -> bool:
-    return classify_command(text).kind == CommandKind.TABLE_GROUP
+    normalized = _normalize_command(text)
+    return _is_table_group_normalized(normalized)
+
+
+def is_table_private_command(text: str) -> bool:
+    return _normalize_command(text) in _TABLE_PRIVATE_COMMANDS
 
 
 def is_structured_safety_signal(text: str) -> bool:
@@ -171,7 +189,10 @@ def _normalize_command(text: str) -> str:
 
 
 def _is_table_group_normalized(normalized: str) -> bool:
-    return any(
+    return bool(
+        re.fullmatch(r"选\s+[1-9]\d*", normalized)
+        or normalized.startswith("自定义 ")
+    ) or any(
         normalized == command or normalized.startswith(f"{command} ")
         for command in _TABLE_GROUP_COMMANDS
     )

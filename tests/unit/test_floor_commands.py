@@ -11,6 +11,7 @@ from trpg_service.floor.commands import (
     is_run_management_command,
     is_settle_request,
     is_table_group_command,
+    is_table_private_command,
     is_unknown_slash,
     queue_text_for_pacing,
 )
@@ -88,12 +89,23 @@ def test_account_private_commands_have_a_distinct_classification(text):
         "/桌况",
         "/开始",
         "/取消桌",
+        "/挂桌",
+        "/续桌",
+        "/离场 @10005",
+        "选 2",
+        "自定义 从钟楼密道独自离开",
     ],
 )
 def test_table_group_commands_have_a_distinct_classification(text):
     assert is_table_group_command(text) is True
     assert classify_command(text).kind == CommandKind.TABLE_GROUP
     assert is_unknown_slash(text) is False
+
+
+def test_table_private_departure_command_has_distinct_classification():
+    assert is_table_private_command("/离场") is True
+    assert classify_command("/离场").kind == CommandKind.TABLE_PRIVATE
+    assert is_unknown_slash("/离场") is False
 
 
 def test_invalid_table_transition_has_specific_user_copy():

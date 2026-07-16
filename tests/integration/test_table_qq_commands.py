@@ -111,6 +111,37 @@ def _private_event(*, message_id: int, user_id: int, text: str):
     }
 
 
+def _activate_table(client, scenario, host, player):
+    app = client.app
+    table = app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    app.state.table_service.invite(
+        host.id,
+        table.id,
+        player.qq_user_id,
+        now=NOW,
+    )
+    app.state.table_service.respond(player.id, table.id, accept=True, now=NOW)
+    for account, name in ((host, "Host Runtime"), (player, "Player Runtime")):
+        card = app.state.card_service.create_card(
+            account.id,
+            series_id=None,
+            name=name,
+            sheet={"name": name, "resolve": 5},
+            rule_version_ref=None,
+            now=NOW,
+        )
+        app.state.card_service.assign_card(account.id, table.id, card.id, now=NOW)
+        app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
+    active = app.state.table_service.start(host.id, table.id, now=NOW).table
+    app.state.table_run_service.begin_run(host.id, active.id, now=NOW)
+    return active
+
+
 def test_open_invite_status_and_start_commands_complete_the_group_flow(tmp_path):
     client, scenario, host, player = _client(tmp_path)
 
@@ -420,6 +451,9 @@ def test_table_group_commands_are_silent_in_private_chat(tmp_path):
                 text=f"/开桌 {scenario.share_code}",
             )
         )
+        websocket.send_json(_private_event(message_id=32, user_id=60002, text="/挂桌"))
+        websocket.send_json(_private_event(message_id=33, user_id=60002, text="/续桌"))
+        websocket.send_json(_private_event(message_id=34, user_id=60002, text="选 1"))
         websocket.send_json(
             _private_event(message_id=31, user_id=60002, text="/登录")
         )
@@ -429,3 +463,152 @@ def test_table_group_commands_are_silent_in_private_chat(tmp_path):
     assert "登录地址" in delimiter["params"]["message"]
     assert client.app.state.play_table_store.list_by_group("70001") == []
     assert host.qq_user_id == "60002"
+
+
+def test_suspend_and_resume_commands_use_fallback_copy_without_blocking_state(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    table = _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=40, user_id=60002, text="/挂桌")
+        )
+        suspended = websocket.receive_json()
+        assert suspended["action"] == "send_group_msg"
+        assert "暂告段落" in suspended["params"]["message"]
+        assert client.app.state.play_table_store.get(table.id).status == "suspended"
+
+        websocket.send_json(
+            _group_event(message_id=41, user_id=60002, text="/续桌")
+        )
+        resumed = websocket.receive_json()
+
+    assert resumed["action"] == "send_group_msg"
+    assert "重新回到" in resumed["params"]["message"]
+    assert client.app.state.play_table_store.get(table.id).status == "active"
+    raw_provider = client.app.state.model_provider.inner
+    assert [
+        request.purpose
+        for request in raw_provider.requests
+        if request.purpose == "table-narrative"
+    ] == ["table-narrative", "table-narrative"]
+
+
+def test_player_private_departure_notifies_host_and_host_choice_completes(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    table = _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _private_event(message_id=50, user_id=60003, text="/离场")
+        )
+        player_ack = websocket.receive_json()
+        host_options = websocket.receive_json()
+        assert player_ack["action"] == "send_private_msg"
+        assert player_ack["params"]["user_id"] == 60003
+        assert "离场申请" in player_ack["params"]["message"]
+        assert host_options["action"] == "send_private_msg"
+        assert host_options["params"]["user_id"] == 60002
+        assert "选 1" in host_options["params"]["message"]
+
+        websocket.send_json(
+            _group_event(message_id=51, user_id=60002, text="选 1")
+        )
+        narrative = websocket.receive_json()
+        reduced = websocket.receive_json()
+
+    assert narrative["action"] == "send_group_msg"
+    assert "离开了" in narrative["params"]["message"]
+    assert "继续跑" in reduced["params"]["message"]
+    seat = client.app.state.play_table_seat_store.get_by_player(table.id, player.id)
+    assert seat.invite_status == "removed"
+    assert seat.departure_kind == "departed"
+    terminal = next(
+        node
+        for node in client.app.state.card_node_store.tree_for_card(seat.card_id)
+        if node.source_table_id == table.id
+    )
+    assert terminal.kind == "departed"
+
+
+def test_host_group_departure_requires_target_then_returns_options(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=60, user_id=60002, text="/离场")
+        )
+        missing = websocket.receive_json()
+        assert "@" in missing["params"]["message"]
+
+        websocket.send_json(
+            _group_event(
+                message_id=61,
+                user_id=60002,
+                text="/离场",
+                mention=60003,
+            )
+        )
+        options = websocket.receive_json()
+        websocket.send_json(
+            _group_event(
+                message_id=62,
+                user_id=60002,
+                text="自定义 从桥下密道独自离开",
+            )
+        )
+        narrative = websocket.receive_json()
+        websocket.receive_json()
+
+    assert options["action"] == "send_group_msg"
+    assert "选 1" in options["params"]["message"]
+    assert narrative["action"] == "send_group_msg"
+    seat = client.app.state.play_table_seat_store.get_by_player(
+        client.app.state.play_table_store.list_by_group("70001")[0].id,
+        player.id,
+    )
+    assert seat.departure_kind == "departed"
+
+
+def test_run_state_table_commands_enforce_host_banned_and_missing_table_rules(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    _activate_table(client, scenario, host, player)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=70, user_id=60003, text="/挂桌")
+        )
+        non_host = websocket.receive_json()
+        assert "只有发起者" in non_host["params"]["message"]
+
+        websocket.send_json(
+            _group_event(message_id=71, user_id=60003, text="/离场", mention=60003)
+        )
+        non_host_departure = websocket.receive_json()
+        assert "只有发起者" in non_host_departure["params"]["message"]
+
+    client.app.state.account_store.set_status(player.id, "banned", now=NOW)
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _private_event(message_id=72, user_id=60003, text="/离场")
+        )
+        banned = websocket.receive_json()
+    assert "停用" in banned["params"]["message"] or "封禁" in banned["params"]["message"]
+
+
+def test_run_state_table_commands_report_missing_active_and_suspended_tables(tmp_path):
+    client, _, _, _ = _client(tmp_path)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _private_event(message_id=80, user_id=60003, text="/离场")
+        )
+        no_active_private = websocket.receive_json()
+        assert "进行中" in no_active_private["params"]["message"]
+
+        websocket.send_json(
+            _group_event(message_id=81, user_id=60002, text="/续桌")
+        )
+        no_suspended = websocket.receive_json()
+    assert "挂起" in no_suspended["params"]["message"]

@@ -107,13 +107,18 @@ TABLE_CANCELLED_TEMPLATE = "桌 {table_id} 已取消并归档。"
 CARD_ASSIST_DRAFT_SAVED = "角色卡草稿已保存。"
 TABLE_ONLY_HOST_MESSAGE = "只有发起者可以执行这个桌操作。"
 TABLE_NOT_FOUND_MESSAGE = "当前群里没有可操作的筹备桌。"
+TABLE_ACTIVE_NOT_FOUND_MESSAGE = "当前群里没有可操作的进行中桌。"
+TABLE_SUSPENDED_NOT_FOUND_MESSAGE = "当前群里没有可续的挂起桌。"
 TABLE_INVITE_TARGET_REQUIRED = "请在 /邀请 后 @ 一位群成员。"
 TABLE_OPEN_CODE_REQUIRED = "请使用 /开桌 <剧本码>。"
 TABLE_GENERIC_FAILURE = "桌操作没有成功，请稍后重试。"
 TABLE_ERROR_MESSAGES = {
     "account_not_active": "账号当前不可用，无法执行桌操作。",
     "account_not_found": "请先在白名单群里发一句话开通账号。",
-    "group_active_table_conflict": "本群已有进行中或挂起的桌，暂时不能开始另一桌。",
+    "departure_request_missing": "当前没有待确认的离场申请，或申请已经过期。",
+    "departure_request_pending": "当前已有另一份待确认的离场申请。",
+    "departure_selection_invalid": "离场选择无效，请使用“选 N”或“自定义 <内容>”。",
+    "group_active_table_conflict": "本群已有进行中的桌，暂时不能开始或续起另一桌。",
     "group_not_whitelisted": "这个群未开通黑门服务。",
     "invalid_table_transition": "这张桌的当前状态不允许执行该操作，请刷新桌况后重试。",
     "invalid_qq_user_id": TABLE_INVITE_TARGET_REQUIRED,
@@ -123,7 +128,10 @@ TABLE_ERROR_MESSAGES = {
     "scenario_unpublished": "这个剧本还没有可用版本。",
     "table_full": "这张桌已达到剧本人数上限。",
     "table_not_preparing": "这张桌已封闭邀请或不再筹备。",
+    "table_not_active": TABLE_ACTIVE_NOT_FOUND_MESSAGE,
     "table_not_ready": "桌还未满足开始条件，请先查看 /桌况。",
+    "table_not_suspended": TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
+    "table_run_missing": "这张桌的运行记录不可用，请联系管理员。",
     "table_run_validation_failed": "剧本没有通过运行引擎校验，桌已退回就绪状态。",
 }
 
@@ -137,6 +145,9 @@ TABLE_DEPARTURE_DIED_NARRATIVE_FALLBACK = "角色在最后的抉择中倒下，�
 TABLE_SUSPEND_NARRATIVE_FALLBACK = "这一幕暂告段落，众人在安全处歇脚，等待下一次相聚。"
 TABLE_SUSPENSION_SUMMARY_FALLBACK = "桌在当前场景暂时挂起；原 run、卡快照与纪念树保持不变。"
 TABLE_RESUME_NARRATIVE_FALLBACK = "前情仍在，众人重新回到未完的旅程中。"
+TABLE_DEPARTURE_TARGET_REQUIRED = "请在 /离场 后 @ 一位当前参与者。"
+TABLE_DEPARTURE_PLAYER_ACK = "离场申请已提交，发起者将选择离场方式。"
+TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE = "当前人数低于剧本最低人数；本期按“继续跑（减员）”处理并已记录。"
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
@@ -262,6 +273,20 @@ def table_started_message(table_id: str) -> str:
 
 def table_cancelled_message(table_id: str) -> str:
     return TABLE_CANCELLED_TEMPLATE.format(table_id=table_id)
+
+
+def table_departure_options_message(
+    *,
+    table_id: str,
+    qq_user_id: str,
+    options,
+) -> str:
+    lines = [f"桌 {table_id} 的 @{qq_user_id} 待确认离场方式："]
+    for index, option in enumerate(options, start=1):
+        suffix = "（阵亡）" if option.kind == "died" else ""
+        lines.append(f"{index}. {option.text}{suffix}")
+    lines.append("发起者可在群内发送“选 1”（或对应编号），或“自定义 <离场方式>”。")
+    return "\n".join(lines)
 
 
 def table_status_message(tables: list[dict]) -> str:

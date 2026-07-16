@@ -464,6 +464,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account_service=app.state.account_service,
         table_service=app.state.table_service,
         table_run_service=app.state.table_run_service,
+        table_departure_service=app.state.table_departure_service,
         platform_clock=lambda: app.state.platform_clock(),
     )
     pacing_model_arbiter = (

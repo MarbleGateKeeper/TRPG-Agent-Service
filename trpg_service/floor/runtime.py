@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from trpg_service.floor.commands import (
     is_run_management_command,
     is_settle_request,
     is_table_group_command,
+    is_table_private_command,
     is_unknown_slash,
 )
 from trpg_service.floor.delivery_plan import Delivery
@@ -48,10 +50,15 @@ from trpg_service.texts import (
     ACCOUNT_NOT_PROVISIONED_GUIDANCE,
     BUILD_WORKBENCH_OPENED_GROUP,
     BUILD_WORKBENCH_UNAVAILABLE,
+    TABLE_ACTIVE_NOT_FOUND_MESSAGE,
+    TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
+    TABLE_DEPARTURE_PLAYER_ACK,
+    TABLE_DEPARTURE_TARGET_REQUIRED,
     TABLE_INVITE_TARGET_REQUIRED,
     TABLE_NOT_FOUND_MESSAGE,
     TABLE_ONLY_HOST_MESSAGE,
     TABLE_OPEN_CODE_REQUIRED,
+    TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
     account_login_info_message,
     account_password_reset_message,
     build_workbench_owner_link_message,
@@ -59,6 +66,7 @@ from trpg_service.texts import (
     table_cancelled_message,
     table_command_error_message,
     table_console_link_message,
+    table_departure_options_message,
     table_invite_ack_message,
     table_invite_fallback_message,
     table_invite_private_message,
@@ -261,6 +269,7 @@ class FloorRuntime:
     account_service: AccountService | None = None
     table_service: TableService | None = None
     table_run_service: object | None = None
+    table_departure_service: object | None = None
     platform_clock: Callable[[], datetime] | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
@@ -377,10 +386,12 @@ class FloorRuntime:
             if event.scope != "private":
                 return []
             return self._handle_account_private_command(event, text)
+        if is_table_private_command(text) and event.scope == "private":
+            return await self._handle_table_private_command(event)
         if is_table_group_command(text):
             if event.scope != "group":
                 return []
-            return self._handle_table_group_command(event, text)
+            return await self._handle_table_group_command(event, text)
         command_stage = entry_stage(text)
         if command_stage == "run-world":
             if self.stage_session_service is None:
@@ -507,7 +518,7 @@ class FloorRuntime:
             message = account_password_reset_message(password)
         return self._account_private_message(event.user_id, message)
 
-    def _handle_table_group_command(
+    async def _handle_table_group_command(
         self,
         event: NormalizedNapCatEvent,
         text: str,
@@ -564,6 +575,17 @@ class FloorRuntime:
             return self._group_message(
                 event.group_id,
                 table_status_message(self._table_status_payload(event.group_id)),
+            )
+        if command in {"/挂桌", "/续桌", "/离场"} or command in {
+            "选",
+            "自定义",
+        }:
+            return await self._handle_running_table_group_command(
+                event,
+                account,
+                command,
+                argument,
+                text,
             )
         table = self._latest_owned_table(event.group_id, account.id)
         if table is None:
@@ -645,6 +667,229 @@ class FloorRuntime:
                 table_cancelled_message(cancelled.id),
             )
         return []
+
+    async def _handle_table_private_command(
+        self,
+        event: NormalizedNapCatEvent,
+    ) -> list[dict]:
+        if (
+            self.table_departure_service is None
+            or self.account_service is None
+            or event.user_id is None
+        ):
+            return []
+        account = self.account_service.get_account(event.user_id)
+        if account is None:
+            return self._account_private_message(
+                event.user_id,
+                ACCOUNT_NOT_PROVISIONED_GUIDANCE,
+            )
+        if account.status != "active":
+            return self._account_private_message(event.user_id, ACCOUNT_BANNED_NOTICE)
+        context = self._context_for(event)
+        play_table_id = context.play_table_id if context is not None else None
+        if play_table_id is None:
+            return self._account_private_message(
+                event.user_id,
+                TABLE_ACTIVE_NOT_FOUND_MESSAGE,
+            )
+        try:
+            proposal = await asyncio.to_thread(
+                self.table_departure_service.request_by_player,
+                account.id,
+                play_table_id,
+                now=self._platform_now(),
+            )
+        except TableError as error:
+            return self._account_private_message(
+                event.user_id,
+                table_command_error_message(error.reason),
+            )
+        host = self.table_service.accounts.get_by_id(proposal.host_account_id)
+        if host is None:
+            return self._account_private_message(
+                event.user_id,
+                table_command_error_message("account_not_found"),
+            )
+        return [
+            *self._account_private_message(event.user_id, TABLE_DEPARTURE_PLAYER_ACK),
+            *self._account_private_message(
+                host.qq_user_id,
+                table_departure_options_message(
+                    table_id=proposal.table_id,
+                    qq_user_id=event.user_id,
+                    options=proposal.options,
+                ),
+            ),
+        ]
+
+    async def _handle_running_table_group_command(
+        self,
+        event: NormalizedNapCatEvent,
+        account,
+        command: str,
+        argument: str,
+        raw_text: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if command == "/续桌":
+            table = self._latest_owned_table_by_status(
+                event.group_id,
+                account.id,
+                {"suspended"},
+            )
+            if table is None:
+                return self._missing_running_table_message(
+                    event.group_id,
+                    account.id,
+                    {"suspended"},
+                    TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
+                )
+            try:
+                result = await asyncio.to_thread(
+                    self.table_run_service.resume,
+                    account.id,
+                    table.id,
+                    now=self._platform_now(),
+                )
+            except TableError as error:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(error.reason),
+                )
+            return self._group_message(event.group_id, result.narrative)
+        table = self._latest_owned_table_by_status(
+            event.group_id,
+            account.id,
+            {"active"},
+        )
+        if table is None:
+            return self._missing_running_table_message(
+                event.group_id,
+                account.id,
+                {"active"},
+                TABLE_ACTIVE_NOT_FOUND_MESSAGE,
+            )
+        if command == "/挂桌":
+            try:
+                result = await asyncio.to_thread(
+                    self.table_run_service.suspend,
+                    account.id,
+                    table.id,
+                    now=self._platform_now(),
+                )
+            except TableError as error:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(error.reason),
+                )
+            return self._group_message(event.group_id, result.narrative)
+        if self.table_departure_service is None:
+            return []
+        if command == "/离场":
+            target_qq = mentioned_user_id_from_text(raw_text)
+            if target_qq is None:
+                return self._group_message(
+                    event.group_id,
+                    TABLE_DEPARTURE_TARGET_REQUIRED,
+                )
+            target = self.table_service.accounts.get_by_qq_user_id(target_qq)
+            seat = (
+                self.table_service.seats.get_by_player(table.id, target.id)
+                if target is not None
+                else None
+            )
+            if seat is None or seat.invite_status != "accepted":
+                return self._group_message(event.group_id, TABLE_DEPARTURE_TARGET_REQUIRED)
+            try:
+                proposal = await asyncio.to_thread(
+                    self.table_departure_service.request_by_host,
+                    account.id,
+                    table.id,
+                    seat.id,
+                    now=self._platform_now(),
+                )
+            except TableError as error:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message(error.reason),
+                )
+            return self._group_message(
+                event.group_id,
+                table_departure_options_message(
+                    table_id=table.id,
+                    qq_user_id=target_qq,
+                    options=proposal.options,
+                ),
+            )
+        selection: int | str
+        if command == "选":
+            try:
+                selection = int(argument)
+            except ValueError:
+                return self._group_message(
+                    event.group_id,
+                    table_command_error_message("departure_selection_invalid"),
+                )
+        else:
+            selection = argument
+        try:
+            completion = await asyncio.to_thread(
+                self.table_departure_service.confirm,
+                account.id,
+                table.id,
+                selection=selection,
+                now=self._platform_now(),
+            )
+        except TableError as error:
+            return self._group_message(
+                event.group_id,
+                table_command_error_message(error.reason),
+            )
+        player = self.table_service.accounts.get_by_id(completion.player_account_id)
+        if player is not None:
+            self.private_contexts_by_user.pop(player.qq_user_id, None)
+        actions = self._group_message(event.group_id, completion.narrative)
+        if completion.below_minimum:
+            actions.extend(
+                self._group_message(
+                    event.group_id,
+                    TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
+                )
+            )
+        return actions
+
+    def _latest_owned_table_by_status(
+        self,
+        group_id: str,
+        account_id: str,
+        statuses: set[str],
+    ):
+        return next(
+            (
+                table
+                for table in reversed(self.table_service.tables.list_by_group(group_id))
+                if table.host_account_id == account_id and table.status in statuses
+            ),
+            None,
+        )
+
+    def _missing_running_table_message(
+        self,
+        group_id: str,
+        account_id: str,
+        statuses: set[str],
+        not_found_message: str,
+    ) -> list[dict]:
+        has_other_host = any(
+            table.status in statuses and table.host_account_id != account_id
+            for table in self.table_service.tables.list_by_group(group_id)
+        )
+        return self._group_message(
+            group_id,
+            TABLE_ONLY_HOST_MESSAGE if has_other_host else not_found_message,
+        )
 
     def record_table_dispatch_result(self, action: dict, result: object) -> list[dict]:
         pending = self.pending_table_invites.pop(str(action.get("echo") or ""), None)

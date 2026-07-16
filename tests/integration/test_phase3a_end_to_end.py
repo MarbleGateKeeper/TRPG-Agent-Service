@@ -328,7 +328,7 @@ def test_phase3a_complete_table_lifecycle_invitation_deadline_and_group_authoriz
             _group_event(message_id=6, group_id=91001, user_id=92002, text="/开始")
         )
         conflict = websocket.receive_json()
-        assert "已有进行中或挂起" in conflict["params"]["message"]
+        assert "已有进行中" in conflict["params"]["message"]
     assert app.state.card_snapshot_store.list_for_table(second.id) == []
 
     migrated = app.state.table_service.migrate_group(
