@@ -273,6 +273,7 @@ class ContentPackageStore:
         name: str,
         now: datetime,
         summary: str | None = None,
+        source_proposal_id: str | None = None,
     ) -> ContentPackageRecord:
         record = ContentPackageRecord(
             owner_account_id=owner_account_id,
@@ -281,6 +282,7 @@ class ContentPackageStore:
             overlay=overlay,
             name=name,
             summary=summary,
+            source_proposal_id=source_proposal_id,
             created_at=now,
             updated_at=now,
         )
@@ -293,6 +295,15 @@ class ContentPackageStore:
     def get(self, package_id: str) -> ContentPackageRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ContentPackageRecord, package_id))
+
+    def get_by_source_proposal(self, proposal_id: str) -> ContentPackageRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(ContentPackageRecord).where(
+                    ContentPackageRecord.source_proposal_id == proposal_id
+                )
+            )
+            return _detach(session, record)
 
     def packages_by_id(
         self,
@@ -633,6 +644,7 @@ class CanonNodeStore:
         state_delta: dict | None = None,
         openable: bool = False,
         source_table_id: str | None = None,
+        source_proposal_id: str | None = None,
         anchored_stack: list[str] | None = None,
         accumulated_overlays: list[str] | None = None,
     ) -> CanonNodeRecord:
@@ -649,6 +661,7 @@ class CanonNodeStore:
                 state_delta=dict(state_delta or {}),
                 openable=openable,
                 source_table_id=source_table_id,
+                source_proposal_id=source_proposal_id,
                 anchored_stack=list(anchored_stack or []),
                 accumulated_overlays=list(accumulated_overlays or []),
                 created_at=now,
@@ -706,6 +719,15 @@ class CanonNodeStore:
                 raise ValueError("canon_node_has_children")
             result = session.execute(delete(CanonNodeRecord).where(CanonNodeRecord.id == node_id))
             return bool(result.rowcount)
+
+    def get_by_source_proposal(self, proposal_id: str) -> CanonNodeRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(CanonNodeRecord).where(
+                    CanonNodeRecord.source_proposal_id == proposal_id
+                )
+            )
+            return _detach(session, record)
 
     def path_to_root(self, node_id: str) -> list[CanonNodeRecord]:
         with session_scope(self.engine) as session:

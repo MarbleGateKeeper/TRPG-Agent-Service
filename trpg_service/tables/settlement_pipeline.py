@@ -111,6 +111,7 @@ def settle_table(
         context=context,
         seat_ids=seat_ids,
     )
+    # 炸团(中止型)只产卡层演进,不判定也不颁发任何成就(验收 M1)。
     achievement_plan = (
         service.achievement_service.prepare(
             table.id,
@@ -118,7 +119,7 @@ def settle_table(
             summary=summary,
             seat_summaries=seat_summaries,
         )
-        if service.achievement_service is not None
+        if service.achievement_service is not None and kind == "settled"
         else None
     )
     evolution_plan = (

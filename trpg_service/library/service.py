@@ -90,6 +90,7 @@ class LibraryService:
         series_id: str | None,
         now: datetime,
         summary: str | None = None,
+        source_proposal_id: str | None = None,
     ) -> ContentPackageRecord:
         self._require_creator(owner_account_id)
         if kind not in _PACKAGE_KINDS:
@@ -106,6 +107,7 @@ class LibraryService:
             name=name,
             summary=summary,
             now=now,
+            source_proposal_id=source_proposal_id,
         )
 
     def publish_content_package_version(
@@ -328,6 +330,7 @@ class LibraryService:
         state_delta: dict | None = None,
         openable: bool = False,
         source_table_id: str | None = None,
+        source_proposal_id: str | None = None,
     ) -> CanonNodeRecord:
         self._require_creator(owner_account_id)
         series = self._owned_series(owner_account_id, series_id)
@@ -350,6 +353,7 @@ class LibraryService:
                 state_delta=state_delta,
                 openable=openable,
                 source_table_id=source_table_id,
+                source_proposal_id=source_proposal_id,
                 anchored_stack=anchored_stack,
                 accumulated_overlays=accumulated_overlays,
                 now=now,

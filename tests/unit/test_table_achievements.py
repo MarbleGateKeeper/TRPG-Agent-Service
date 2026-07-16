@@ -508,3 +508,110 @@ def test_host_correction_window_and_authorization_are_enforced(tmp_path):
             unused.id,
             now=NOW + timedelta(days=7, seconds=1),
         )
+
+
+def test_aborted_settlement_never_adjudicates_or_awards_achievements(tmp_path):
+    # 验收 M1:炸团只产卡层演进,不做成就判定,也不颁发任何成就(含系统里程碑)。
+    game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
+    _definitions(game, table)
+    bridge = RoutingBridge(
+        game.tables.engine,
+        table.id,
+        {
+            "settlement-summary": _summary_response(game, table),
+        },
+    )
+    achievements = AchievementService(
+        engine=game.tables.engine,
+        completion_bridge=bridge,
+        audits=PlayTableAuditStore(game.tables.engine),
+    )
+
+    result = _service(game, tmp_path, bridge, achievements).settle(
+        game.host_id,
+        table.id,
+        kind="aborted",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    assert list(result.achievement_award_ids) == []
+    assert AchievementAwardStore(game.tables.engine).list_for_table(table.id) == []
+    operations = [request.metadata["operation"] for request in bridge.requests]
+    assert "achievement-adjudication" not in operations
+
+
+def test_completed_table_milestones_ignore_prior_aborted_settlements(tmp_path):
+    # 验收 M1:里程碑只计正常结团;此前的炸团不进"归档"计数。
+    game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
+    _definitions(game, table)
+    with session_scope(game.tables.engine) as session:
+        at = NOW - timedelta(days=2)
+        prior_table = PlayTableRecord(
+            group_id="prior-aborted-group",
+            scenario_version_id=table.scenario_version_id,
+            canon_node_id=table.canon_node_id,
+            host_account_id=game.host_id,
+            host_plays=True,
+            status="aborted",
+            deadline_at=at,
+            hard_deadline_at=at,
+            started_at=at,
+            created_at=at,
+            updated_at=at,
+        )
+        session.add(prior_table)
+        session.flush()
+        for account_id in (game.host_id, game.player_id):
+            current_seat = game.seats.get_by_player(table.id, account_id)
+            session.add(
+                PlayTableSeatRecord(
+                    table_id=prior_table.id,
+                    player_account_id=account_id,
+                    invite_status="accepted",
+                    card_id=current_seat.card_id,
+                    source_node_id=current_seat.source_node_id,
+                    working_sheet=current_seat.working_sheet,
+                    working_rule_version_ref=current_seat.working_rule_version_ref,
+                    ready=True,
+                    created_at=at,
+                    updated_at=at,
+                )
+            )
+        session.add(
+            PlayTableSettlementRecord(
+                table_id=prior_table.id,
+                kind="aborted",
+                summary="Prior aborted table.",
+                seat_summaries={},
+                revealed_at=at,
+                settled_at=at,
+            )
+        )
+    bridge = RoutingBridge(
+        game.tables.engine,
+        table.id,
+        {
+            "settlement-summary": _summary_response(game, table),
+            "achievement-adjudication": json.dumps({"awards": []}),
+        },
+    )
+    achievements = AchievementService(
+        engine=game.tables.engine,
+        completion_bridge=bridge,
+        audits=PlayTableAuditStore(game.tables.engine),
+    )
+
+    _service(game, tmp_path, bridge, achievements).settle(
+        game.host_id,
+        table.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    awards = AchievementAwardStore(game.tables.engine).list_for_table(table.id)
+    first_table_awards = [
+        award for award in awards if award.definition_id == SYSTEM_FIRST_TABLE_ID
+    ]
+    assert len(first_table_awards) == 2

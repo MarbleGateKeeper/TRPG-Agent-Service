@@ -913,6 +913,15 @@ def test_phase5_console_settlement_and_achievement_correction_endpoints(
         hidden=False,
         now=NOW,
     )
+    hidden_definition = app.state.library_service.create_achievement(
+        setup["author"].id,
+        scope_type="series",
+        scope_id=setup["series"].id,
+        name="Silent Keeper",
+        condition_text="Never reveal the crossing key.",
+        hidden=True,
+        now=NOW,
+    )
     assert setup["host_client"].post(f"/platform/api/tables/{table.id}/start").status_code == 200
 
     initial = setup["host_client"].get(f"/platform/api/tables/{table.id}/console")
@@ -955,6 +964,12 @@ def test_phase5_console_settlement_and_achievement_correction_endpoints(
     assert app.state.napcat_dispatcher.actions[-2]["action"] == "send_group_msg"
     assert app.state.napcat_dispatcher.actions[-1]["action"] == "send_group_msg"
     assert "已结团" in app.state.napcat_dispatcher.actions[-1]["params"]["message"]
+    # 结团前控制台不得剧透隐藏成就条件;结团后才完整可见(验收 m4)。
+    settled_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console").json()
+    assert {
+        (item["id"], item["hidden"])
+        for item in settled_console["achievementDefinitions"]
+    } == {(definition.id, False), (hidden_definition.id, True)}
 
     player_seat = app.state.play_table_seat_store.get_by_player(
         table.id,

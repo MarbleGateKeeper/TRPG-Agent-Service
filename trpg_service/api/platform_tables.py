@@ -279,6 +279,12 @@ def _table_payload(request: Request, table: PlayTableRecord) -> dict:
         "hostAccountId": table.host_account_id,
         "hostPlays": table.host_plays,
         "reopenedAs": table.reopened_as,
+        "reopenedFrom": (
+            source.id
+            if (source := request.app.state.table_service.tables.source_for_reopen(table.id))
+            is not None
+            else None
+        ),
         "status": table.status,
         "deadlineAt": table.deadline_at.isoformat(),
         "hardDeadlineAt": table.hard_deadline_at.isoformat(),
@@ -1352,6 +1358,9 @@ def console(table_id: str, request: Request, account: PlatformAccount):
         except TableError as error:
             _raise_table_http_error(error)
     definitions = request.app.state.achievement_service.applicable_definitions(table.id)
+    if table.status not in {"settled", "aborted"}:
+        # 隐藏成就的达成条件在结团前不得向 host 剧透(验收 m4)。
+        definitions = [item for item in definitions if not item["hidden"]]
     return {
         "table": _table_payload(request, table),
         "seats": [

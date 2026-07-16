@@ -504,6 +504,8 @@ def _completed_table_count(session: Session, player_account_id: str) -> int:
         .where(
             PlayTableSeatRecord.player_account_id == player_account_id,
             PlayTableSeatRecord.invite_status == "accepted",
+            # 里程碑只计正常结团;炸团不进"归档"计数(验收 M1)。
+            PlayTableSettlementRecord.kind == "settled",
         )
     )
     return int(value or 0)

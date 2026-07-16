@@ -290,27 +290,34 @@ class EvolutionService:
                 owner_account_id,
                 context,
                 _normalize_overlay(context.proposal.payload),
+                proposal_id=proposal_id,
                 now=now,
             )
         else:
-            world = _normalize_world(
-                context.proposal.payload,
-                _anchored_stack(context.version),
-                _parent_overlays(context.parent),
-            )
-            node = self.library.create_canon_node(
-                owner_account_id,
-                context.series.id,
-                parent_id=context.parent.id if context.parent is not None else None,
-                title=world["title"],
-                summary=world["summary"],
-                state_delta=world["stateDelta"],
-                anchored_stack=world["anchoredStack"],
-                accumulated_overlays=world["accumulatedOverlays"],
-                source_table_id=context.table.id,
-                now=now,
-            )
-            resource_type, resource_id = "canon_node", node.id
+            # 节点先于裁决事务落库;裁决前崩溃的重试按 source_proposal_id 复用(验收 M2)。
+            existing = self.library.canon_nodes.get_by_source_proposal(proposal_id)
+            if existing is not None:
+                resource_type, resource_id = "canon_node", existing.id
+            else:
+                world = _normalize_world(
+                    context.proposal.payload,
+                    _anchored_stack(context.version),
+                    _parent_overlays(context.parent),
+                )
+                node = self.library.create_canon_node(
+                    owner_account_id,
+                    context.series.id,
+                    parent_id=context.parent.id if context.parent is not None else None,
+                    title=world["title"],
+                    summary=world["summary"],
+                    state_delta=world["stateDelta"],
+                    anchored_stack=world["anchoredStack"],
+                    accumulated_overlays=world["accumulatedOverlays"],
+                    source_table_id=context.table.id,
+                    source_proposal_id=proposal_id,
+                    now=now,
+                )
+                resource_type, resource_id = "canon_node", node.id
         return self._decide(
             owner_account_id,
             proposal_id,
@@ -358,6 +365,7 @@ class EvolutionService:
             owner_account_id,
             context,
             overlay,
+            proposal_id=proposal_id,
             now=now,
         )
         return self._decide(
@@ -477,31 +485,39 @@ class EvolutionService:
         context: _ProposalContext,
         payload: dict,
         *,
+        proposal_id: str,
         now: datetime,
     ) -> tuple[str, str]:
-        package = self.library.create_content_package(
-            owner_account_id,
-            name=payload["title"],
-            summary=payload["summary"],
-            kind="background",
-            overlay=True,
-            series_id=context.series.id,
-            now=now,
-        )
-        version = self.library.publish_content_package_version(
-            owner_account_id,
-            package.id,
-            artifact_id=None,
-            migration_notes=None,
-            now=now,
-        )
-        self.content.persist_document(
-            version.id,
-            "evolution",
-            payload,
-            audience_by_key={key: ["public"] for key in payload},
-            document_role="evolution-overlay",
-        )
+        # 发布分三段事务;裁决前崩溃的重试按 source_proposal_id 逐段续作,不产重复包(验收 M2)。
+        package = self.library.content_packages.get_by_source_proposal(proposal_id)
+        if package is None:
+            package = self.library.create_content_package(
+                owner_account_id,
+                name=payload["title"],
+                summary=payload["summary"],
+                kind="background",
+                overlay=True,
+                series_id=context.series.id,
+                now=now,
+                source_proposal_id=proposal_id,
+            )
+        version = self.library.content_packages.latest_version(package.id)
+        if version is None:
+            version = self.library.publish_content_package_version(
+                owner_account_id,
+                package.id,
+                artifact_id=None,
+                migration_notes=None,
+                now=now,
+            )
+        if not self.content.entries.entries_for_version(version.id):
+            self.content.persist_document(
+                version.id,
+                "evolution",
+                payload,
+                audience_by_key={key: ["public"] for key in payload},
+                document_role="evolution-overlay",
+            )
         return "content_package_version", version.id
 
     def _decide(

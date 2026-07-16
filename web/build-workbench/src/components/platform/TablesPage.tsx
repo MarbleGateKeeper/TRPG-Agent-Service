@@ -67,6 +67,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [targetVersionId, setTargetVersionId] = useState("");
   const [migrationSteps, setMigrationSteps] = useState<Array<{ version: number; migrationNotes: string | null }>>([]);
   const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
+  const [reopenNode, setReopenNode] = useState("");
   const [crossPackageTarget, setCrossPackageTarget] = useState(false);
   const [workingDraftDirty, setWorkingDraftDirty] = useState(false);
   const [safetyDirty, setSafetyDirty] = useState(false);
@@ -91,6 +92,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       if (cause.message === "invite_not_accepted") {
         return copy.errors.inviteNotAccepted;
       }
+      if (cause.message === "reopen_card_choice_required") return copy.errors.reopenChoiceRequired;
       if (cause.message === "card_unfit") return copy.errors.cardUnfit;
       if (cause.message === "card_assist_exhausted") return copy.errors.cardAssistExhausted;
       if (cause.message === "card_assist_unavailable") return copy.errors.cardAssistUnavailable;
@@ -340,6 +342,28 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const isHostedTable = Boolean(
     tableId && mine?.hostedTables.some((item) => item.id === tableId),
   );
+  const reopenAcceptControls = tableId && preparation && preparation.table.reopenedFrom ? (
+      <>
+        <p>{copy.reopenInviteNotice}</p>
+        <label className="platform-field">
+          <span>{copy.reopenNodeLabel}</span>
+          <select disabled={busy} onChange={(event) => setReopenNode(event.target.value)} value={reopenNode}>
+            <option value="">{copy.reopenChooseNode}</option>
+            {preparation.usableNodes.filter((node) => node.isLeaf).map((node) => (
+              <option key={node.id} value={node.id}>{node.cardName || copy.unknownCard}</option>
+            ))}
+          </select>
+        </label>
+        <div className="platform-actions">
+          <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respondReopen(tableId, { cardChoice: "snapshot" }))} type="button">
+            <Check aria-hidden="true" size={16} />{copy.reopenAcceptSnapshot}
+          </button>
+          <button className="platform-secondary-button" disabled={busy || !reopenNode} onClick={() => void run(() => platformTables.respondReopen(tableId, { cardChoice: "current", nodeId: reopenNode }))} type="button">
+            <Check aria-hidden="true" size={16} />{copy.reopenAcceptCurrent}
+          </button>
+        </div>
+      </>
+  ) : null;
   const preparationPanel = tableId && preparation ? (
       <section className="platform-workspace" aria-labelledby="table-preparation-title">
         <header className="platform-workspace-header">
@@ -363,10 +387,13 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         {preparation.seat.inviteStatus === "invited" ? (
           <article className="platform-table-card">
             <h2>{copy.invitationPending}</h2>
+            {reopenAcceptControls}
             <div className="platform-actions">
-              <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, true))} type="button">
-                <Check aria-hidden="true" size={16} />{copy.accept}
-              </button>
+              {reopenAcceptControls ? null : (
+                <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, true))} type="button">
+                  <Check aria-hidden="true" size={16} />{copy.accept}
+                </button>
+              )}
               <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, false))} type="button">
                 <X aria-hidden="true" size={16} />{copy.decline}
               </button>
@@ -454,9 +481,11 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         {preparation.seat.inviteStatus === "declined" ? (
           <article className="platform-table-card">
             <h2>{copy.declinedNotice}</h2>
-            <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, true))} type="button">
-              <Check aria-hidden="true" size={16} />{copy.accept}
-            </button>
+            {reopenAcceptControls ?? (
+              <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, true))} type="button">
+                <Check aria-hidden="true" size={16} />{copy.accept}
+              </button>
+            )}
           </article>
         ) : null}
       </section>

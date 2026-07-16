@@ -97,6 +97,8 @@ export type TableSummary = {
   canonNodeId: string | null;
   hostAccountId: string;
   hostPlays: boolean;
+  reopenedAs: string | null;
+  reopenedFrom: string | null;
   status: TableStatus;
   deadlineAt: string;
   hardDeadlineAt: string;
@@ -343,6 +345,13 @@ export function respond(tableId: string, accept: boolean): Promise<TableSeat> {
   return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/respond`, { accept });
 }
 
+export function respondReopen(
+  tableId: string,
+  choice: { cardChoice: "snapshot" | "current"; nodeId?: string },
+): Promise<{ seat: TableSeat }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/respond`, { accept: true, ...choice });
+}
+
 export function createCard(
   tableId: string,
   payload: { name: string; sheet: Record<string, unknown>; ruleVersionRef: string | null },
@@ -466,6 +475,7 @@ export const platformTables = {
   forkCard,
   upgradeCard,
   respond,
+  respondReopen,
   createCard,
   assignCard,
   setReady,

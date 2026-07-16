@@ -483,6 +483,11 @@ class ContentPackageRecord(Base):
     __tablename__ = "content_packages"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cpk"))
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
     owner_account_id: Mapped[str] = mapped_column(
         String(64),
         ForeignKey("accounts.id"),
@@ -663,6 +668,11 @@ class CanonNodeRecord(Base):
     state_delta: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     openable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source_table_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
     anchored_stack: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     accumulated_overlays: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

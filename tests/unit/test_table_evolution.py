@@ -14,6 +14,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.evolution_proposals import EvolutionProposalStore
 from trpg_service.storage.models import (
     CanonNodeRecord,
+    ContentPackageRecord,
     ContentPackageVersionRecord,
     EvolutionProposalRecord,
     PlayTableRecord,
@@ -559,3 +560,136 @@ def test_creator_capability_is_rechecked_when_adopting(tmp_path):
                 ContentPackageVersionRecord.created_at == NOW
             )
         ) is None
+
+
+def test_adopt_retry_after_pre_decision_crash_reuses_products(tmp_path, monkeypatch):
+    # 验收 M2:采纳产物先于裁决事务落库;裁决前崩溃的重试必须复用产物,不产重复包/节点。
+    game, table, _, _, evolution, _ = _services(tmp_path, profile="card")
+    overlay = _pending_proposal(
+        game,
+        table,
+        "overlay",
+        {
+            "title": "Gate Echoes",
+            "summary": "Stories gather at the gate.",
+            "materials": [
+                {
+                    "kind": "rumor",
+                    "name": "The Open Way",
+                    "description": "Travelers say the boundary is gone.",
+                }
+            ],
+        },
+    )
+    world = _pending_proposal(
+        game,
+        table,
+        "world",
+        {
+            "title": "The Open Gate",
+            "summary": "Trade crosses the boundary.",
+            "stateDelta": {"gate": "open"},
+            "anchoredStack": [],
+            "accumulatedOverlays": [],
+        },
+    )
+    original_decide = EvolutionService._decide
+    crash = {"armed": False}
+
+    def crashing_decide(self, *args, **kwargs):
+        if crash["armed"]:
+            crash["armed"] = False
+            raise RuntimeError("simulated crash before adjudication commit")
+        return original_decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(EvolutionService, "_decide", crashing_decide)
+
+    crash["armed"] = True
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        evolution.adopt(game.author_id, overlay.id, now=NOW)
+    decided_overlay = evolution.adopt(game.author_id, overlay.id, now=NOW)
+
+    crash["armed"] = True
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        evolution.adopt(game.author_id, world.id, now=NOW)
+    decided_world = evolution.adopt(game.author_id, world.id, now=NOW)
+
+    with session_scope(game.tables.engine) as session:
+        overlay_packages = list(
+            session.scalars(
+                select(ContentPackageRecord).where(
+                    ContentPackageRecord.source_proposal_id == overlay.id
+                )
+            )
+        )
+        world_nodes = list(
+            session.scalars(
+                select(CanonNodeRecord).where(
+                    CanonNodeRecord.source_proposal_id == world.id
+                )
+            )
+        )
+        versions = list(
+            session.scalars(
+                select(ContentPackageVersionRecord).where(
+                    ContentPackageVersionRecord.package_id == overlay_packages[0].id
+                )
+            )
+        )
+        for record in [*overlay_packages, *world_nodes, *versions]:
+            session.expunge(record)
+    assert len(overlay_packages) == 1
+    assert len(versions) == 1
+    assert decided_overlay.status == "adopted"
+    assert decided_overlay.adopted_resource_id == versions[0].id
+    assert len(world_nodes) == 1
+    assert decided_world.status == "adopted"
+    assert decided_world.adopted_resource_id == world_nodes[0].id
+    reassembled = ContentEntryService(
+        ContentEntryStore(game.tables.engine)
+    ).reassemble(versions[0].id, "evolution")
+    assert reassembled["title"] == "Gate Echoes"
+
+
+def test_world_downgrade_retry_after_crash_reuses_overlay_package(tmp_path, monkeypatch):
+    # 验收 M2:降级与采纳同一发布通路,崩溃重试同样按 source_proposal_id 复用。
+    game, table, _, _, evolution, _ = _services(tmp_path, profile="card")
+    world = _pending_proposal(
+        game,
+        table,
+        "world",
+        {
+            "title": "A New Road",
+            "summary": "A road crosses the old wall.",
+            "stateDelta": {"road": "open"},
+            "anchoredStack": [],
+            "accumulatedOverlays": [],
+        },
+    )
+    original_decide = EvolutionService._decide
+    crash = {"armed": True}
+
+    def crashing_decide(self, *args, **kwargs):
+        if crash["armed"]:
+            crash["armed"] = False
+            raise RuntimeError("simulated crash before adjudication commit")
+        return original_decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(EvolutionService, "_decide", crashing_decide)
+
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        evolution.downgrade(game.author_id, world.id, now=NOW)
+    decided = evolution.downgrade(game.author_id, world.id, now=NOW)
+
+    with session_scope(game.tables.engine) as session:
+        packages = list(
+            session.scalars(
+                select(ContentPackageRecord).where(
+                    ContentPackageRecord.source_proposal_id == world.id
+                )
+            )
+        )
+        for record in packages:
+            session.expunge(record)
+    assert decided.status == "downgraded"
+    assert len(packages) == 1

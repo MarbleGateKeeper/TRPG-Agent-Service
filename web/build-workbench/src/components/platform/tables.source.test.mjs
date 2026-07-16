@@ -152,3 +152,25 @@ test("acceptance-review fixes stay in place", () => {
   assert.match(copySource, /tableStatusLabel:/);
   assert.match(copySource, /inviteStatusLabel:/);
 });
+
+test("reopened-table invites offer the snapshot/current card choice", () => {
+  assert.match(tablesSource, /preparation\.table\.reopenedFrom/);
+  assert.match(tablesSource, /platformTables\.respondReopen\(tableId, \{ cardChoice: "snapshot" \}\)/);
+  assert.match(tablesSource, /platformTables\.respondReopen\(tableId, \{ cardChoice: "current", nodeId: reopenNode \}\)/);
+  assert.match(tablesSource, /node\.isLeaf/);
+  assert.match(tablesSource, /reopen_card_choice_required/);
+  assert.match(tablesSource, /copy\.errors\.reopenChoiceRequired/);
+  assert.match(apiSource, /export function respondReopen\(/);
+  assert.match(apiSource, /cardChoice: "snapshot" \| "current"/);
+  assert.match(apiSource, /reopenedFrom: string \| null;/);
+  for (const key of [
+    "reopenInviteNotice",
+    "reopenAcceptSnapshot",
+    "reopenAcceptCurrent",
+    "reopenNodeLabel",
+    "reopenChooseNode",
+    "reopenChoiceRequired",
+  ]) {
+    assert.match(copySource, new RegExp(`${key}: "`));
+  }
+});
