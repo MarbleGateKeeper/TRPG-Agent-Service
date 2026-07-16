@@ -27,7 +27,9 @@ from trpg_service.storage.models import (
 from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import get_run
+from trpg_service.tables.cards import CardService
 from trpg_service.tables.service import TableError, TableService
+from trpg_service.tables.settlement_pipeline import SettlementResult, settle_table
 from trpg_service.texts import (
     TABLE_SETTLEMENT_ABORT_OPTION,
     TABLE_SETTLEMENT_DEFAULT_OPTIONS,
@@ -66,6 +68,7 @@ class TableSettlementService:
     table_service: TableService
     completion_bridge: Callable[[ModelRequest], ModelResponse]
     audits: PlayTableAuditStore
+    card_service: CardService | None = None
 
     @property
     def decisions(self) -> PlayTableSettlementDecisionStore:
@@ -143,6 +146,24 @@ class TableSettlementService:
                 now=now,
             )
             return _proposal(record)
+
+    def settle(
+        self,
+        host_account_id: str,
+        table_id: str,
+        *,
+        kind: str,
+        ending_narrative: str | None,
+        now: datetime,
+    ) -> SettlementResult:
+        return settle_table(
+            self,
+            host_account_id,
+            table_id,
+            kind=kind,
+            ending_narrative=ending_narrative,
+            now=now,
+        )
 
     def confirm(
         self,

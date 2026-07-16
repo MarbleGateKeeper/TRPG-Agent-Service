@@ -347,6 +347,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         table_service=app.state.table_service,
         completion_bridge=app.state.card_assist_service._complete_from_sync_context,
         audits=app.state.play_table_audit_store,
+        card_service=app.state.card_service,
     )
     app.state.table_deadline_scheduler = TableDeadlineScheduler(
         tables=app.state.play_table_store,

@@ -138,6 +138,8 @@ TABLE_ERROR_MESSAGES = {
     "decision_pending": "这张桌已有待裁决事项，请先完成当前选择。",
     "settlement_decision_missing": "这张桌没有待确认的收尾选择，或选择已经过期。",
     "settlement_selection_invalid": "收尾选择无效，请重新选择。",
+    "invalid_settlement_kind": "结团类型无效。",
+    "table_settlement_missing": "结团记录不可用，请联系管理员。",
     "table_run_missing": "这张桌的运行记录不可用，请联系管理员。",
     "table_run_validation_failed": "剧本没有通过运行引擎校验，桌已退回就绪状态。",
 }
@@ -162,10 +164,23 @@ TABLE_SETTLEMENT_DEFAULT_OPTIONS = (
     (TABLE_SETTLEMENT_ABORT_OPTION, "aborted"),
 )
 TABLE_SETTLEMENT_NARRATIVE_FALLBACK = "众人收起未竟的线索，为这段旅程写下暂时的句点。"
+TABLE_SETTLEMENT_SUMMARY_FALLBACK = "这段旅程在当前节点告一段落，桌内记录与角色经历已归档。"
+TABLE_SETTLEMENT_SEAT_SUMMARY_FALLBACK = "角色完成了本桌旅程，其经历已写入纪念树。"
+TABLE_SETTLEMENT_ANNOUNCEMENT_TEMPLATE = "桌 {table_id} 已结团，摘要、成就与揭幕内容现已对全桌成员开放。"
+TABLE_ABORTED_ANNOUNCEMENT_TEMPLATE = "桌 {table_id} 已中止收档，角色经历与揭幕内容现已对全桌成员开放。"
 
 
 def build_workbench_owner_link_message(owner_url: str) -> str:
     return f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"
+
+
+def table_settlement_announcement(table_id: str, kind: str) -> str:
+    template = (
+        TABLE_ABORTED_ANNOUNCEMENT_TEMPLATE
+        if kind == "aborted"
+        else TABLE_SETTLEMENT_ANNOUNCEMENT_TEMPLATE
+    )
+    return template.format(table_id=table_id)
 
 
 def account_provisioned_private_message(
