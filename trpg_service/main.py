@@ -115,6 +115,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    app.state.main_loop = asyncio.get_running_loop()
     session_service = getattr(app.state, "build_workbench_session_service", None)
     settings = getattr(app.state, "settings", None)
     if session_service is not None and settings is not None:
@@ -301,6 +302,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         messages=app.state.card_assist_message_store,
         content_entries=app.state.content_entry_store,
         audits=app.state.play_table_audit_store,
+        loop_getter=lambda: getattr(app.state, "main_loop", None),
     )
     app.state.card_service = CardService(
         cards=app.state.character_card_store,

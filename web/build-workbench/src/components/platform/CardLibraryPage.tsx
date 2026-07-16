@@ -106,7 +106,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
         return;
       }
       setInitialLoadFailed(true);
-      setError(failureCopy(cause));
+      setError(copy.loadFailed);
     } finally {
       setLoading(false);
     }
@@ -147,7 +147,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
           onLoggedOut();
           return;
         }
-        setError(failureCopy(cause));
+        setError(copy.loadFailed);
       },
     ).finally(() => {
       if (!cancelled) {
@@ -178,6 +178,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
     if (busy) {
       return;
     }
+    setSuccess(false);
     const sourceCardId = selectedSourceId;
     if (!sourceCardId || !targetScenarioVersionId) {
       setError(copy.errors.actionFailed);
@@ -245,7 +246,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
       <div className="platform-table-grid">
         <section className="platform-table-card" aria-labelledby="platform-card-list-title">
           <h2 id="platform-card-list-title">{copy.listTitle}</h2>
-          {loading ? <p role="status">{copy.loading}</p> : initialLoadFailed ? null : cards.length ? (
+          {loading ? <p role="status">{copy.loading}</p> : initialLoadFailed ? <button className="platform-secondary-button" disabled={busy} onClick={() => { setLoading(true); void load(); }} type="button">{copy.retryLoad}</button> : cards.length ? (
             <ul className="platform-table-list">
               {cards.map((card) => (
                 <li key={card.id}>

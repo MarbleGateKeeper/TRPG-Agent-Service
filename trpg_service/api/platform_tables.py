@@ -54,6 +54,7 @@ class FitnessOverrideRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     seat_id: str = Field(alias="seatId", min_length=1)
+    expected_revision: int = Field(alias="expectedRevision", ge=0)
 
 
 class NodeEntryRequest(BaseModel):
@@ -978,6 +979,7 @@ def override_fitness(
             account.id,
             table_id,
             payload.seat_id,
+            expected_revision=payload.expected_revision,
             now=platform_now(request),
         )
     except TableError as error:

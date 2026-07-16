@@ -1145,3 +1145,55 @@ def test_start_snapshot_uses_exact_working_copy_without_mutating_memorials(tmp_p
     assert game.cards.get(card.id).sheet == {"resolve": 4}
     assert nodes.get(root.id).sheet == {"resolve": 4}
     assert len(nodes.tree_for_card(card.id)) == 1
+
+
+def test_skip_version_adaptation_still_forks_across_preserved_major_boundary(tmp_path):
+    # v1 -> v3 直接适配跨越了 v2 的"大升级且保留旧线"边界,
+    # 必须与逐版适配一样产生平行分叉,不能静默丢掉旧版本线(验收 m6)。
+    game = _game(tmp_path, min_players=1)
+    current = game.library.content_packages.get_version(game.rule_v1_id)
+    assert current is not None
+    preserved_major = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes="A structural rewrite.",
+        major_upgrade=True,
+        preserve_previous=True,
+        now=NOW,
+    )
+    plain_followup = game.library.publish_content_package_version(
+        game.author_id,
+        current.package_id,
+        artifact_id=None,
+        migration_notes="A compatible cleanup.",
+        now=NOW,
+    )
+    assert preserved_major.version < plain_followup.version
+    table = _open_table(game, rule_stack=[plain_followup.id])
+    nodes = CardNodeStore(game.cards.engine)
+    card = game.cards_service.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Skip Version Hero",
+        sheet={"edition": "old"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    root = _root(nodes, card.id)
+    game.cards_service.enter_with_node(game.host_id, table.id, root.id, now=NOW)
+
+    adapted = game.cards_service.adapt_working_copy(
+        game.host_id,
+        table.id,
+        {"edition": "v3"},
+        plain_followup.id,
+        now=NOW + timedelta(minutes=2),
+    )
+
+    forks = [node for node in nodes.tree_for_card(card.id) if node.kind == "major-fork"]
+    assert len(forks) == 1
+    assert forks[0].parent_id == root.id
+    assert forks[0].rule_version_ref == plain_followup.id
+    assert adapted.source_node_id == forks[0].id
+    assert nodes.get(root.id).sheet == {"edition": "old"}

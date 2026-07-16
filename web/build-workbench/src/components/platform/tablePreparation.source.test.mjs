@@ -130,7 +130,7 @@ test("preparation auxiliary reads preserve session and error boundaries", () => 
 test("assistant draft editor controls the working-copy draft it updates", () => {
   assert.match(
     tablesSource,
-    /copy\.assistDraft[\s\S]*onChange=\{\(event\) => setWorkingDraft\(event\.target\.value\)\}[\s\S]*value=\{workingDraft\}/,
+    /copy\.assistDraft[\s\S]*onChange=\{\(event\) => \{ setWorkingDraft\(event\.target\.value\); setWorkingDraftDirty\(true\); \}\}[\s\S]*value=\{workingDraft\}/,
   );
 });
 
@@ -159,4 +159,12 @@ test("adaptation choices are scoped to the current working-copy context", () => 
     /useEffect\(\(\) => \{[\s\S]*setTargetVersionId\(""\)[\s\S]*setMigrationSteps\(\[\]\)[\s\S]*\}, \[adaptationContextKey\]\)/,
   );
   assert.match(componentFunction("loadMigration"), /adaptationContextKeyRef\.current/);
+});
+
+test("acceptance-review fixes stay in place (3b)", () => {
+  assert.match(tablesSource, /orderNodesAsForest/);
+  assert.match(tablesSource, /workingDraftDirty/);
+  assert.match(tablesSource, /safetyDirty/);
+  assert.match(tablesSource, /crossPackageTarget/);
+  assert.match(tablesSource, /table\.status === "preparing" \|\| nextPreparation\.table\.status === "ready"/);
 });

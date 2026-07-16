@@ -177,7 +177,10 @@ test("card-library reads and submits use distinct loading states and copy", () =
   assert.match(pageSource, /copy\.targetLoading/);
   assert.match(pageSource, /submitting \? copy\.busy : copy\.submit/);
   assert.match(pageSource, /initialLoadFailed/);
-  assert.match(pageSource, /loading \? <p[^>]*>\{copy\.loading\}<\/p> : initialLoadFailed \? null : cards\.length/);
+  assert.match(pageSource, /loading \? <p[^>]*>\{copy\.loading\}<\/p> : initialLoadFailed \? <button/);
+  assert.match(pageSource, /copy\.retryLoad/);
+  assert.match(pageSource, /setError\(copy\.loadFailed\)/);
+  assert.match(copySource, /loadFailed: "卡库/);
   assert.match(copySource, /targetLoading:/);
 });
 

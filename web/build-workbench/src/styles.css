@@ -429,6 +429,7 @@ button {
 .platform-version-spectrum { display: flex; min-width: 0; flex-wrap: wrap; gap: var(--sp-2); color: var(--ink-soft); font-size: var(--fs-caption); }
 .platform-version-spectrum span, .platform-version-spectrum strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere; border: var(--line-w) solid var(--line); border-radius: var(--r-s); padding: var(--sp-1) var(--sp-2); }
 .platform-node-tree, .platform-migration-list { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.platform-fitness-issues { display: grid; gap: var(--sp-1); margin: 0; padding: 0; list-style: none; font-size: 0.85em; color: var(--vermilion, #c0392b); }
 .platform-node-button { display: grid; width: 100%; gap: var(--sp-1); border: var(--line-w) solid var(--line); border-radius: var(--r-s); background: var(--paper-inset); color: var(--ink); padding: var(--sp-2); text-align: start; cursor: pointer; }
 .platform-node-button span, .platform-node-button small, .platform-node-button em { color: var(--ink-soft); font-size: var(--fs-caption); font-style: normal; }
 .platform-node-button em { color: var(--vermilion); }

@@ -17,16 +17,33 @@ type TablesPageProps = {
   onLoggedOut: () => void;
 };
 
-function nodeDepth(nodes: CardNode[], node: CardNode): number {
-  let depth = 0;
-  let parent = node.parentId;
-  while (parent) {
-    const parentNode = nodes.find((candidate) => candidate.id === parent);
-    if (!parentNode) break;
-    depth += 1;
-    parent = parentNode.parentId;
+// Order nodes as an actual forest (DFS with sibling adjacency) so indentation
+// reflects real parent/child relations across multiple cards and branches;
+// a global depth sort interleaves unrelated subtrees (review M1).
+export function orderNodesAsForest(nodes: CardNode[]): Array<{ node: CardNode; depth: number }> {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const children = new Map<string, CardNode[]>();
+  const roots: CardNode[] = [];
+  for (const node of nodes) {
+    if (node.parentId && byId.has(node.parentId)) {
+      const siblings = children.get(node.parentId) ?? [];
+      siblings.push(node);
+      children.set(node.parentId, siblings);
+    } else {
+      roots.push(node);
+    }
   }
-  return depth;
+  const ordered: Array<{ node: CardNode; depth: number }> = [];
+  const visit = (node: CardNode, depth: number) => {
+    ordered.push({ node, depth: Math.min(depth, 8) });
+    for (const child of children.get(node.id) ?? []) {
+      visit(child, depth + 1);
+    }
+  };
+  for (const root of roots) {
+    visit(root, 0);
+  }
+  return ordered;
 }
 
 export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
@@ -50,6 +67,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [targetVersionId, setTargetVersionId] = useState("");
   const [migrationSteps, setMigrationSteps] = useState<Array<{ version: number; migrationNotes: string | null }>>([]);
   const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
+  const [crossPackageTarget, setCrossPackageTarget] = useState(false);
+  const [workingDraftDirty, setWorkingDraftDirty] = useState(false);
+  const [safetyDirty, setSafetyDirty] = useState(false);
   const adaptationContextKey = [
     tableId ?? "",
     preparation?.workingCopy?.sourceNodeId ?? "",
@@ -76,6 +96,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       if (cause.message === "card_assist_unavailable") return copy.errors.cardAssistUnavailable;
       if (cause.message === "card_working_copy_context_changed" || cause.message === "card_adaptation_context_changed") return copy.errors.cardWorkingCopyChanged;
       if (cause.message === "card_upgrade_target_invalid") return copy.errors.cardUpgradeTargetInvalid;
+      if (cause.message === "card_adaptation_package_mismatch") return copy.crossPackageTarget;
       if (cause.status === 404) {
         return copy.errors.notFound;
       }
@@ -88,6 +109,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     setAssistDraft(serialized);
     if (cardDraft) {
       setWorkingDraft(serialized);
+      setWorkingDraftDirty(false);
     }
   }
 
@@ -110,16 +132,27 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       setFitnessIssues(nextPreparation?.seat.fitnessBlocked ? nextPreparation.seat.fitnessIssues ?? [] : []);
       setSelectedCard(nextPreparation?.seat.cardId ?? nextPreparation?.usableCards[0]?.id ?? "");
       setSelectedNode(nextPreparation?.workingCopy?.sourceNodeId ?? nextPreparation?.usableNodes[0]?.id ?? "");
-      setWorkingDraft(nextPreparation?.workingCopy ? JSON.stringify(nextPreparation.workingCopy.sheet, null, 2) : "{}");
-      if (nextPreparation?.seat.inviteStatus === "accepted") {
+      if (!workingDraftDirty) {
+        setWorkingDraft(nextPreparation?.workingCopy ? JSON.stringify(nextPreparation.workingCopy.sheet, null, 2) : "{}");
+      }
+      const preparingTable = nextPreparation
+        ? nextPreparation.table.status === "preparing" || nextPreparation.table.status === "ready"
+        : false;
+      if (nextPreparation?.seat.inviteStatus === "accepted" && preparingTable) {
         const [history, safety] = await Promise.all([platformTables.cardAssistHistory(tableId || ""), platformTables.readSafety(tableId || "")]);
         setAssistMessages(history.messages);
         applyAssistDraft(history.cardDraft);
-        setSafetyText(safety.text || "");
+        if (!safetyDirty) {
+          setSafetyText(safety.text || "");
+        }
+      } else if (!preparingTable) {
+        setAssistMessages([]);
       } else {
         setAssistMessages([]);
         setAssistDraft("");
-        setSafetyText("");
+        if (!safetyDirty) {
+          setSafetyText("");
+        }
       }
       if (tableId && !nextPreparation && !nextMine.hostedTables.some((item) => item.id === tableId)) {
         setError(copy.errors.notFound);
@@ -145,6 +178,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     migrationRequestRef.current += 1;
     setTargetVersionId("");
     setMigrationSteps([]);
+    setCrossPackageTarget(false);
   }, [adaptationContextKey]);
 
   async function run(operation: () => Promise<unknown>): Promise<boolean> {
@@ -213,7 +247,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     try {
       const parsed = JSON.parse(workingDraft) as unknown;
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("invalid_sheet");
-      await run(() => platformTables.updateWorkingCopy(tableId, parsed as Record<string, unknown>, workingCopy.revision));
+      if (await run(() => platformTables.updateWorkingCopy(tableId, parsed as Record<string, unknown>, workingCopy.revision))) {
+        setWorkingDraftDirty(false);
+      }
     } catch (cause) {
       if (cause instanceof SyntaxError || (cause instanceof Error && cause.message === "invalid_sheet")) setError(copy.invalidJson);
     }
@@ -222,12 +258,14 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   async function loadMigration(target: string) {
     setTargetVersionId(target);
     setMigrationSteps([]);
+    setCrossPackageTarget(false);
     const requestId = ++migrationRequestRef.current;
     const requestContextKey = adaptationContextKeyRef.current;
     if (!tableId || !target) return;
     try {
       const options = await platformTables.upgradeOptions(tableId, target);
       if (requestId !== migrationRequestRef.current || requestContextKey !== adaptationContextKeyRef.current) return;
+      setCrossPackageTarget(Boolean(options.migrationChain?.crossPackage));
       setMigrationSteps(options.migrationChain?.steps ?? []);
     } catch (cause) {
       if (sessionLost(cause)) {
@@ -254,7 +292,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     try {
       const parsed = JSON.parse(workingDraft) as unknown;
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("invalid_sheet");
-      await run(() => platformTables.adapt(tableId, { sheet: parsed as Record<string, unknown>, targetVersionId, expectedRevision: workingCopy.revision }));
+      if (await run(() => platformTables.adapt(tableId, { sheet: parsed as Record<string, unknown>, targetVersionId, expectedRevision: workingCopy.revision }))) {
+        setWorkingDraftDirty(false);
+      }
     } catch (cause) {
       if (cause instanceof SyntaxError || (cause instanceof Error && cause.message === "invalid_sheet")) setError(copy.invalidJson);
     }
@@ -274,7 +314,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
 
   async function saveSafety() {
     if (!tableId) return;
-    await run(() => platformTables.saveSafety(tableId, safetyText));
+    if (await run(() => platformTables.saveSafety(tableId, safetyText))) {
+      setSafetyDirty(false);
+    }
   }
 
   async function submitFork(event: FormEvent<HTMLFormElement>) {
@@ -337,7 +379,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               <h2>{copy.cardTreeTitle}</h2>
               <p>{copy.cardTreeBody}</p>
               <ul className="platform-node-tree">
-                {[...preparation.usableNodes].sort((left, right) => nodeDepth(preparation.usableNodes, left) - nodeDepth(preparation.usableNodes, right)).map((node) => <li key={node.id} style={{ paddingInlineStart: `${nodeDepth(preparation.usableNodes, node) * 1.25}rem` }}>
+                {orderNodesAsForest(preparation.usableNodes).map(({ node, depth }) => <li key={node.id} style={{ paddingInlineStart: `${depth * 1.25}rem` }}>
                   <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
                     <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
                     {node.versionSpectrum ? <span className="platform-version-spectrum">
@@ -356,27 +398,28 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               <h2>{copy.workingCopyTitle}</h2>
               {preparation.workingCopy ? <>
                 <p>{copy.workingCopyContext(preparation.workingCopy.sourceNodeId, preparation.workingCopy.revision)}</p>
-                <label className="platform-field"><span>{copy.cardSheet}</span><textarea aria-label={copy.cardSheet} disabled={busy} onChange={(event) => setWorkingDraft(event.target.value)} rows={12} value={workingDraft} /></label>
+                <label className="platform-field"><span>{copy.cardSheet}</span><textarea aria-label={copy.cardSheet} disabled={busy} onChange={(event) => { setWorkingDraft(event.target.value); setWorkingDraftDirty(true); }} rows={12} value={workingDraft} /></label>
                 <button className="platform-primary-button" disabled={busy} onClick={() => void saveWorkingCopy()} type="button"><Save aria-hidden="true" size={16} />{copy.saveWorkingCopy}</button>
               </> : <p>{copy.chooseNodeFirst}</p>}
             </article>
             <article className="platform-table-card platform-form">
               <h2>{copy.adaptationTitle}</h2>
               <label className="platform-field"><span>{copy.targetVersion}</span><select disabled={busy || !preparation.workingCopy} onChange={(event) => void loadMigration(event.target.value)} value={targetVersionId}><option value="">{copy.chooseTargetVersion}</option>{preparation.table.ruleStackPackages.map((entry) => <option key={entry.id} value={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</option>)}</select></label>
+              {crossPackageTarget ? <p className="platform-error" role="alert">{copy.crossPackageTarget}</p> : null}
               {migrationSteps.length ? <ol className="platform-migration-list">{migrationSteps.map((step) => <li key={step.version}>{`${copy.versionLabel(step.version)} · ${step.migrationNotes || copy.noMigrationNotes}`}</li>)}</ol> : null}
-              <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId || !preparation.workingCopy} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || !preparation.workingCopy} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
+              <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId || !preparation.workingCopy || crossPackageTarget} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || !preparation.workingCopy || crossPackageTarget} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
               <p>{copy.adaptationBusyGuard}</p>
             </article>
             <article className="platform-table-card platform-form">
               <h2>{copy.cardAssistTitle}</h2>
               <div className="platform-assist-history">{assistMessages.map((message) => <p key={message.id} data-role={message.role}><strong>{message.role === "user" ? copy.youLabel : copy.assistantLabel}</strong>{message.text}</p>)}</div>
               <form onSubmit={sendAssist}><label className="platform-field"><span>{copy.cardAssistInput}</span><textarea disabled={busy} onChange={(event) => setAssistInput(event.target.value)} rows={3} value={assistInput} /></label><button className="platform-secondary-button" disabled={busy || !assistInput.trim()} type="submit"><Send aria-hidden="true" size={16} />{copy.sendCardAssist}</button></form>
-              {assistDraft ? <label className="platform-field"><span>{copy.assistDraft}</span><textarea disabled={busy} onChange={(event) => setWorkingDraft(event.target.value)} rows={8} value={workingDraft} /></label> : null}
+              {assistDraft ? <label className="platform-field"><span>{copy.assistDraft}</span><textarea disabled={busy} onChange={(event) => { setWorkingDraft(event.target.value); setWorkingDraftDirty(true); }} rows={8} value={workingDraft} /></label> : null}
             </article>
             <article className="platform-table-card platform-form">
               <h2>{copy.safetyTitle}</h2>
               <p>{copy.safetyPrivacy}</p>
-              <label className="platform-field"><span>{copy.safetyLabel}</span><textarea disabled={busy} onChange={(event) => setSafetyText(event.target.value)} rows={5} value={safetyText} /></label>
+              <label className="platform-field"><span>{copy.safetyLabel}</span><textarea disabled={busy} onChange={(event) => { setSafetyText(event.target.value); setSafetyDirty(true); }} rows={5} value={safetyText} /></label>
               <button className="platform-secondary-button" disabled={busy} onClick={() => void saveSafety()} type="button"><Save aria-hidden="true" size={16} />{copy.saveSafety}</button>
             </article>
             <form className="platform-table-card platform-form" onSubmit={submitFork}>

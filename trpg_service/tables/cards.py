@@ -292,6 +292,22 @@ class CardService:
         ]
         return {"crossPackage": False, "steps": steps}
 
+    def _crosses_preserved_major(self, current, target) -> bool:
+        # 大升级"保留旧线"的边界必须对跳版适配同样生效:
+        # (current, target] 区间内任一版本带 major+preserve 即产平行分叉,
+        # 否则 v1→v3 跳过 v2 的保留边界会静默丢掉旧版本线(验收 m6)。
+        if current.package_id != target.package_id or target.id == current.id:
+            return False
+        low, high = sorted((current.version, target.version))
+        return any(
+            version.major_upgrade
+            and version.preserve_previous
+            and low < version.version <= high
+            for version in self.table_service.library.content_packages.versions_for(
+                current.package_id
+            )
+        )
+
     def adapt_working_copy(
         self,
         player_account_id: str,
@@ -321,9 +337,7 @@ class CardService:
                 player_account_id=player_account_id,
                 sheet=sheet,
                 target_version_ref=target.id,
-                create_major_fork=(
-                    target.id != current.id and target.major_upgrade and target.preserve_previous
-                ),
+                create_major_fork=self._crosses_preserved_major(current, target),
                 expected_card_id=seat.card_id,
                 expected_source_node_id=seat.source_node_id,
                 expected_working_rule_version_ref=seat.working_rule_version_ref,

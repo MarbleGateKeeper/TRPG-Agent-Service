@@ -527,18 +527,8 @@ def test_oversized_fitness_response_is_rejected_before_json_parse(monkeypatch):
 
 @pytest.mark.parametrize(
     "response_text",
-    [
-        "RAW_RESPONSE_CANARY" + ("x" * 100_000),
-        json.dumps({"fit": False, "issues": ["COUNT_CANARY"] * 65}),
-        json.dumps({"fit": False, "issues": ["ITEM_CANARY" + ("x" * 600)]}),
-        json.dumps(
-            {
-                "fit": False,
-                "issues": [f"AGGREGATE_CANARY_{index}_" + ("x" * 400) for index in range(8)],
-            }
-        ),
-    ],
-    ids=["raw-response", "issue-count", "issue-item", "issue-aggregate"],
+    ["RAW_RESPONSE_CANARY" + ("x" * 100_000)],
+    ids=["raw-response"],
 )
 def test_over_budget_fitness_output_fails_open_with_sanitized_audit(
     tmp_path,
@@ -578,6 +568,54 @@ def test_over_budget_fitness_output_fails_open_with_sanitized_audit(
     assert messages.list_for_seat(seat.id) == []
 
 
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        json.dumps({"fit": False, "issues": ["COUNT_CANARY"] * 65}),
+        json.dumps({"fit": False, "issues": ["ITEM_CANARY" + ("x" * 600)]}),
+        json.dumps(
+            {
+                "fit": False,
+                "issues": [f"AGGREGATE_CANARY_{index}_" + ("x" * 400) for index in range(8)],
+            }
+        ),
+        json.dumps({"fit": False, "issues": ["EXTRA_KEY_CANARY"], "extra": "ignored"}),
+    ],
+    ids=["issue-count", "issue-item", "issue-aggregate", "extra-key"],
+)
+def test_oversized_unfit_verdicts_truncate_and_still_block(tmp_path, response_text):
+    # 模型判 unfit 但 issues 越界/带多余键时必须截断后照样拦截,
+    # 不能因为模型啰嗦反而 fail-open 放行(验收 m4)。
+    provider = SequentialProvider(responses_by_purpose={"card-assist": [response_text]})
+    game, table, _, messages, _, fitness = _service(tmp_path, provider)
+    cards = CardService(
+        cards=game.cards,
+        table_service=game.tables_service,
+        fitness_checker=fitness,
+    )
+    card = cards.create_card(
+        game.host_id,
+        series_id=game.series_id,
+        name="Verbose Unfit Hero",
+        sheet={"background": "SAFE_WORKING_COPY"},
+        rule_version_ref=game.rule_v1_id,
+        now=NOW,
+    )
+    cards.assign_card(game.host_id, table.id, card.id, now=NOW)
+
+    with pytest.raises(TableError, match="card_unfit"):
+        cards.set_ready(game.host_id, table.id, True, now=NOW)
+
+    seat = game.seats.get_by_player(table.id, game.host_id)
+    assert seat.ready is False
+    [audit] = PlayTableAuditStore(game.cards.engine).list_for_table(table.id)
+    assert audit.kind == "card_fitness_blocked"
+    issues = audit.payload["issues"]
+    assert 1 <= len(issues) <= 8
+    assert all(len(issue) <= 500 for issue in issues)
+    assert messages.list_for_seat(seat.id) == []
+
+
 def test_host_fitness_override_is_durable_for_only_the_current_working_revision(tmp_path):
     provider = SequentialProvider(
         responses_by_purpose={
@@ -607,10 +645,19 @@ def test_host_fitness_override_is_durable_for_only_the_current_working_revision(
     )
     assigned = cards.assign_card(game.host_id, table.id, card.id, now=NOW)
 
+    with pytest.raises(TableError, match="card_fitness_override_stale"):
+        fitness.override_fitness(
+            game.host_id,
+            table.id,
+            assigned.id,
+            expected_revision=assigned.working_revision + 1,
+            now=NOW,
+        )
     overridden = fitness.override_fitness(
         game.host_id,
         table.id,
         assigned.id,
+        expected_revision=assigned.working_revision,
         now=NOW,
     )
     ready = cards.set_ready(game.host_id, table.id, True, now=NOW)

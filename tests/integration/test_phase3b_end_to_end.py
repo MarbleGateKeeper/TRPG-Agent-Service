@@ -403,7 +403,7 @@ def test_phase3b_safety_assist_fitness_branching_and_snapshot_isolation(tmp_path
     first_revision = current_seat.working_revision
     assert host_client.post(
         f"/platform/api/tables/{table.id}/override-fitness",
-        json={"seatId": current_seat.id},
+        json={"seatId": current_seat.id, "expectedRevision": first_revision},
     ).status_code == 200
     assert player_client.post(
         f"/platform/api/tables/{table.id}/ready",
@@ -432,7 +432,7 @@ def test_phase3b_safety_assist_fitness_branching_and_snapshot_isolation(tmp_path
     assert blocked_again.json()["detail"]["issues"] == ["Revision still conflicts."]
     assert host_client.post(
         f"/platform/api/tables/{table.id}/override-fitness",
-        json={"seatId": current_seat.id},
+        json={"seatId": current_seat.id, "expectedRevision": second_revision},
     ).status_code == 200
     assert player_client.post(
         f"/platform/api/tables/{table.id}/ready",

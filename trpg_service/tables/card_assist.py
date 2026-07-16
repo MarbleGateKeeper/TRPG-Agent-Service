@@ -133,6 +133,7 @@ class CardAssistService:
     messages: CardAssistMessageStore
     content_entries: ContentEntryStore
     audits: PlayTableAuditStore
+    loop_getter: Callable[[], asyncio.AbstractEventLoop | None] | None = None
     _assist_locks: dict[str, _SeatAssistLock] = field(
         default_factory=dict,
         init=False,
@@ -140,12 +141,30 @@ class CardAssistService:
         repr=False,
     )
 
+    def _complete_from_sync_context(self, request: ModelRequest) -> ModelResponse:
+        # 同步路由跑在线程池;共享 provider 的 httpx.AsyncClient 连接池绑定
+        # 首次使用它的事件循环,用 asyncio.run 建临时循环会跨循环复用连接,
+        # 真实模型下 fitness 门禁会系统性 fail-open(验收 M1)。
+        # 有主循环时经 run_coroutine_threadsafe 回归主循环(同 NapCat dispatcher 先例)。
+        loop = self.loop_getter() if self.loop_getter is not None else None
+        if loop is not None and loop.is_running():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                future = asyncio.run_coroutine_threadsafe(
+                    self.provider.complete(request),
+                    loop,
+                )
+                return future.result()
+        return asyncio.run(self.provider.complete(request))
+
     def override_fitness(
         self,
         host_account_id: str,
         table_id: str,
         seat_id: str,
         *,
+        expected_revision: int,
         now: datetime,
     ) -> PlayTableSeatRecord:
         with session_scope(self.audits.engine) as session:
@@ -165,6 +184,10 @@ class CardAssistService:
                 or seat.working_sheet is None
             ):
                 raise TableError("not_found")
+            if seat.working_revision != expected_revision:
+                # 放行必须绑定 host 实际审阅过的工作副本版本,
+                # 玩家在 host 点击前提交了编辑则放行失效(验收 m3)。
+                raise TableError("card_fitness_override_stale")
             self.audits.append(
                 session,
                 table_id=table.id,
@@ -224,7 +247,7 @@ class CardAssistService:
             max_output_tokens=CARD_FITNESS_MAX_OUTPUT_TOKENS,
         )
         try:
-            response = asyncio.run(self.provider.complete(request))
+            response = self._complete_from_sync_context(request)
         except Exception as exc:
             _log_failure("fitness_provider_failure", table.id, seat.id, exc)
             raise _CardFitnessFailure("provider_failure") from exc
@@ -674,17 +697,14 @@ def _fitness_result_from_response(response: ModelResponse) -> CardFitnessResult:
     if len(response.text) > CARD_FITNESS_RESPONSE_MAX_CHARS:
         raise ValueError("invalid_card_fitness_response")
     payload = json.loads(response.text)
-    if not isinstance(payload, dict) or set(payload) != {"fit", "issues"}:
+    if not isinstance(payload, dict) or not isinstance(payload.get("fit"), bool):
         raise ValueError("invalid_card_fitness_response")
-    if not isinstance(payload["fit"], bool):
-        raise ValueError("invalid_card_fitness_response")
-    issues = payload["issues"]
+    issues = payload.get("issues", [])
     if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
         raise ValueError("invalid_card_fitness_response")
-    bounded_issues = bounded_fitness_issues(issues)
-    if bounded_issues != issues:
-        raise ValueError("invalid_card_fitness_response")
-    return CardFitnessResult(fit=payload["fit"], issues=bounded_issues)
+    # 超量/超长 issues 截断而不判非法:问题越多越该拦,
+    # 不能因模型啰嗦越界反而 fail-open 放行(验收 m4)。多余键同理忽略。
+    return CardFitnessResult(fit=payload["fit"], issues=bounded_fitness_issues(issues))
 
 
 def bounded_fitness_issues(value) -> list[str]:

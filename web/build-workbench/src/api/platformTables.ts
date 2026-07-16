@@ -255,8 +255,8 @@ export function setReady(tableId: string, ready: boolean): Promise<TableSeat> {
   return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/ready`, { ready });
 }
 
-export function overrideFitness(tableId: string, seatId: string): Promise<TableSeat> {
-  return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/override-fitness`, { seatId });
+export function overrideFitness(tableId: string, seatId: string, expectedRevision: number): Promise<TableSeat> {
+  return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/override-fitness`, { seatId, expectedRevision });
 }
 
 export function console(tableId: string): Promise<TableConsole> {

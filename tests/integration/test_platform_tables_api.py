@@ -451,9 +451,17 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
     )
     assert created.status_code == 201
 
+    seat = app.state.play_table_seat_store.get_by_player(table.id, host.id)
+    stale = setup["host_client"].post(
+        f"/platform/api/tables/{table.id}/override-fitness",
+        json={"seatId": seat.id, "expectedRevision": seat.working_revision + 1},
+    )
+    assert stale.status_code == 400
+    assert stale.json() == {"detail": "card_fitness_override_stale"}
+
     response = setup["host_client"].post(
         f"/platform/api/tables/{table.id}/override-fitness",
-        json={"seatId": seat.id},
+        json={"seatId": seat.id, "expectedRevision": seat.working_revision},
     )
 
     assert response.status_code == 200
@@ -462,7 +470,7 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
         setup["player_client"]
         .post(
             f"/platform/api/tables/{table.id}/override-fitness",
-            json={"seatId": seat.id},
+            json={"seatId": seat.id, "expectedRevision": 0},
         )
         .status_code
         == 404
@@ -471,7 +479,7 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
         setup["outsider_client"]
         .post(
             f"/platform/api/tables/{table.id}/override-fitness",
-            json={"seatId": seat.id},
+            json={"seatId": seat.id, "expectedRevision": 0},
         )
         .status_code
         == 404
@@ -480,7 +488,7 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
         setup["host_client"]
         .post(
             f"/platform/api/tables/{table.id}/override-fitness",
-            json={"seatId": other_seat.id},
+            json={"seatId": other_seat.id, "expectedRevision": 0},
         )
         .status_code
         == 404
@@ -489,7 +497,7 @@ def test_host_override_fitness_endpoint_hides_resources_and_audits_target_seat(t
         setup["host_client"]
         .post(
             "/platform/api/tables/missing/override-fitness",
-            json={"seatId": seat.id},
+            json={"seatId": seat.id, "expectedRevision": 0},
         )
         .status_code
         == 404
@@ -508,7 +516,7 @@ def test_host_override_fitness_hides_ineligible_targets_without_audit(tmp_path):
 
     pending = setup["host_client"].post(
         f"/platform/api/tables/{table.id}/override-fitness",
-        json={"seatId": player_seat.id},
+        json={"seatId": player_seat.id, "expectedRevision": 0},
     )
     accepted = setup["player_client"].post(
         f"/platform/api/tables/{table.id}/respond",
@@ -516,7 +524,7 @@ def test_host_override_fitness_hides_ineligible_targets_without_audit(tmp_path):
     )
     empty = setup["host_client"].post(
         f"/platform/api/tables/{table.id}/override-fitness",
-        json={"seatId": player_seat.id},
+        json={"seatId": player_seat.id, "expectedRevision": 0},
     )
 
     assert accepted.status_code == 200
@@ -624,7 +632,7 @@ def test_console_exposes_revision_bound_fitness_block_and_override(tmp_path):
     assert refreshed_seat["fitnessBlocked"] is False
     assert refreshed_seat["fitnessIssues"] == []
     assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 400
-    assert host_client.post(f"/platform/api/tables/{table.id}/override-fitness", json={"seatId": seat["id"]}).status_code == 200
+    assert host_client.post(f"/platform/api/tables/{table.id}/override-fitness", json={"seatId": seat["id"], "expectedRevision": refreshed_seat["workingRevision"]}).status_code == 200
     assert host_client.post(f"/platform/api/tables/{table.id}/ready", json={"ready": True}).status_code == 200
     overridden = host_client.get(f"/platform/api/tables/{table.id}/console")
     overridden_seat = next(item for item in overridden.json()["seats"] if item["id"] == seat["id"])

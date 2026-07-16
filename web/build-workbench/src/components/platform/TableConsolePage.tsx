@@ -54,6 +54,9 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
       if (cause.message === "card_unfit") {
         return copy.errors.cardUnfit;
       }
+      if (cause.message === "card_fitness_override_stale") {
+        return copy.errors.overrideStale;
+      }
       if (cause.status === 404) {
         return copy.errors.notFound;
       }
@@ -156,11 +159,11 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
             <ul className="platform-table-list">
               {data.seats.map((seat) => <li key={seat.id}>
                 <span>{seat.qqUserId || copy.unknownPlayer}<small>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</small></span>
-                <span className="platform-actions">
+                <div className="platform-actions">
                   {seat.fitnessBlocked ? <span className="platform-error">{copy.fitnessBlocked}</span> : null}
                   {seat.fitnessBlocked && seat.fitnessIssues?.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{seat.fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
-                  {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
-                </span>
+                  {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id, seat.workingRevision ?? 0))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
+                </div>
               </li>)}
             </ul>
           </article>
