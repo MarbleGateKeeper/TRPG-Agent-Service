@@ -26,6 +26,7 @@ from trpg_service.storage.models import (
     PlayTableSettlementDecisionRecord,
 )
 from trpg_service.storage.settlement_decisions import PlayTableSettlementDecisionStore
+from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import get_run
 from trpg_service.tables.achievements import AchievementService
@@ -85,6 +86,13 @@ class TableSettlementService:
         *,
         now: datetime,
     ) -> SettlementTriggerResult:
+        table = self._owned_table(host_account_id, table_id)
+        existing = PlayTableSettlementStore(self.engine).get_for_table(table.id)
+        if existing is not None:
+            return self._settlement_replay(table.id, existing.kind)
+        completed = self.decisions.completed_for_table(table.id)
+        if completed is not None:
+            return _completed_result(completed)
         self.expire_pending(now)
         table = self._host_table(host_account_id, table_id)
         pending = self.decisions.pending_for_table(table.id)
@@ -177,6 +185,24 @@ class TableSettlementService:
         selection: int | str,
         now: datetime,
     ) -> SettlementTriggerResult:
+        table = self._owned_table(host_account_id, table_id)
+        existing = PlayTableSettlementStore(self.engine).get_for_table(table.id)
+        completed = self.decisions.completed_for_table(table.id)
+        if existing is not None:
+            return (
+                _completed_result(completed)
+                if completed is not None
+                else SettlementTriggerResult(
+                    table_id=table.id,
+                    decision_id=None,
+                    kind=existing.kind,
+                    narrative=None,
+                    options=(),
+                    expires_at=None,
+                )
+            )
+        if completed is not None:
+            return _completed_result(completed)
         self.expire_pending(now)
         table = self._host_table(host_account_id, table_id)
         pending = self.decisions.pending_for_table(table.id)
@@ -224,8 +250,9 @@ class TableSettlementService:
         )
 
     def expire_pending(self, now: datetime) -> None:
-        for decision in self.decisions.expire_due(now):
-            with session_scope(self.engine) as session:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            for decision in self.decisions.expire_due_in_session(session, now):
                 self.audits.append(
                     session,
                     table_id=decision.table_id,
@@ -237,6 +264,23 @@ class TableSettlementService:
                     },
                     now=now,
                 )
+
+    def _settlement_replay(
+        self,
+        table_id: str,
+        kind: str,
+    ) -> SettlementTriggerResult:
+        completed = self.decisions.completed_for_table(table_id)
+        if completed is not None:
+            return _completed_result(completed)
+        return SettlementTriggerResult(
+            table_id=table_id,
+            decision_id=None,
+            kind=kind,
+            narrative=None,
+            options=(),
+            expires_at=None,
+        )
 
     def _evaluate_ending(
         self,
@@ -365,11 +409,19 @@ class TableSettlementService:
         host_account_id: str,
         table_id: str,
     ) -> PlayTableRecord:
+        table = self._owned_table(host_account_id, table_id)
+        if table.status not in {"active", "suspended"}:
+            raise TableError("table_not_settleable")
+        return table
+
+    def _owned_table(
+        self,
+        host_account_id: str,
+        table_id: str,
+    ) -> PlayTableRecord:
         table = self.table_service.tables.get(table_id)
         if table is None or table.host_account_id != host_account_id:
             raise TableError("not_found")
-        if table.status not in {"active", "suspended"}:
-            raise TableError("table_not_settleable")
         return table
 
     def _pending_departure(self, table_id: str) -> str | None:
@@ -425,6 +477,21 @@ def _proposal(record: PlayTableSettlementDecisionRecord) -> SettlementTriggerRes
             for option in record.options
         ),
         expires_at=record.expires_at,
+    )
+
+
+def _completed_result(
+    record: PlayTableSettlementDecisionRecord,
+) -> SettlementTriggerResult:
+    if record.selected_kind not in {"settled", "aborted"}:
+        raise TableError("settlement_decision_missing")
+    return SettlementTriggerResult(
+        table_id=record.table_id,
+        decision_id=record.id,
+        kind=record.selected_kind,
+        narrative=record.narrative,
+        options=(),
+        expires_at=None,
     )
 
 

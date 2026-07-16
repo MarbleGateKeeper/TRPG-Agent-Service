@@ -964,10 +964,16 @@ class FloorRuntime:
             {"active", "suspended"},
         )
         if table is None:
+            table = self._latest_owned_table_by_status(
+                group_id,
+                account_id,
+                {"settled", "aborted"},
+            )
+        if table is None:
             return self._missing_running_table_message(
                 group_id,
                 account_id,
-                {"active", "suspended"},
+                {"active", "suspended", "settled", "aborted"},
                 table_command_error_message("table_not_settleable"),
             )
         now = self._platform_now()
@@ -978,7 +984,7 @@ class FloorRuntime:
                 table.id,
                 now=now,
             )
-            if result.decision_id is not None:
+            if result.decision_id is not None and result.kind is None:
                 return self._group_message(
                     group_id,
                     table_settlement_options_message(

@@ -608,10 +608,15 @@ def test_settlement_command_uses_slash_choices_and_completes_the_pipeline(tmp_pa
         narrative = websocket.receive_json()
         announcement = websocket.receive_json()
 
+        websocket.send_json(_group_event(message_id=92, user_id=60002, text="/结团"))
+        replay = websocket.receive_json()
+
     assert narrative["action"] == "send_group_msg"
     assert narrative["params"]["message"]
     assert announcement["action"] == "send_group_msg"
     assert "已结团" in announcement["params"]["message"]
+    assert replay["action"] == "send_group_msg"
+    assert "已结团" in replay["params"]["message"]
     assert client.app.state.play_table_store.get(table.id).status == "settled"
     assert PlayTableSettlementStore(client.app.state.engine).get_for_table(table.id) is not None
 

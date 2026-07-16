@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -216,6 +217,30 @@ def test_evolution_proposals_store_payload_and_decision_audit(tmp_path):
     assert decided.adopted_resource_type == "content-package-version"
     assert decided.adopted_resource_id == "cpv_adopted"
     assert decided.decided_by_account_id == owner.id
+
+
+def test_evolution_proposal_table_channel_is_unique_and_concurrent_create_replays(
+    tmp_path,
+):
+    engine, _, _, series, _, table, _, _ = _phase5_records(tmp_path)
+    store = EvolutionProposalStore(engine)
+
+    def create():
+        return store.create(
+            table_id=table.id,
+            series_id=series.id,
+            channel="overlay",
+            payload={"title": "Only once"},
+            created_at=NOW,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(create)
+        second = executor.submit(create)
+        records = [first.result(), second.result()]
+
+    assert records[0].id == records[1].id
+    assert [record.id for record in store.list_for_series(series.id)] == [records[0].id]
 
 
 @pytest.mark.parametrize(

@@ -789,7 +789,7 @@ async def request_settlement(
             table.id,
             now=now,
         )
-        if result.decision_id is not None:
+        if result.decision_id is not None and result.kind is None:
             return {**_settlement_trigger_payload(result), "settlement": None}
         if result.kind not in {"settled", "aborted"}:
             raise TableError("invalid_settlement_kind")

@@ -38,20 +38,46 @@ class PlayTableSettlementDecisionStore:
             )
             return _detach(session, record)
 
-    def expire_due(self, now: datetime) -> list[PlayTableSettlementDecisionRecord]:
-        effective_now = _storage_time(now)
+    def completed_for_table(
+        self,
+        table_id: str,
+    ) -> PlayTableSettlementDecisionRecord | None:
         with session_scope(self.engine) as session:
-            records = list(
-                session.scalars(
-                    select(PlayTableSettlementDecisionRecord).where(
-                        PlayTableSettlementDecisionRecord.status == "pending",
-                        PlayTableSettlementDecisionRecord.expires_at <= effective_now,
-                    )
+            record = session.scalar(
+                select(PlayTableSettlementDecisionRecord)
+                .where(
+                    PlayTableSettlementDecisionRecord.table_id == table_id,
+                    PlayTableSettlementDecisionRecord.status == "completed",
+                )
+                .order_by(
+                    PlayTableSettlementDecisionRecord.completed_at.desc(),
+                    PlayTableSettlementDecisionRecord.id.desc(),
+                )
+                .limit(1)
+            )
+            return _detach(session, record)
+
+    def expire_due_in_session(
+        self,
+        session,
+        now: datetime,
+    ) -> list[PlayTableSettlementDecisionRecord]:
+        records = list(
+            session.scalars(
+                select(PlayTableSettlementDecisionRecord).where(
+                    PlayTableSettlementDecisionRecord.status == "pending",
+                    PlayTableSettlementDecisionRecord.expires_at <= _storage_time(now),
                 )
             )
-            for record in records:
-                record.status = "expired"
-            session.flush()
+        )
+        for record in records:
+            record.status = "expired"
+        session.flush()
+        return records
+
+    def expire_due(self, now: datetime) -> list[PlayTableSettlementDecisionRecord]:
+        with session_scope(self.engine) as session:
+            records = self.expire_due_in_session(session, now)
             for record in records:
                 session.refresh(record)
                 session.expunge(record)

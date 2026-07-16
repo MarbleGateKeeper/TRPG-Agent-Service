@@ -215,6 +215,75 @@ def test_pending_settlement_expires_after_twenty_four_hours(tmp_path):
         )
 
 
+def test_expiry_status_and_audit_roll_back_together(tmp_path):
+    game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
+    service = _settlement_service(
+        game,
+        tmp_path,
+        ScriptedBridge(
+            [json.dumps({"hasNaturalEnding": False, "options": [{"text": "Leave."}]})]
+        ),
+    )
+    proposal = service.request(game.host_id, table.id, now=NOW)
+
+    class ExplodingAudits:
+        def append(self, *args, **kwargs):
+            raise RuntimeError("audit_write_failed")
+
+    failing = TableSettlementService(
+        engine=game.tables.engine,
+        artifact_root=tmp_path / "artifacts",
+        table_service=game.tables_service,
+        completion_bridge=ScriptedBridge([]),
+        audits=ExplodingAudits(),
+    )
+    with pytest.raises(RuntimeError, match="audit_write_failed"):
+        failing.expire_pending(NOW + timedelta(hours=24, seconds=1))
+
+    assert PlayTableSettlementDecisionStore(game.tables.engine).get(
+        proposal.decision_id
+    ).status == "pending"
+
+
+def test_completed_decision_replays_after_confirm_settle_seam_crash(tmp_path):
+    game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
+    bridge = ScriptedBridge(
+        [
+            json.dumps({"hasNaturalEnding": False, "options": [{"text": "Leave."}]}),
+            "The company closes the gate and leaves.",
+        ]
+    )
+    service = _settlement_service(game, tmp_path, bridge)
+    service.request(game.host_id, table.id, now=NOW)
+    completed = service.confirm(
+        game.host_id,
+        table.id,
+        selection=1,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    replay = service.request(
+        game.host_id,
+        table.id,
+        now=NOW + timedelta(minutes=2),
+    )
+    confirm_replay = service.confirm(
+        game.host_id,
+        table.id,
+        selection=99,
+        now=NOW + timedelta(minutes=3),
+    )
+
+    assert replay.decision_id == completed.decision_id
+    assert replay.kind == completed.kind == "settled"
+    assert replay.narrative == completed.narrative
+    assert confirm_replay == replay
+    assert [request.metadata["operation"] for request in bridge.requests] == [
+        "ending-evaluation",
+        "ending-narrative",
+    ]
+
+
 def test_only_host_can_request_and_active_or_suspended_tables_are_allowed(tmp_path):
     game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
     service = _settlement_service(

@@ -964,6 +964,14 @@ def test_phase5_console_settlement_and_achievement_correction_endpoints(
     assert app.state.napcat_dispatcher.actions[-2]["action"] == "send_group_msg"
     assert app.state.napcat_dispatcher.actions[-1]["action"] == "send_group_msg"
     assert "已结团" in app.state.napcat_dispatcher.actions[-1]["params"]["message"]
+    replayed = setup["host_client"].post(f"/platform/api/tables/{table.id}/settlement")
+    assert replayed.status_code == 200
+    assert replayed.json()["kind"] == "settled"
+    assert replayed.json()["settlement"] == confirmed.json()["settlement"]
+    assert (
+        setup["host_client"].get(f"/platform/api/tables/{table.id}/settlement").json()
+        == confirmed.json()["settlement"]
+    )
     # 结团前控制台不得剧透隐藏成就条件;结团后才完整可见(验收 m4)。
     settled_console = setup["host_client"].get(f"/platform/api/tables/{table.id}/console").json()
     assert {

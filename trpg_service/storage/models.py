@@ -1247,6 +1247,12 @@ class EvolutionProposalRecord(Base):
             "status IN ('pending', 'adopted', 'downgraded', 'archived')",
             name="ck_evolution_proposals_status",
         ),
+        Index(
+            "uq_evolution_proposal_table_channel",
+            "table_id",
+            "channel",
+            unique=True,
+        ),
     )
 
 

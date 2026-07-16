@@ -4,6 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import EvolutionProposalRecord
@@ -36,11 +37,23 @@ class EvolutionProposalStore:
             status="pending",
             created_at=created_at,
         )
-        with session_scope(self.engine) as session:
-            session.add(record)
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
+        try:
+            with session_scope(self.engine) as session:
+                session.add(record)
+                session.flush()
+                session.refresh(record)
+                return _detach(session, record)
+        except IntegrityError:
+            with session_scope(self.engine) as session:
+                existing = session.scalar(
+                    select(EvolutionProposalRecord).where(
+                        EvolutionProposalRecord.table_id == table_id,
+                        EvolutionProposalRecord.channel == channel,
+                    )
+                )
+                if existing is None:
+                    raise
+                return _detach(session, existing)
 
     def get(self, proposal_id: str) -> EvolutionProposalRecord | None:
         with session_scope(self.engine) as session:
