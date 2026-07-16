@@ -37,7 +37,7 @@ from trpg_service.floor.seats import SeatManager
 from trpg_service.floor.stage_routing import StageRoutingController
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
-from trpg_service.runners.runtime_context import RuntimeContextBudget
+from trpg_service.runners.runtime_context import RuntimeContextBudget, RunTurnContextResolver
 from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
@@ -91,6 +91,7 @@ class RuntimeContext:
     run_id: str
     input_artifact_ids: list[str] = field(default_factory=list)
     platform_group_id: str | None = None
+    play_table_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,6 +250,7 @@ class FloorRuntime:
     web_searcher: Callable[[dict], dict] | None = None
     run_budget: RuntimeContextBudget | None = None
     run_tokenizer: Tokenizer | None = None
+    run_turn_context_resolver: RunTurnContextResolver | None = None
     run_state_store: RunStateStore | None = None
     stage_session_service: StageSessionService | None = None
     build_workbench_session_service: BuildWorkbenchSessionService | None = None
@@ -1201,6 +1203,10 @@ class FloorRuntime:
     ) -> RuntimeContext | None:
         return self._context_for(event)
 
+    def is_table_bound_run_event(self, event: NormalizedNapCatEvent) -> bool:
+        context = self._context_for(event)
+        return context is not None and context.play_table_id is not None
+
     def _has_private_run_context(self, user_id: str | None) -> bool:
         if user_id is None:
             return False
@@ -1560,6 +1566,7 @@ class FloorRuntime:
             web_searcher=self.web_searcher,
             run_budget=self.run_budget,
             run_tokenizer=self._run_turn_tokenizer(),
+            runtime_context_resolver=self.run_turn_context_resolver,
             artifact_path_resolver=self.artifact_path_resolver,
             seats=self.seats,
             run_controls=self.run_controls,

@@ -5,7 +5,12 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.floor.runtime import PrivateRuntimeContext
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import SeatBindingRecord, utcnow
+from trpg_service.storage.models import (
+    PlayTableRecord,
+    PlayTableRunRecord,
+    SeatBindingRecord,
+    utcnow,
+)
 from trpg_service.storage.seat_binding_repository import (
     deactivate_seat_binding_for_run_user,
     get_seat_binding_by_user,
@@ -46,6 +51,20 @@ class SeatBindingStore:
                 return None
             run = get_run(session, binding.run_id)
             table = get_table(session, binding.table_id)
+            play_table_link = session.scalar(
+                select(PlayTableRunRecord).where(
+                    PlayTableRunRecord.run_id == binding.run_id
+                )
+            )
+            play_table_id = None
+            if play_table_link is not None:
+                play_table = session.get(
+                    PlayTableRecord,
+                    play_table_link.play_table_id,
+                )
+                if play_table is None or play_table.status != "active":
+                    return None
+                play_table_id = play_table.id
             input_artifact_ids = []
             if table is not None and table.prepared_bundle_artifact_id:
                 input_artifact_ids.append(table.prepared_bundle_artifact_id)
@@ -57,6 +76,7 @@ class SeatBindingStore:
                 input_artifact_ids=input_artifact_ids,
                 platform_group_id=binding.group_id,
                 seat_key=binding.seat_key,
+                play_table_id=play_table_id,
             )
 
     def seat_key_for_run_user(

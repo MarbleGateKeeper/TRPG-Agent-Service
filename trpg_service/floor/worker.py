@@ -63,24 +63,38 @@ class ConversationWorker:
             ]
             if at_bot_stage_records:
                 record = at_bot_stage_records[0]
+                event = _event_from_record(record)
+                table_bound_probe = getattr(
+                    self.runtime,
+                    "is_table_bound_run_event",
+                    None,
+                )
+                table_bound = bool(table_bound_probe(event)) if table_bound_probe else False
                 job = self.store.start_job(
                     conversation_key,
                     [record.id],
-                    kind="process_stage",
+                    kind="process_run" if table_bound else "process_stage",
                 )
                 try:
-                    actions = await self.runtime.process_stage_events(
-                        current_stage,
-                        [_event_from_record(record)],
-                    )
+                    if table_bound:
+                        actions = await self.runtime.process_run_events([event])
+                    else:
+                        actions = await self.runtime.process_stage_events(
+                            current_stage,
+                            [event],
+                        )
                     for action in actions:
                         await self.dispatcher.send_action(action)
                     self.store.finish_job(
                         job.id,
                         consumed_event_ids=[record.id],
                         result={
-                            "decision": "process_stage",
-                            "reason": "direct_at_run_stage",
+                            "decision": "process_run" if table_bound else "process_stage",
+                            "reason": (
+                                "direct_at_table_run"
+                                if table_bound
+                                else "direct_at_run_stage"
+                            ),
                         },
                     )
                 except Exception as exc:

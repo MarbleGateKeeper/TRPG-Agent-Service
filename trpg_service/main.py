@@ -56,6 +56,7 @@ from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
 from trpg_service.runners.runtime_context import budget_from_context_window
+from trpg_service.runners.tokenizer import ProviderTokenizer
 from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
@@ -112,6 +113,7 @@ from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.run_service import TableRunService
+from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
 from trpg_service.tables.service import TableService
 
@@ -432,6 +434,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         material_reader=lambda request: stage_material_tools.read_material(request, {}),
         web_searcher=web_searcher.search,
         run_budget=budget_from_context_window(settings.model_context_window_tokens),
+        run_turn_context_resolver=TableBoundRuntimeContextResolver(
+            app.state.engine,
+            merged_safety_view=app.state.table_service.merged_safety_view,
+            tokenizer=ProviderTokenizer(model_provider),
+        ),
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
         build_workbench_session_service=app.state.build_workbench_session_service,

@@ -56,6 +56,7 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextBudget,
     RuntimeContextRequest,
     RuntimeContextResolver,
+    RunTurnContextResolver,
     count_tokens,
     is_artifact_package_v1,
     safe_prompt_payload,
@@ -147,6 +148,7 @@ class RunTurnRunner:
         prompt_builder: RunTurnPromptBuilder | None = None,
         tokenizer: Tokenizer | None = None,
         budget: RuntimeContextBudget | None = None,
+        runtime_context_resolver: RunTurnContextResolver | None = None,
     ):
         self.provider = provider
         self.material_reader = material_reader
@@ -155,6 +157,9 @@ class RunTurnRunner:
         self.prompt_builder = prompt_builder or RunTurnPromptBuilder()
         self.tokenizer = tokenizer or ProviderTokenizer(provider)
         self.budget = budget
+        self.runtime_context_resolver = runtime_context_resolver or RuntimeContextResolver(
+            tokenizer=self.tokenizer
+        )
 
     async def run_turn(
         self,
@@ -539,7 +544,7 @@ class RunTurnRunner:
             mentioned_ids=tuple(_mentioned_ids(messages)),
             budget=budget,
         )
-        return RuntimeContextResolver(tokenizer=self.tokenizer).resolve(
+        return self.runtime_context_resolver.resolve(
             request=request,
             prepared_package_paths=prepared_bundle_paths,
             current_run_state=current_run_state,

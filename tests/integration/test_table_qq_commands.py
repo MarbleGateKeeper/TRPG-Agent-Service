@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -5,11 +6,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.providers import RecordingProvider
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.config import Settings
 from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
 from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.table_run_repository import get_run
 
 NOW = datetime(2035, 5, 1, tzinfo=UTC)
 
@@ -178,6 +183,75 @@ def test_open_invite_status_and_start_commands_complete_the_group_flow(tmp_path)
         assert "正式开始" in started["params"]["message"]
 
     assert client.app.state.play_table_store.get(table.id).status == "active"
+
+
+def test_table_bound_run_batches_private_seat_and_persists_next_savepoint(tmp_path):
+    client, scenario, host, player = _client(tmp_path)
+    app = client.app
+    table = app.state.table_service.open_table(
+        host.id,
+        "70001",
+        scenario.share_code,
+        now=NOW,
+    )
+    app.state.table_service.invite(host.id, table.id, player.qq_user_id, now=NOW)
+    app.state.table_service.respond(player.id, table.id, accept=True, now=NOW)
+    for account, name in ((host, "Host Snapshot"), (player, "Player Snapshot")):
+        card = app.state.card_service.create_card(
+            account.id,
+            series_id=None,
+            name=name,
+            sheet={"name": name, "resolve": 5},
+            rule_version_ref=None,
+            now=NOW,
+        )
+        app.state.card_service.assign_card(account.id, table.id, card.id, now=NOW)
+        app.state.card_service.set_ready(account.id, table.id, True, now=NOW)
+    active = app.state.table_service.start(host.id, table.id, now=NOW).table
+    bootstrap = app.state.table_run_service.begin_run(host.id, active.id, now=NOW)
+    provider = RecordingProvider(
+        '{"deliveries":[{"audience":"public","text":"The lantern answers."}]}'
+    )
+    app.state.floor_runtime.provider = provider
+    app.state.floor_runtime.run_tokenizer = None
+
+    actions = asyncio.run(
+        app.state.floor_runtime.process_run_events(
+            [
+                NormalizedNapCatEvent(
+                    kind="message",
+                    scope="private",
+                    user_id=player.qq_user_id,
+                    group_id=None,
+                    message_id="private-1",
+                    text="PRIVATE_ACTION_CANARY",
+                    raw={},
+                ),
+                NormalizedNapCatEvent(
+                    kind="message",
+                    scope="group",
+                    user_id=host.qq_user_id,
+                    group_id="70001",
+                    message_id="go-1",
+                    text="/go",
+                    raw={},
+                ),
+            ]
+        )
+    )
+
+    assert provider.requests[0].purpose == "run"
+    prompt = provider.requests[0].messages[1]["content"]
+    assert "PRIVATE_ACTION_CANARY" in prompt
+    assert '"seat":"s2"' in prompt
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["message"] == "The lantern answers."
+    link = app.state.play_table_run_store.get_for_play_table(table.id)
+    assert link is not None and link.run_id == bootstrap.run_id
+    with session_scope(app.state.engine) as session:
+        run = get_run(session, link.run_id)
+        assert run is not None
+        assert run.current_run_artifact_id != bootstrap.current_run_artifact_id
     assert len(client.app.state.card_snapshot_store.list_for_table(table.id)) == 2
 
 

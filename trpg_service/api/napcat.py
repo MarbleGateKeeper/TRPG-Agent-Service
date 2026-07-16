@@ -51,6 +51,8 @@ def _stage_for_event(runtime, normalized) -> str | None:
         stage = entry_stage(normalized.text)
         if stage is not None:
             return stage
+        if _has_table_bound_run_context(runtime, normalized):
+            return "run-world"
         active_stage = _active_group_stage(runtime, normalized.group_id)
         if active_stage is not None:
             return active_stage
@@ -61,12 +63,23 @@ def _stage_for_event(runtime, normalized) -> str | None:
             return "run-world"
         return None
     if normalized.scope == "private" and normalized.user_id is not None:
+        if _has_table_bound_run_context(runtime, normalized):
+            return "run-world"
         context = _private_stage_context(runtime, normalized.user_id)
         if context is not None:
             return context[1]
         if _has_private_run_context(runtime, normalized.user_id):
             return "run-world"
     return None
+
+
+def _has_table_bound_run_context(runtime, event: NormalizedNapCatEvent) -> bool:
+    try:
+        context = _run_context_for_event(runtime, event)
+    except Exception:
+        logger.exception("napcat ws loop error: table run context probe failed")
+        return False
+    return context is not None and getattr(context, "play_table_id", None) is not None
 
 
 def _has_group_run_context(runtime, group_id: str) -> bool:

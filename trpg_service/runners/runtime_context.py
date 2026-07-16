@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from trpg_service.artifact_packages import ArtifactPackageError
 from trpg_service.runners.context_budget import (
@@ -71,6 +72,20 @@ class ResolvedRuntimeContext:
         object.__setattr__(self, "safety_lines", tuple(self.safety_lines))
         object.__setattr__(self, "safety_veils", tuple(self.safety_veils))
         object.__setattr__(self, "safety_patterns", tuple(self.safety_patterns))
+
+
+class RunTurnContextResolver(Protocol):
+    def resolve(
+        self,
+        *,
+        request: RuntimeContextRequest,
+        prepared_package_paths: Sequence[str | Path],
+        current_run_state: dict | None,
+        messages: Sequence[dict],
+        tool_results: Sequence[dict] = (),
+        package_reader_cache: PackageReaderCache | None = None,
+    ) -> ResolvedRuntimeContext:
+        raise NotImplementedError
 
 
 class RuntimeContextResolver:
@@ -221,6 +236,7 @@ __all__ = [
     "RuntimeContextMemberDiagnostic",
     "RuntimeContextRequest",
     "RuntimeContextResolver",
+    "RunTurnContextResolver",
     "bounded_runtime_context_fallback",
     "budget_from_context_window",
     "calibrate_default_tokenizer",

@@ -71,6 +71,14 @@ class FakeRuntime:
             }
         ]
 
+    def is_table_bound_run_event(self, event):
+        return False
+
+
+class TableBoundFakeRuntime(FakeRuntime):
+    def is_table_bound_run_event(self, event):
+        return True
+
 
 class FakeDispatcher:
     def __init__(self):
@@ -304,6 +312,32 @@ async def test_worker_routes_at_bot_run_message_to_stage_without_settlement_batc
         for record in store.pending_for_conversation(plain.conversation_key)
     ] == ["m_plain"]
     assert at_bot.conversation_key == plain.conversation_key
+
+
+async def test_worker_routes_at_bot_table_run_message_to_run_settlement(tmp_path):
+    store = make_store(tmp_path)
+    at_bot = enqueue(
+        store,
+        "m_table_at",
+        "[at:300] I open the table-bound gate",
+        route_stage="run-world",
+        raw={
+            "self_id": 300,
+            "message": [
+                {"type": "at", "data": {"qq": "300"}},
+                {"type": "text", "data": {"text": " I open the table-bound gate"}},
+            ],
+        },
+    )
+    runtime = TableBoundFakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(at_bot.conversation_key, stage="run-world")
+
+    assert runtime.stage_calls == []
+    assert [event.message_id for event in runtime.run_calls[0]] == ["m_table_at"]
+    assert dispatcher.sent[0]["params"]["message"] == "run output"
 
 
 async def test_worker_keeps_non_self_at_run_message_in_settlement_batch(tmp_path):
