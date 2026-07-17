@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from tests.support.providers import SequentialProvider
@@ -43,7 +43,7 @@ def test_stage_session_storage_persists_workspace_and_events(tmp_path):
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -70,7 +70,7 @@ def test_stage_session_storage_persists_workspace_and_events(tmp_path):
             session,
             stage_session,
             {
-                "prepareWorkspace": {
+                "runWorkspace": {
                     "sourceScenario": {"artifactId": "art_123"},
                     "summaries": [
                         {
@@ -86,7 +86,7 @@ def test_stage_session_storage_persists_workspace_and_events(tmp_path):
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -94,7 +94,7 @@ def test_stage_session_storage_persists_workspace_and_events(tmp_path):
         events = list_stage_session_events(session, stage_session.id)
 
         assert stage_session.id == stage_session_id
-        assert stage_session.workspace["prepareWorkspace"]["sourceScenario"] == {
+        assert stage_session.workspace["runWorkspace"]["sourceScenario"] == {
             "artifactId": "art_123"
         }
         assert [event.kind for event in events] == ["inbound", "workspace-summary"]
@@ -121,7 +121,7 @@ async def _run_service_once(engine) -> None:
     )
     await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             text="先记一笔。",
             group_id="100",
@@ -143,7 +143,7 @@ def test_stage_session_service_persists_workspace_and_events(tmp_path):
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -172,7 +172,7 @@ def test_runner_persist_bumps_revision(tmp_path):
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -221,7 +221,7 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
     asyncio.run(
         service.handle_inbound(
             StageInbound(
-                stage="prepare-world",
+                stage="run-world",
                 scope="group",
                 text="第一群准备。",
                 group_id="100",
@@ -234,7 +234,7 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
     asyncio.run(
         service.handle_inbound(
             StageInbound(
-                stage="prepare-world",
+                stage="run-world",
                 scope="group",
                 text="第二群准备。",
                 group_id="101",
@@ -248,14 +248,14 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
     with session_scope(engine) as session:
         first = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
         )
         second = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="101",
             user_id=None,
@@ -263,72 +263,6 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
 
         assert first.workspace["notes"] == ["第一群"]
         assert "notes" not in second.workspace
-
-
-def test_private_prepare_inbound_reuses_group_stage_workspace(tmp_path):
-    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-private-group.db'}")
-    create_tables(engine)
-    with session_scope(engine) as session:
-        stage_session = get_or_create_stage_session(
-            session,
-            stage="prepare-world",
-            scope="group",
-            group_id="100",
-            user_id=None,
-        )
-        update_stage_session_workspace(
-            session,
-            stage_session,
-            {"notes": ["group lobby context"]},
-        )
-    provider = SingleResponseProvider("private input received")
-    service = InMemoryStageSessionService(provider=provider, engine=engine)
-
-    import asyncio
-
-    asyncio.run(
-        service.handle_inbound(
-            StageInbound(
-                stage="prepare-world",
-                scope="private",
-                text="My private safety line.",
-                group_id="100",
-                user_id="201",
-                message_id="m_private",
-                raw={},
-            )
-        )
-    )
-
-    inbound = next(
-        message["content"]
-        for message in provider.requests[0].messages
-        if message["content"].startswith("STAGE_INBOUND\n")
-    )
-    workspace = _request_workspace(provider.requests[0])
-    with session_scope(engine) as session:
-        records = list(
-            session.scalars(
-                select(StageSessionRecord).where(
-                    StageSessionRecord.stage == "prepare-world",
-                    StageSessionRecord.status == "active",
-                )
-            )
-        )
-        stored_sessions = [
-            {
-                "scope": record.scope,
-                "group_id": record.group_id,
-                "user_id": record.user_id,
-            }
-            for record in records
-        ]
-
-    assert '"scope":"private"' in inbound
-    assert workspace["notes"] == ["group lobby context"]
-    assert stored_sessions == [
-        {"scope": "group", "group_id": "100", "user_id": None}
-    ]
 
 
 def test_stage_session_service_persists_structured_delivery_audit_events(tmp_path):
@@ -345,7 +279,7 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
     asyncio.run(
         service.handle_inbound(
             StageInbound(
-                stage="prepare-world",
+                stage="run-world",
                 scope="group",
                 text="record private routing",
                 group_id="100",
@@ -359,7 +293,7 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -376,7 +310,7 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
         "audit-event",
     ]
     assert last_payload == {
-        "stage": "prepare-world",
+        "stage": "run-world",
         "kind": "audit",
         "text": "private route checked",
         "reason": "delivery-routing",
@@ -431,7 +365,7 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
         await asyncio.gather(
             service.handle_inbound(
                 StageInbound(
-                    stage="prepare-world",
+                    stage="run-world",
                     scope="group",
                     text="first group",
                     group_id="100",
@@ -442,7 +376,7 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
             ),
             service.handle_inbound(
                 StageInbound(
-                    stage="prepare-world",
+                    stage="run-world",
                     scope="group",
                     text="second group",
                     group_id="101",
@@ -458,14 +392,14 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
     with session_scope(engine) as session:
         first = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
         )
         second = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="101",
             user_id=None,
@@ -537,7 +471,7 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
         await asyncio.gather(
             service.handle_inbound(
                 StageInbound(
-                    stage="prepare-world",
+                    stage="run-world",
                     scope="group",
                     text="first same session message",
                     group_id="100",
@@ -548,7 +482,7 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
             ),
             service.handle_inbound(
                 StageInbound(
-                    stage="prepare-world",
+                    stage="run-world",
                     scope="group",
                     text="second same session message",
                     group_id="100",
@@ -564,7 +498,7 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,

@@ -192,7 +192,8 @@ def test_diagnostics_endpoint_includes_redacted_operations_section(tmp_path):
 
     assert response.status_code == 200
     payload = response.json()
-    assert set(payload["operations"]) >= {"build", "prepare", "run", "sessions"}
+    assert set(payload["operations"]) >= {"build", "run", "sessions"}
+    assert "prepare" not in payload["operations"]
     assert str(tmp_path) not in response.text
 
 

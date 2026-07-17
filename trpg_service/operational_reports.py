@@ -23,7 +23,6 @@ from trpg_service.stage_sessions.conversation_health import (
     DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
     DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
 )
-from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
@@ -78,14 +77,6 @@ def build_blocked_build_report(engine: Engine) -> dict:
     return redact_diagnostic_payload(report)
 
 
-def build_stalled_prepare_report(engine: Engine) -> dict:
-    try:
-        report = _stalled_prepare_report(engine)
-    except OperationalError:
-        report = _empty_stalled_prepare_report()
-    return redact_diagnostic_payload(report)
-
-
 def build_failed_run_settlement_report(
     engine: Engine,
     event_batch: EventSnapshotBatch | None = None,
@@ -103,7 +94,6 @@ def build_operational_reports(engine: Engine) -> dict:
         {
             "sessions": build_active_session_report(engine, event_batch=event_batch),
             "build": build_blocked_build_report(engine),
-            "prepare": build_stalled_prepare_report(engine),
             "run": build_failed_run_settlement_report(engine, event_batch=event_batch),
         }
     )
@@ -207,47 +197,6 @@ def _blocked_build_report(engine: Engine) -> dict:
         "reasonCounts": _sorted_counter_items(reason_counts),
         "blockedBuilds": _recent_items(blocked_builds_all),
         "playability": build_playability_diagnostics(records),
-    }
-
-
-def _stalled_prepare_report(engine: Engine) -> dict:
-    with session_scope(engine) as session:
-        records = [
-            _session_record_snapshot(record)
-            for record in session.scalars(
-                select(StageSessionRecord)
-                .where(StageSessionRecord.stage == "prepare-world")
-                .where(StageSessionRecord.status.in_(_ACTIVE_SESSION_STATUSES))
-                .order_by(StageSessionRecord.created_at, StageSessionRecord.id)
-            )
-        ]
-
-    reason_counts: Counter[str] = Counter()
-    stalled_prepare_all = []
-    for record in records:
-        readiness = _safe_prepare_readiness(record["workspace"])
-        blockers = _dict_items(readiness.get("sealBlockers"))
-        reasons = _reason_codes(blockers)
-        if readiness.get("ready") is True and not reasons:
-            continue
-        reason_counts.update(_reason for _reason in _reason_values(blockers))
-        stalled_prepare_all.append(
-            {
-                "id": record["id"],
-                "stage": record["stage"],
-                "scope": record["scope"],
-                "status": record["status"],
-                "ready": readiness.get("ready") is True,
-                "blockerCount": len(blockers),
-                "reasons": reasons,
-            }
-        )
-
-    return {
-        "total": len(stalled_prepare_all),
-        "truncated": len(stalled_prepare_all) > _MAX_REPORT_ITEMS,
-        "reasonCounts": _sorted_counter_items(reason_counts),
-        "stalledPrepare": _recent_items(stalled_prepare_all),
     }
 
 
@@ -470,21 +419,6 @@ def _safe_build_readiness(workspace: dict, product_type: str) -> dict:
             "blockers": [{"reason": "build_readiness_evaluation_failed"}],
         }
     return readiness if isinstance(readiness, dict) else {"ready": True, "blockers": []}
-
-
-def _safe_prepare_readiness(workspace: dict) -> dict:
-    try:
-        readiness = prepare_readiness_status(workspace)
-    except Exception:
-        logger.warning(
-            "prepare readiness evaluation failed during operational reports",
-            exc_info=True,
-        )
-        return {
-            "ready": False,
-            "sealBlockers": [{"reason": "prepare_readiness_evaluation_failed"}],
-        }
-    return readiness if isinstance(readiness, dict) else {"ready": True, "sealBlockers": []}
 
 
 def _session_record_snapshot(record: StageSessionRecord) -> dict:
@@ -974,15 +908,6 @@ def _empty_blocked_build_report() -> dict:
         "reasonCounts": [],
         "blockedBuilds": [],
         "playability": build_playability_diagnostics([]),
-    }
-
-
-def _empty_stalled_prepare_report() -> dict:
-    return {
-        "total": 0,
-        "truncated": False,
-        "reasonCounts": [],
-        "stalledPrepare": [],
     }
 
 

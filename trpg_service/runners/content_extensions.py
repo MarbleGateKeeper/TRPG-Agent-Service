@@ -13,9 +13,11 @@ from trpg_service.content_validation import declaration_for_type as _declaration
 from trpg_service.content_validation import registry_documents as _registry_documents
 from trpg_service.content_validation import resolve_sibling_path as _resolve_sibling_member
 from trpg_service.content_validation import validate_declared_item as _validate_declared_item
-from trpg_service.prompt_safety import contains_unsafe_prompt_string
-from trpg_service.stage_sessions.prepare_state import (
+from trpg_service.prompt_safety import (
     contains_instruction_like_string as _contains_instruction_like_string,
+)
+from trpg_service.prompt_safety import (
+    contains_unsafe_prompt_string,
 )
 
 

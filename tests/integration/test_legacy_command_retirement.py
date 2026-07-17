@@ -1,13 +1,12 @@
 from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
-    ArtifactDeliveryRecord,
     ArtifactRecord,
     StageRouteBindingRecord,
     StageSessionRecord,
@@ -84,6 +83,6 @@ def test_retired_commands_are_dropped_before_runtime_and_queue(tmp_path):
             StageSessionRecord,
             StageRouteBindingRecord,
             ArtifactRecord,
-            ArtifactDeliveryRecord,
         ):
             assert session.scalar(select(func.count()).select_from(model)) == 0
+    assert "artifact_deliveries" not in inspect(app.state.engine).get_table_names()

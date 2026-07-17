@@ -60,7 +60,6 @@ from trpg_service.operational_reports import build_operational_reports
 from trpg_service.records import RecordsService
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.runners.tokenizer import ProviderTokenizer
-from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
@@ -68,12 +67,6 @@ from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.napcat_material_tools import NapCatMaterialTools
-from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
-from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
-from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
-from trpg_service.stage_sessions.prepare_revision_tools import StagePrepareRevisionTools
-from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
-from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.run_tools import RunStageTools
@@ -407,16 +400,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         web_searcher=web_searcher.search,
         artifact_root=settings.trpg_artifact_root,
     )
-    napcat_material_tools = NapCatMaterialTools(
-        app.state.napcat_broker,
-        engine=app.state.engine,
-        artifact_root=settings.trpg_artifact_root,
-    )
-    artifact_delivery_tools = ArtifactDeliveryTools(
-        engine=app.state.engine,
-        broker=app.state.napcat_broker,
-        artifact_root=settings.trpg_artifact_root,
-    )
+    napcat_material_tools = NapCatMaterialTools(app.state.napcat_broker)
     stage_tool_providers = [
         StageWorkspaceTools(
             engine=app.state.engine,
@@ -442,25 +426,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StageBuildLedgerTools(),
         stage_material_tools,
         napcat_material_tools,
-        artifact_delivery_tools,
-        StagePrepareDraftTools(
-            validation_bridge=StageJsonValidationBridge(
-                ValidationBridge(settings.trpg_skill_source),
-                settings.trpg_artifact_root / ".stage-validation",
-            )
-        ),
-        StagePrepareBundleTools(
-            engine=app.state.engine,
-            artifact_root=settings.trpg_artifact_root,
-            validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        ),
-        StagePreparePlayerTools(),
-        StagePrepareRevisionTools(),
-        StagePrepareSessionTools(),
-        PrepareStageTools(
-            app.state.engine,
-            artifact_root=settings.trpg_artifact_root,
-        ),
         RunStageTools(
             app.state.engine,
             artifact_root=settings.trpg_artifact_root,

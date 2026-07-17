@@ -17,7 +17,6 @@ class SkillSourceSnapshot:
 class SkillSourceLoader:
     REQUIRED_PATHS = (
         "skills/build-world/SKILL.md",
-        "skills/prepare-world/SKILL.md",
         "skills/run-world/SKILL.md",
         "schemas",
         "engine/validate.py",

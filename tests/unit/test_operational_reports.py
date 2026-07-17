@@ -13,7 +13,6 @@ from trpg_service.operational_reports import (
     build_blocked_build_report,
     build_failed_run_settlement_report,
     build_operational_reports,
-    build_stalled_prepare_report,
 )
 from trpg_service.runners.run_state_validation import RUN_STATE_PATCH_FORBIDDEN_PATH
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -57,7 +56,7 @@ def test_active_session_report_limits_sessions_to_recent_fifty(tmp_path):
             session.add(
                 StageSessionRecord(
                     id=f"stg_active_{index:02}",
-                    stage="prepare-world",
+                    stage="run-world",
                     scope="group",
                     group_id=f"group_{index:02}",
                     user_id=None,
@@ -96,18 +95,6 @@ def test_operational_reports_limit_each_detail_list_to_recent_fifty(tmp_path):
             )
             session.add(
                 StageSessionRecord(
-                    id=f"stg_prepare_{index:02}",
-                    stage="prepare-world",
-                    scope="group",
-                    group_id=f"prepare_group_{index:02}",
-                    user_id=None,
-                    status="stalled",
-                    workspace={},
-                    created_at=_created_at(index),
-                )
-            )
-            session.add(
-                StageSessionRecord(
                     id=f"stg_run_{index:02}",
                     stage="run-world",
                     scope="group",
@@ -124,9 +111,6 @@ def test_operational_reports_limit_each_detail_list_to_recent_fifty(tmp_path):
     assert report["build"]["total"] == 55
     assert report["build"]["truncated"] is True
     assert len(report["build"]["blockedBuilds"]) == 50
-    assert report["prepare"]["total"] == 55
-    assert report["prepare"]["truncated"] is True
-    assert len(report["prepare"]["stalledPrepare"]) == 50
     assert report["run"]["total"] == 55
     assert report["run"]["truncated"] is True
     assert len(report["run"]["failedRunSettlements"]) == 50
@@ -879,127 +863,6 @@ def test_blocked_build_report_marks_readiness_exception_as_safe_blocker(
     assert "NeverLeak readiness stack text" not in _json_text(report)
 
 
-def test_stalled_prepare_report_includes_readiness_blocker_reason_codes(tmp_path):
-    engine = _engine(tmp_path)
-    with session_scope(engine) as session:
-        session.add(
-            StageSessionRecord(
-                id="stg_prepare_stalled",
-                stage="prepare-world",
-                scope="group",
-                group_id="group_never_exposed",
-                user_id=None,
-                status="stalled",
-                workspace={
-                    "prepareWorkspace": {
-                        "sourceScenario": {
-                            "scenarioId": "scenario-1",
-                            "artifactId": "art_source",
-                            "lobby": {
-                                "contentMode": "authored-scenario",
-                                "briefSpoilerFree": "Public premise.",
-                            },
-                            "privateObjective": "NeverLeak hidden objective",
-                        },
-                        "playerCharacterDrafts": [
-                            {
-                                "pcId": "pc1",
-                                "reviewStatus": "confirmed",
-                                "character": {"id": "pc1", "name": "Ari"},
-                                "confirmation": {
-                                    "summary": "Ari confirmed.",
-                                    "sourceEventIds": ["evt_pc1"],
-                                },
-                            }
-                        ],
-                        "seatDrafts": [{"seatId": "s1", "pcId": "pc1"}],
-                        "tableChoices": {
-                            "selectedDifficulty": "standard",
-                            "selectedOptionalRules": [],
-                        },
-                        "confirmationLedger": {
-                            "table": {
-                                "summary": "Table confirmed.",
-                                "sourceEventIds": ["evt_table"],
-                            }
-                        },
-                        "safetyDraft": {
-                            "stopSignal": "pause",
-                            "privateTerms": [],
-                            "privateSafetyNotes": "NeverLeak private safety line",
-                        },
-                    }
-                },
-            )
-        )
-
-    report = build_stalled_prepare_report(engine)
-
-    assert report["total"] == 1
-    assert report["stalledPrepare"] == [
-        {
-            "id": "stg_prepare_stalled",
-            "stage": "prepare-world",
-            "scope": "group",
-            "status": "stalled",
-            "ready": False,
-            "blockerCount": 1,
-            "reasons": ["missing_private_safety_for_seat"],
-        }
-    ]
-    assert report["reasonCounts"] == [
-        {"count": 1, "reason": "missing_private_safety_for_seat"},
-    ]
-    assert "NeverLeak" not in _json_text(report)
-
-
-def test_stalled_prepare_report_marks_readiness_exception_as_safe_blocker(
-    tmp_path,
-    monkeypatch,
-):
-    engine = _engine(tmp_path)
-    with session_scope(engine) as session:
-        session.add(
-            StageSessionRecord(
-                id="stg_prepare_readiness_error",
-                stage="prepare-world",
-                scope="group",
-                group_id="group_never_exposed",
-                user_id=None,
-                status="active",
-                workspace={"prepareWorkspace": {"privateNotes": "NeverLeak prepare"}},
-            )
-        )
-
-    def fail_readiness(_workspace):
-        raise RuntimeError("NeverLeak prepare readiness stack")
-
-    monkeypatch.setattr(
-        operations_module,
-        "prepare_readiness_status",
-        fail_readiness,
-    )
-
-    report = build_stalled_prepare_report(engine)
-
-    assert report["total"] == 1
-    assert report["reasonCounts"] == [
-        {"count": 1, "reason": "prepare_readiness_evaluation_failed"},
-    ]
-    assert report["stalledPrepare"] == [
-        {
-            "id": "stg_prepare_readiness_error",
-            "stage": "prepare-world",
-            "scope": "group",
-            "status": "active",
-            "ready": False,
-            "blockerCount": 1,
-            "reasons": ["prepare_readiness_evaluation_failed"],
-        }
-    ]
-    assert "NeverLeak" not in _json_text(report)
-
-
 def test_failed_run_settlement_report_includes_patch_and_rule_failure_counts(tmp_path):
     engine = _engine(tmp_path)
     with session_scope(engine) as session:
@@ -1522,12 +1385,6 @@ def test_operational_diagnostics_handles_uninitialized_tables_safely(tmp_path):
                 "affectedUnits": 0,
                 "topObligations": [],
             },
-        },
-        "prepare": {
-            "total": 0,
-            "truncated": False,
-            "reasonCounts": [],
-            "stalledPrepare": [],
         },
         "run": {
             "total": 0,

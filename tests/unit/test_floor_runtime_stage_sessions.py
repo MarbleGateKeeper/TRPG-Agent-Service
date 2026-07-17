@@ -112,7 +112,6 @@ async def test_process_stage_events_preserves_order_and_attachments():
     actions = await runtime.process_stage_events(
         "build-world",
         events,
-        activate_group_stage=True,
     )
 
     assert actions[0]["action"] == "send_group_msg"
@@ -127,7 +126,7 @@ async def test_process_stage_events_preserves_order_and_attachments():
     assert inbound.attachments == [{"kind": "image", "fileName": "map.png"}]
     assert inbound.raw["batched"] is True
     assert inbound.raw["sourceMessageIds"] == ["m_stage_batch_1", "m_stage_batch_2"]
-    assert runtime.active_group_stages == {"100": "build-world"}
+    assert runtime.active_group_stages == {}
 
 
 async def test_stage_result_routes_public_private_and_withholds_audit_actions():

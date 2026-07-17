@@ -212,7 +212,7 @@ def test_prompt_view_includes_compact_decision_agenda_attention():
     assert agenda.get("truncated") is not True
 
 
-def test_prompt_view_lists_recent_artifact_delivery_proposals_without_paths():
+def test_prompt_view_omits_retired_artifact_delivery_proposals():
     workspace = {
         "artifactDeliveryProposals": {
             f"del_{index}": {
@@ -231,16 +231,10 @@ def test_prompt_view_lists_recent_artifact_delivery_proposals_without_paths():
 
     view = workspace_prompt_view(workspace)
 
-    assert view["artifactDeliveryProposals"] == [
-        {"proposalId": "del_6", "status": "proposed", "artifactTitle": "Archive 6"},
-        {"proposalId": "del_5", "status": "confirmed", "artifactTitle": "Archive 5"},
-        {"proposalId": "del_4", "status": "proposed", "artifactTitle": "Archive 4"},
-        {"proposalId": "del_3", "status": "confirmed", "artifactTitle": "Archive 3"},
-        {"proposalId": "del_2", "status": "proposed", "artifactTitle": "Archive 2"},
-    ]
+    assert "artifactDeliveryProposals" not in view
     rendered = str(view)
     assert "C:/secret" not in rendered
-    assert "del_1" not in rendered
+    assert "del_6" not in rendered
 
 
 def test_recent_event_view_can_include_bounded_model_reply_text():

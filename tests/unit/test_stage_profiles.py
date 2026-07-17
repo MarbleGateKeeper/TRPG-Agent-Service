@@ -20,7 +20,6 @@ def write_reference(stage_dir: Path, name: str, body: str) -> None:
 def test_profile_provider_loads_source_quality_build_reference_bundle(tmp_path):
     source = tmp_path / "source"
     build_dir = write_stage_profile(source, "build-world", "build profile")
-    prepare_dir = write_stage_profile(source, "prepare-world", "prepare profile")
     for name in (
         "onboarding.md",
         "intake-and-scale.md",
@@ -54,7 +53,6 @@ def test_profile_provider_loads_source_quality_build_reference_bundle(tmp_path):
     ):
         write_reference(build_dir, name, f"build reference {name}")
     write_reference(build_dir, "not-stage-core.md", "unlisted build reference")
-    write_reference(prepare_dir, "session-zero.md", "prepare session reference")
 
     profile = StageProfileProvider(source).profile_for("build-world")
     index = StageProfileProvider(source).reference_index("build-world")
@@ -96,12 +94,11 @@ def test_profile_provider_loads_source_quality_build_reference_bundle(tmp_path):
     assert "not-stage-core.md" not in [entry["name"] for entry in index]
 
 
-def test_profile_provider_loads_source_quality_prepare_and_run_references(tmp_path):
+def test_profile_provider_loads_source_quality_run_references(tmp_path):
     source = tmp_path / "source"
-    prepare_dir = write_stage_profile(source, "prepare-world", "prepare profile")
+    retired_dir = write_stage_profile(source, "prepare-world", "retired profile")
     run_dir = write_stage_profile(source, "run-world", "run profile")
-    write_reference(prepare_dir, "session-zero.md", "prepare session reference")
-    write_reference(prepare_dir, "arrival-texture.md", "prepare texture reference")
+    write_reference(retired_dir, "session-zero.md", "retired session reference")
     for name in (
         "session-state.md",
         "world-tick-and-sim.md",
@@ -114,14 +111,11 @@ def test_profile_provider_loads_source_quality_prepare_and_run_references(tmp_pa
     write_reference(run_dir, "not-core.md", "unlisted run reference")
 
     provider = StageProfileProvider(source)
-    prepare_profile = provider.profile_for("prepare-world")
+    retired_profile = provider.profile_for("prepare-world")
     run_profile = provider.profile_for("run-world")
 
-    assert prepare_profile is not None
-    assert [entry["name"] for entry in provider.reference_index("prepare-world")] == [
-        "session-zero.md",
-        "arrival-texture.md",
-    ]
+    assert retired_profile is None
+    assert provider.reference_index("prepare-world") == []
     assert run_profile is not None
     assert [entry["name"] for entry in provider.reference_index("run-world")] == [
         "session-state.md",

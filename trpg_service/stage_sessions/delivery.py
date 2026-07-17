@@ -301,7 +301,7 @@ def _workspace_pc_seat_map(workspace: dict) -> dict[str, str]:
 
 def _stage_workspace_containers(workspace: dict) -> list[dict]:
     containers = []
-    for key in ("prepareWorkspace", "runWorkspace"):
+    for key in ("runWorkspace",):
         value = workspace.get(key)
         if isinstance(value, dict):
             containers.append(value)

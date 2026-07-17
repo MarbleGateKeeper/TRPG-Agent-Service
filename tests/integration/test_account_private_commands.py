@@ -15,6 +15,7 @@ from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.texts import (
     ACCOUNT_BANNED_NOTICE,
     ACCOUNT_NOT_PROVISIONED_GUIDANCE,
+    NAPCAT_UNBOUND_PRIVATE_GUIDANCE,
 )
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
@@ -151,8 +152,7 @@ def test_account_commands_in_group_chat_are_silently_ignored(tmp_path, command):
         delimiter = websocket.receive_json()
 
     assert delimiter["action"] == "send_private_msg"
-    assert "/登录" in delimiter["params"]["message"]
-    assert "登录地址" not in delimiter["params"]["message"]
+    assert delimiter["params"]["message"] == NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 
 @pytest.mark.parametrize("command", ["/登录", "/重置密码"])

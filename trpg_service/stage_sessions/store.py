@@ -193,7 +193,7 @@ class StageSessionStore:
 
 def stage_session_storage_key(inbound: StageInbound) -> tuple[str, str | None, str | None]:
     if (
-        inbound.stage in {"build-world", "prepare-world"}
+        inbound.stage == "build-world"
         and inbound.scope == "private"
         and inbound.group_id is not None
     ):

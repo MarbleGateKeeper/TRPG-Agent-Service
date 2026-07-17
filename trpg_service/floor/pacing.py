@@ -11,7 +11,6 @@ from trpg_service.floor.commands import (
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
 BUILD_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u8fd9\u4e9b\u8bbe\u5b9a\u3002"
-PREPARE_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u5165\u573a\u51c6\u5907\u3002"
 RUN_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u8fd9\u4e00\u6bb5\u884c\u52a8\u3002"
 
 logger = logging.getLogger(__name__)
@@ -133,7 +132,7 @@ class GmPacingArbiter:
                 "run_management_command",
                 _message_ids_through(messages, run_management_index),
             )
-        if stage in {"build-world", "prepare-world"} and (
+        if stage == "build-world" and (
             stage_trigger_index := _first_index(
                 messages,
                 lambda message: _is_stage_trigger(message.text),
@@ -319,8 +318,6 @@ def _looks_like_direct_question(text: str) -> bool:
 def _lead_in_for_stage(stage: str) -> str:
     if stage == "build-world":
         return BUILD_LEAD_IN
-    if stage == "prepare-world":
-        return PREPARE_LEAD_IN
     return RUN_LEAD_IN
 
 

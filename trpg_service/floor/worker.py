@@ -27,35 +27,6 @@ class ConversationWorker:
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
         current_stage = _route_stage(records, stage)
-        if current_stage == "prepare-world":
-            private_stage_records = [
-                record for record in records if getattr(record, "scope", None) == "private"
-            ]
-            if private_stage_records:
-                job = self.store.start_job(
-                    conversation_key,
-                    [record.id for record in private_stage_records],
-                    kind="process_stage",
-                )
-                try:
-                    actions = await self.runtime.process_stage_events(
-                        current_stage,
-                        [_event_from_record(record) for record in private_stage_records],
-                    )
-                    for action in actions:
-                        await self.dispatcher.send_action(action)
-                    self.store.finish_job(
-                        job.id,
-                        consumed_event_ids=[record.id for record in private_stage_records],
-                        result={
-                            "decision": "process_stage",
-                            "reason": "private_stage_message",
-                        },
-                    )
-                except Exception as exc:
-                    self.store.fail_job(job.id, f"{type(exc).__name__}: {exc}")
-                    raise
-                return True
         if current_stage == "run-world":
             at_bot_stage_records = [
                 record for record in records if message_mentions_self(record.raw or {})
@@ -158,7 +129,7 @@ class ConversationWorker:
             events = [_event_from_record(record) for record in selected]
             if decision.decision == "process_stage":
                 stage_kwargs = {
-                    "activate_group_stage": current_stage in {"build-world", "prepare-world"},
+                    "activate_group_stage": current_stage == "build-world",
                 }
                 events = [
                     _event_from_record(record)

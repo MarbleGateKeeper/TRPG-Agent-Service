@@ -112,7 +112,7 @@ def test_direct_at_while_busy_returns_busy_reply_without_consuming_messages():
 
 def test_ordinary_messages_while_busy_wait_silently():
     result = GmPacingArbiter().decide(
-        stage="prepare-world",
+        stage="build-world",
         busy=True,
         messages=[
             PendingMessage(id="m1", user_id="200", text="I add one more character detail", at_bot=False)
@@ -125,9 +125,9 @@ def test_ordinary_messages_while_busy_wait_silently():
     assert result.public_lead_in is None
 
 
-def test_build_prepare_authoring_trigger_processes_all_pending_stage_messages():
+def test_build_authoring_trigger_processes_all_pending_stage_messages():
     result = GmPacingArbiter().decide(
-        stage="prepare-world",
+        stage="build-world",
         busy=False,
         messages=[
             PendingMessage(id="m1", user_id="200", text="my character is a medic", at_bot=False),
@@ -143,7 +143,7 @@ def test_build_prepare_authoring_trigger_processes_all_pending_stage_messages():
 
 def test_stage_trigger_processes_buffer_through_trigger():
     result = GmPacingArbiter().decide(
-        stage="prepare-world",
+        stage="build-world",
         busy=False,
         messages=[
             PendingMessage(id="m1", user_id="200", text="my character is a medic", at_bot=False),
@@ -202,7 +202,7 @@ def test_no_messages_waits():
 def test_stage_discussion_inside_quiet_window_waits_with_recheck():
     now = datetime(2026, 6, 24, 12, 0, tzinfo=UTC)
     result = GmPacingArbiter(quiet_window_sec=5).decide(
-        stage="prepare-world",
+        stage="build-world",
         busy=False,
         messages=[
             PendingMessage(
@@ -238,7 +238,7 @@ async def test_model_pacing_arbiter_can_select_stage_batch_after_quiet_window():
 
     result = await arbiter.decide(
         PacingModelRequest(
-            stage="prepare-world",
+            stage="build-world",
             messages=[
                 PendingMessage(id="m1", user_id="200", text="I am a house medic."),
                 PendingMessage(id="m2", user_id="201", text="I am also ready."),
@@ -259,7 +259,7 @@ async def test_model_pacing_arbiter_invalid_json_fails_conservative_wait():
 
     result = await arbiter.decide(
         PacingModelRequest(
-            stage="prepare-world",
+            stage="build-world",
             messages=[PendingMessage(id="m1", user_id="200", text="still discussing")],
         )
     )
@@ -285,7 +285,7 @@ async def test_model_pacing_arbiter_low_confidence_waits():
 
     result = await arbiter.decide(
         PacingModelRequest(
-            stage="prepare-world",
+            stage="build-world",
             messages=[PendingMessage(id="m1", user_id="200", text="maybe ready")],
         )
     )
@@ -311,7 +311,7 @@ async def test_model_pacing_arbiter_rejects_process_run_outside_run_world():
 
     result = await arbiter.decide(
         PacingModelRequest(
-            stage="prepare-world",
+            stage="build-world",
             messages=[PendingMessage(id="m1", user_id="200", text="ready")],
         )
     )
@@ -339,7 +339,7 @@ async def test_gm_pacing_decide_async_uses_model_after_rules_wait():
     )
 
     result = await arbiter.decide_async(
-        stage="prepare-world",
+        stage="build-world",
         busy=False,
         messages=[
             PendingMessage(

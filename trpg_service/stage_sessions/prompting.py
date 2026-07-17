@@ -13,7 +13,6 @@ from trpg_service.prompt_safety import (
     contains_unsafe_prompt_string,
 )
 from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
-from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
 _MAX_PROMPT_TEXT_LENGTH = 160
 _MAX_INBOUND_PROMPT_TEXT_LENGTH = 2048
@@ -116,13 +115,7 @@ def workspace_prompt_view(workspace: dict) -> dict:
         workbench_summary = _workbench_prompt_summary(workspace["buildWorkbench"])
         if workbench_summary:
             view["buildWorkbench"] = workbench_summary
-    if isinstance(workspace.get("artifactDeliveryProposals"), dict):
-        proposals = _artifact_delivery_proposals_prompt_summary(
-            workspace["artifactDeliveryProposals"],
-        )
-        if proposals:
-            view["artifactDeliveryProposals"] = proposals
-    for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace"):
+    for key in ("buildWorkspace", "runWorkspace"):
         stage_workspace = workspace.get(key)
         if isinstance(stage_workspace, dict):
             view[key] = _stage_workspace_prompt_entry(stage_workspace)
@@ -399,42 +392,6 @@ def _workbench_materials_prompt_summary(workbench: dict) -> dict:
         summary["omitted"] = omitted
         summary["hint"] = "use read_material by id from materialIndex"
     return summary
-
-
-def _artifact_delivery_proposals_prompt_summary(proposals: dict) -> list[dict]:
-    entries: list[dict] = []
-    for proposal in reversed(list(proposals.values())):
-        if not isinstance(proposal, dict):
-            continue
-        entry = {}
-        proposal_id = _safe_prompt_id(proposal.get("id"))
-        status = _safe_prompt_text(proposal.get("status"))
-        title = _artifact_delivery_proposal_title(proposal)
-        if proposal_id is not None:
-            entry["proposalId"] = proposal_id
-        if status is not None:
-            entry["status"] = status
-        if title is not None:
-            entry["artifactTitle"] = title
-        if entry:
-            entries.append(entry)
-        if len(entries) >= 5:
-            break
-    return entries
-
-
-def _artifact_delivery_proposal_title(proposal: dict) -> str | None:
-    manifest = proposal.get("manifestSummary")
-    if isinstance(manifest, dict):
-        for key in ("title", "id"):
-            title = _safe_prompt_text(manifest.get(key))
-            if title is not None:
-                return title
-    for key in ("filename", "artifactId"):
-        title = _safe_prompt_text(proposal.get(key))
-        if title is not None:
-            return title
-    return None
 
 
 def _material_prompt_entry(material: dict) -> dict:
@@ -821,7 +778,7 @@ def _compact_prompt_value(value):
     if isinstance(value, dict):
         return {
             key: (
-                redacted_private_safety_terms(child)
+                _redacted_private_safety_terms(child)
                 if key == "privateTerms"
                 else _compact_prompt_value(child)
             )
@@ -831,6 +788,50 @@ def _compact_prompt_value(value):
     if isinstance(value, list):
         return [_compact_prompt_value(item) for item in value]
     return value
+
+
+def _redacted_private_safety_terms(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    redacted = []
+    for term in value:
+        if not isinstance(term, dict):
+            continue
+        entry = {
+            "seat": _clean_private_safety_string(term.get("seat")),
+            "userId": _clean_private_safety_string(term.get("userId")),
+            "lineCount": len(_clean_private_safety_string_list(term.get("lines"))),
+            "veilCount": len(_clean_private_safety_string_list(term.get("veils"))),
+            "noConcerns": True if term.get("noConcerns") is True else None,
+            "sourceEventIds": _clean_private_safety_string_list(
+                term.get("sourceEventIds")
+            ),
+        }
+        compact = {
+            key: item
+            for key, item in entry.items()
+            if item is not None and item != [] and item != {}
+        }
+        if compact:
+            redacted.append(compact)
+    return redacted
+
+
+def _clean_private_safety_string(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _clean_private_safety_string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [
+        cleaned
+        for item in value
+        if (cleaned := _clean_private_safety_string(item)) is not None
+    ]
 
 
 def _payload_shape(value) -> dict:

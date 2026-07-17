@@ -22,13 +22,114 @@ from trpg_service.artifact_packages import (
     ReadProfile,
 )
 from trpg_service.content_audiences import member_audiences_from_entries
-from trpg_service.runners.prepare_lobby import (
-    _compact_labeled_items,
-    _compact_options,
-    _compact_table_character_creation,
-    _compact_world_facts,
-    _default_table_casting_option,
-)
+
+
+def _compact_options(options: list[dict], fields: tuple[str, ...]) -> list[dict]:
+    return [
+        {field: option[field] for field in fields if field in option}
+        for option in options
+        if isinstance(option, dict)
+    ]
+
+
+def _compact_labeled_items(items: list[dict]) -> list[dict]:
+    return _compact_options(
+        items,
+        (
+            "id",
+            "title",
+            "name",
+            "descriptionSpoilerFree",
+            "appliesToCasting",
+            "where",
+            "contact",
+        ),
+    )
+
+
+def _compact_table_character_creation(player_setup: dict) -> dict:
+    character_creation = player_setup.get("characterCreation")
+    if not isinstance(character_creation, dict):
+        return {}
+    return {
+        field: character_creation[field]
+        for field in (
+            "hardRequirements",
+            "recommendedRequirements",
+            "statStandard",
+            "runtimeExtensible",
+            "contentRefs",
+        )
+        if field in character_creation
+    }
+
+
+def _default_table_casting_option(
+    player_setup: dict,
+    character_creation: dict,
+) -> dict | None:
+    if not character_creation:
+        return None
+    option = {
+        "id": "table-self-build",
+        "name": "入场角色",
+        "kind": "self-build",
+        "descriptionSpoilerFree": "按这张桌子的建角标准创建或导入一位角色。",
+        "characterCreation": character_creation,
+    }
+    hard_requirements = character_creation.get("hardRequirements")
+    if hard_requirements:
+        option["hardRequirements"] = hard_requirements
+    recommended_requirements = character_creation.get("recommendedRequirements")
+    if recommended_requirements:
+        option["recommendedRequirements"] = recommended_requirements
+    stat_standard = character_creation.get("statStandard") or player_setup.get(
+        "statStandard"
+    )
+    if stat_standard:
+        option["statStandard"] = stat_standard
+    content_refs = character_creation.get("contentRefs") or player_setup.get("contentRefs")
+    if content_refs:
+        option["contentRefs"] = content_refs
+    return option
+
+
+def _compact_world_facts(local_canon: dict) -> list[dict]:
+    entities = local_canon.get("entities") if isinstance(local_canon, dict) else None
+    if not isinstance(entities, list):
+        return []
+    compacted = []
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        item = {
+            field: entity[field]
+            for field in ("id", "name", "type", "summary")
+            if isinstance(entity.get(field), str) and entity[field].strip()
+        }
+        facts = []
+        for fact in entity.get("coreFacts") or []:
+            if not isinstance(fact, dict):
+                continue
+            status = fact.get("status")
+            if (
+                isinstance(status, str)
+                and status.strip().casefold()
+                in {"pending-review", "draft", "hidden", "secret"}
+            ):
+                continue
+            compact_fact = {
+                field: fact[field]
+                for field in ("key", "value", "status")
+                if isinstance(fact.get(field), str) and fact[field].strip()
+            }
+            if "key" in compact_fact and "value" in compact_fact:
+                facts.append(compact_fact)
+        if facts:
+            item["coreFacts"] = facts
+        if item:
+            compacted.append(item)
+    return compacted
 
 
 @dataclass(frozen=True)

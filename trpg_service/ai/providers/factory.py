@@ -30,7 +30,6 @@ def create_model_provider(settings: Settings) -> ModelProvider:
                     "build": settings.fake_build_response,
                     "build-world": settings.fake_build_response,
                     "card-assist": settings.fake_build_response,
-                    "prepare-world": "",
                 }
             ),
             settings,

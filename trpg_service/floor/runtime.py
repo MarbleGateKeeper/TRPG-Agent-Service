@@ -58,7 +58,6 @@ from trpg_service.texts import (
     TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
     account_login_info_message,
     account_password_reset_message,
-    prepare_seal_notification,
     table_cancelled_message,
     table_command_error_message,
     table_console_link_message,
@@ -1250,7 +1249,7 @@ class FloorRuntime:
         *,
         switched_by_event: NormalizedNapCatEvent | None = None,
     ) -> None:
-        if group_id is not None and stage in {"build-world", "prepare-world"}:
+        if group_id is not None and stage == "build-world":
             controller = self._stage_routing_controller
             active_stage = controller.active_group_stage(group_id)
             switched_by = None
@@ -1262,15 +1261,6 @@ class FloorRuntime:
                     stage,
                 )
             controller.activate_group_stage(group_id, stage, switched_by=switched_by)
-
-    def _bind_private_stage_context(
-        self,
-        user_id: str | None,
-        group_id: str | None,
-        stage: str,
-    ) -> None:
-        if user_id is not None and group_id is not None and stage == "prepare-world":
-            self._stage_routing_controller.bind_private_stage(user_id, group_id, stage)
 
     def _clear_group_stage(
         self,
@@ -1437,8 +1427,6 @@ class FloorRuntime:
     def _stage_cancelled_message(self, stage: str) -> str:
         if stage == "build-world":
             return "已取消当前共创任务。"
-        if stage == "prepare-world":
-            return "已取消当前准备流程。"
         return "已取消当前流程。"
 
     def _stage_cancel_record(
@@ -1735,20 +1723,12 @@ class FloorRuntime:
                         text=message,
                     )
                 )
-        prepare_notice = self._prepare_seal_notification_action(
-            inbound,
-            target_group_id,
-            private_reply_to_sender=private_reply_to_sender,
-        )
-        if prepare_notice is not None:
-            actions.append(prepare_notice)
         for user_id, message in result.private_replies:
             try:
                 platform_user_id = int(user_id)
             except (TypeError, ValueError):
                 logger.warning("withheld stage private reply: unresolvable target %r", user_id)
                 continue
-            self._bind_private_stage_context(user_id, target_group_id, stage)
             action = onebot_action(
                 "send_private_msg",
                 {"user_id": platform_user_id, "message": message},
@@ -1763,48 +1743,6 @@ class FloorRuntime:
                 )
             )
         return actions
-
-    def _prepare_seal_notification_action(
-        self,
-        inbound: StageInbound,
-        target_group_id: str,
-        *,
-        private_reply_to_sender: bool,
-    ) -> dict | None:
-        if inbound.stage != "prepare-world" or private_reply_to_sender:
-            return None
-        if self.stage_session_service is None:
-            return None
-        workspace_reader = getattr(self.stage_session_service, "stage_workspace", None)
-        workspace_writer = getattr(self.stage_session_service, "save_stage_workspace", None)
-        if not callable(workspace_reader) or not callable(workspace_writer):
-            return None
-        workspace = workspace_reader(inbound)
-        if not isinstance(workspace, dict):
-            return None
-        prepare_workspace = workspace.get("prepareWorkspace")
-        if not isinstance(prepare_workspace, dict):
-            return None
-        sealed = prepare_workspace.get("sealedPreparedBundle")
-        if not isinstance(sealed, dict):
-            return None
-        if sealed.get("announcementSent") is True:
-            return None
-        title = self._prepared_bundle_title(sealed)
-        sealed["announcementSent"] = True
-        workspace_writer(inbound, workspace)
-        message = prepare_seal_notification(title)
-        action = onebot_action(
-            "send_group_msg",
-            {"group_id": int(target_group_id), "message": message},
-        )
-        return self._enqueue_stage_action(
-            action,
-            kind="stage-public",
-            stage=inbound.stage,
-            target_id=target_group_id,
-            text=message,
-        )
 
     def _enqueue_stage_action(
         self,
@@ -1886,34 +1824,6 @@ class FloorRuntime:
             "text": message.text,
             "platform_user_id": message.platform_user_id,
         }
-
-    def _prepared_bundle_title(self, sealed_bundle: dict) -> str:
-        for key in ("title", "name"):
-            value = sealed_bundle.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        manifest = sealed_bundle.get("manifest")
-        if isinstance(manifest, dict):
-            for key in ("title", "name", "id"):
-                value = manifest.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-            meta = manifest.get("meta")
-            if isinstance(meta, dict):
-                for key in ("title", "scenarioId", "id"):
-                    value = meta.get(key)
-                    if isinstance(value, str) and value.strip():
-                        return value.strip()
-        manifest_summary = sealed_bundle.get("manifestSummary")
-        if isinstance(manifest_summary, dict):
-            for key in ("title", "name", "id"):
-                value = manifest_summary.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-        artifact_id = sealed_bundle.get("artifactId")
-        if isinstance(artifact_id, str) and artifact_id.strip():
-            return artifact_id.strip()
-        return "未命名准备包"
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         self._load_run_controls_if_needed(context.run_id)

@@ -2,11 +2,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from trpg_service.storage.models import (
-    ArtifactDeliveryRecord,
-    ArtifactRecord,
-    StageSessionRecord,
-)
+from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 
 
 def add_artifact(session: Session, artifact: ArtifactRecord) -> ArtifactRecord:
@@ -31,20 +27,3 @@ def artifact_abs_path(artifact: ArtifactRecord, artifact_root: str | Path) -> Pa
     if path.is_absolute():
         return path
     return Path(artifact_root) / path
-
-
-def add_artifact_delivery(
-    session: Session,
-    delivery: ArtifactDeliveryRecord,
-) -> ArtifactDeliveryRecord:
-    session.add(delivery)
-    session.flush()
-    session.refresh(delivery)
-    return delivery
-
-
-def get_artifact_delivery(
-    session: Session,
-    delivery_id: str,
-) -> ArtifactDeliveryRecord | None:
-    return session.get(ArtifactDeliveryRecord, delivery_id)

@@ -316,67 +316,6 @@ def _insert_blocked_build(session):
     )
 
 
-def _insert_stalled_prepare(session):
-    session.add(
-        StageSessionRecord(
-            id="stg_stalled_prepare_e2e",
-            stage="prepare-world",
-            scope="group",
-            group_id="group_never_exposed",
-            user_id=None,
-            status="stalled",
-            workspace={
-                "prepareWorkspace": {
-                    "sourceScenario": {
-                        "scenarioId": "scenario-1",
-                        "artifactId": "art_source",
-                        "lobby": {
-                            "contentMode": "authored-scenario",
-                            "briefSpoilerFree": "Public premise.",
-                        },
-                        "privateObjective": PRIVATE_SENTINEL,
-                        "path": LOCAL_PATH_SENTINEL,
-                    },
-                    "playerCharacterDrafts": [
-                        {
-                            "pcId": "pc1",
-                            "reviewStatus": "confirmed",
-                            "character": {"id": "pc1", "name": "Ari"},
-                            "confirmation": {
-                                "summary": "Ari confirmed.",
-                                "sourceEventIds": ["evt_pc1"],
-                            },
-                        }
-                    ],
-                    "seatDrafts": [
-                        {
-                            "seatId": "s1",
-                            "pcId": "pc1",
-                            "secretObjective": {"text": PRIVATE_SENTINEL},
-                        }
-                    ],
-                    "tableChoices": {
-                        "selectedDifficulty": "standard",
-                        "selectedOptionalRules": [],
-                    },
-                    "confirmationLedger": {
-                        "table": {
-                            "summary": "Table confirmed.",
-                            "sourceEventIds": ["evt_table"],
-                        }
-                    },
-                    "safetyDraft": {
-                        "stopSignal": "pause",
-                        "privateTerms": [],
-                        "privateSafetyNotes": PRIVATE_SENTINEL,
-                        "promptText": PROMPT_SENTINEL,
-                    },
-                }
-            },
-        )
-    )
-
-
 def _insert_rule_failure(session):
     session.add(
         StageSessionRecord(
@@ -426,7 +365,6 @@ def test_operational_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
     artifact_root = tmp_path / "NeverLeakLocal" / "artifacts"
     with session_scope(engine) as session:
         _insert_blocked_build(session)
-        _insert_stalled_prepare(session)
         _insert_rule_failure(session)
         run = _create_run_from_state(session, tmp_path, _base_run_state())
         patch_artifact = register_next_run_after_turn(
@@ -476,13 +414,6 @@ def test_operational_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
         "affectedUnits": 0,
         "topObligations": [],
     }
-    assert report["prepare"]["total"] == 1
-    assert report["prepare"]["reasonCounts"] == [
-        {"count": 1, "reason": "missing_private_safety_for_seat"}
-    ]
-    assert report["prepare"]["stalledPrepare"][0]["reasons"] == [
-        "missing_private_safety_for_seat"
-    ]
     assert report["run"]["total"] == 2
     assert report["run"]["patchRejectionReasonCounts"] == [
         {"count": 1, "reason": RUN_STATE_PATCH_FORBIDDEN_PATH}

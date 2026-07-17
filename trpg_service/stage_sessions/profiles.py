@@ -34,10 +34,6 @@ STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
         "forward-sim.md",
         "author-review-export.md",
     ),
-    "prepare-world": (
-        "session-zero.md",
-        "arrival-texture.md",
-    ),
     "run-world": (
         "session-state.md",
         "world-tick-and-sim.md",
@@ -68,6 +64,8 @@ class StageProfileProvider:
         self._reference_content_cache: dict[tuple[str, str], str] = {}
 
     def profile_for(self, stage: str) -> StageProfile | None:
+        if stage not in STAGE_PROFILE_REFERENCE_ALLOWLIST:
+            return None
         if stage in self._cache:
             return self._cache[stage]
         path = self.skill_source_root / "skills" / stage / "SKILL.md"

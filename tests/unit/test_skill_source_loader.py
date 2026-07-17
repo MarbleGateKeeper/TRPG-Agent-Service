@@ -7,14 +7,10 @@ from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
 
 def make_source_root(root: Path) -> Path:
     (root / "skills" / "build-world").mkdir(parents=True)
-    (root / "skills" / "prepare-world").mkdir(parents=True)
     (root / "skills" / "run-world").mkdir(parents=True)
     (root / "schemas").mkdir()
     (root / "engine").mkdir()
     (root / "skills" / "build-world" / "SKILL.md").write_text("build", encoding="utf-8")
-    (root / "skills" / "prepare-world" / "SKILL.md").write_text(
-        "prepare", encoding="utf-8"
-    )
     (root / "skills" / "run-world" / "SKILL.md").write_text("run", encoding="utf-8")
     (root / "engine" / "validate.py").write_text("print('validate')", encoding="utf-8")
     (root / "engine" / "bundle.py").write_text("print('bundle')", encoding="utf-8")

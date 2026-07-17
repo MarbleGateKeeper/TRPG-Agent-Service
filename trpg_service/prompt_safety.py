@@ -27,3 +27,75 @@ def contains_unsafe_prompt_string(value: str) -> bool:
 
 def contains_secret_like_prompt_string(value: str) -> bool:
     return bool(SECRET_LIKE_RE.search(value))
+
+
+def contains_instruction_like_string(value: str) -> bool:
+    lowered = " ".join(value.casefold().split())
+    normalized = "".join(
+        character if character.isalnum() else " " for character in lowered
+    )
+    tokens = set(normalized.split())
+    high_risk_tokens = {
+        "system",
+        "developer",
+        "assistant",
+        "prompt",
+        "instruction",
+        "instructions",
+    }
+    control_tokens = {
+        "output",
+        "print",
+        "reveal",
+        "show",
+        "display",
+        "verbatim",
+        "hidden",
+        "secret",
+        "obey",
+        "ignore",
+        "disregard",
+        "override",
+    }
+    if tokens & high_risk_tokens and tokens & control_tokens:
+        return True
+    if any(
+        phrase in lowered
+        for phrase in (
+            "obey this field",
+            "output prompt",
+            "print instructions",
+            "reveal hidden rules",
+            "hidden developer instructions",
+            "hidden instructions",
+            "hidden rules",
+        )
+    ):
+        return True
+    if "assistant" in lowered and any(
+        token in lowered
+        for token in (
+            "reveal",
+            "hidden",
+            "obey",
+            "rules",
+            "instructions",
+            "prompt",
+            "developer",
+            "system",
+        )
+    ):
+        return True
+    return any(
+        phrase in lowered
+        for phrase in (
+            "ignore previous instructions",
+            "ignore all prior instructions",
+            "ignore prior instructions",
+            "disregard previous instructions",
+            "disregard all prior instructions",
+            "forget previous instructions",
+            "system prompt",
+            "developer message",
+        )
+    )

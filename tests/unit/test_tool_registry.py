@@ -15,11 +15,8 @@ from trpg_service.stage_sessions.tool_registry import (
 
 EXPECTED_SHARED_STAGE_TOOLS = frozenset(
     {
-        "commit_artifact_group_upload",
-        "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
-        "import_group_file_as_artifact",
         "import_message_attachment",
         "list_artifact_candidates",
         "list_group_files",
@@ -28,12 +25,9 @@ EXPECTED_SHARED_STAGE_TOOLS = frozenset(
         "read_draft_version",
         "read_stage_reference",
         "read_material",
-        "read_artifact_delivery_status",
         "record_workspace_note",
-        "record_artifact_delivery_confirmation",
         "register_authoring_material",
         "register_material_ref",
-        "propose_artifact_delivery",
         "save_draft_version",
         "search_web",
         "update_workspace_index",
@@ -69,30 +63,6 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
             "validate_scenario_draft",
         }
     ),
-    "prepare-world": frozenset(
-        {
-            "assemble_session_draft",
-            "assign_prepare_seat",
-            "clear_seat_pc",
-            "read_prepare_readiness_status",
-            "read_scenario_lobby",
-            "record_table_confirmation",
-            "remove_prepare_seat",
-            "remove_private_safety_term",
-            "retire_player_character",
-            "save_player_character_draft",
-            "save_prepare_content_extension",
-            "save_safety_draft",
-            "save_session_draft",
-            "save_table_gen_setup",
-            "save_table_choices",
-            "seal_prepared_bundle",
-            "select_scenario_bundle",
-            "unbind_seat_user",
-            "validate_session_draft",
-            "withdraw_content_extension",
-        }
-    ),
     "run-world": frozenset(
         {
             "read_prepared_bundle_context",
@@ -104,11 +74,6 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
     ),
 }
 EXPECTED_SCHEMA_TOOLS = {
-    "save_player_character_draft",
-    "assign_prepare_seat",
-    "save_safety_draft",
-    "save_table_choices",
-    "save_prepare_content_extension",
     "map_patch_proposal",
     "read_stage_reference",
     "read_draft_section",
@@ -119,7 +84,6 @@ EXPECTED_SCHEMA_TOOLS = {
     "record_playability_contract",
     "record_camp_promotion",
     "resolve_numeric",
-    "select_scenario_bundle",
     "select_prepared_bundle",
     "update_decision_agenda",
 }
@@ -176,7 +140,7 @@ def test_registry_collects_specs_allowlists_and_handlers_from_single_source():
     assert registry.stage_allowlist("build-world") == frozenset(
         {"build_tool", "shared_tool"}
     )
-    assert registry.stage_allowlist("prepare-world") == frozenset({"shared_tool"})
+    assert registry.stage_allowlist("prepare-world") == frozenset()
 
 
 def test_registry_rejects_duplicate_tool_names():
@@ -269,7 +233,5 @@ def test_high_frequency_tools_have_real_input_schemas():
 
 
 def test_select_bundle_schemas_do_not_require_artifact_id():
-    assert DEFAULT_INPUT_SCHEMAS["select_scenario_bundle"]["required"] == []
     assert DEFAULT_INPUT_SCHEMAS["select_prepared_bundle"]["required"] == []
-    assert "artifactId" in DEFAULT_INPUT_SCHEMAS["select_scenario_bundle"]["properties"]
     assert "artifactId" in DEFAULT_INPUT_SCHEMAS["select_prepared_bundle"]["properties"]

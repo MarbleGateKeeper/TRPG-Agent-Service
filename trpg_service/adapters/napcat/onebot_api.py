@@ -37,35 +37,3 @@ def get_group_file_url_action(group_id: str | int, file_id: str, busid: int | st
         "get_group_file_url",
         {"group_id": int(group_id), "file_id": file_id, "busid": int(busid)},
     )
-
-
-def upload_group_file_action(
-    group_id: str | int,
-    file_path: str,
-    name: str,
-    folder: str = "/",
-) -> dict:
-    return napcat_api_action(
-        "upload_group_file",
-        {
-            "group_id": int(group_id),
-            "file": file_path,
-            "name": name,
-            "folder": folder,
-        },
-    )
-
-
-def upload_private_file_action(
-    user_id: str | int,
-    file_path: str,
-    name: str,
-) -> dict:
-    return napcat_api_action(
-        "upload_private_file",
-        {
-            "user_id": int(user_id),
-            "file": file_path,
-            "name": name,
-        },
-    )

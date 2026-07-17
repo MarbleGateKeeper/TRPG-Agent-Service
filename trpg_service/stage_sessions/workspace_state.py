@@ -7,10 +7,6 @@ def build_workspace(workspace: dict) -> dict:
     return _dict_container(workspace, "buildWorkspace")
 
 
-def prepare_workspace(workspace: dict) -> dict:
-    return _dict_container(workspace, "prepareWorkspace")
-
-
 def run_workspace(workspace: dict) -> dict:
     return _dict_container(workspace, "runWorkspace")
 

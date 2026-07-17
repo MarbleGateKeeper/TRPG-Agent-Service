@@ -5,7 +5,6 @@ from trpg_service.stage_sessions.workspace_state import (
     draft_versions,
     latest_draft,
     material_index,
-    prepare_workspace,
     run_workspace,
     runtime_context,
     set_runtime_context,
@@ -17,14 +16,12 @@ def test_container_accessors_normalize_shapes():
     workspace = {"buildWorkspace": [], "draftVersions": "bad"}
 
     assert build_workspace(workspace) == {}
-    assert prepare_workspace(workspace) == {}
     assert run_workspace(workspace) == {}
     assert build_workbench(workspace) == {}
     assert draft_versions(workspace) == []
     assert material_index(workspace) == []
 
     assert isinstance(workspace["buildWorkspace"], dict)
-    assert isinstance(workspace["prepareWorkspace"], dict)
     assert isinstance(workspace["runWorkspace"], dict)
     assert isinstance(workspace["buildWorkbench"], dict)
     assert isinstance(workspace["draftVersions"], list)
@@ -73,10 +70,10 @@ def test_append_draft_prunes_per_draft_type():
 
 def test_runtime_context_round_trip():
     workspace = {}
-    set_runtime_context(workspace, {"stage": "prepare-world", "groupId": "100", "userId": "200"})
+    set_runtime_context(workspace, {"stage": "run-world", "groupId": "100", "userId": "200"})
 
     assert runtime_context(workspace) == {
-        "stage": "prepare-world",
+        "stage": "run-world",
         "groupId": "100",
         "userId": "200",
     }

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from trpg_service.ai.providers.base import ModelToolSpec
 from trpg_service.stage_sessions.types import StageToolHandler
 
-STAGE_KINDS = frozenset({"build-world", "prepare-world", "run-world"})
+STAGE_KINDS = frozenset({"build-world", "run-world"})
 SHARED_STAGE = "shared"
 DEFAULT_INPUT_SCHEMA = {
     "type": "object",
@@ -27,7 +27,7 @@ def _default_tool_descriptions() -> dict[str, str]:
             "fixed workflow."
         ),
         "save_draft_version": (
-            "Persist a versioned internal draft for long build/prepare work. "
+            "Persist a versioned internal draft for long-running stage work. "
             "Use this for recoverability, not as a user-visible rollback feature."
         ),
         "read_draft_version": (
@@ -115,37 +115,6 @@ def _default_tool_descriptions() -> dict[str, str]:
             "Get a QQ group file URL by fileId and busid, then register it as a "
             "material reference for later read_material. Only works in the current "
             "group context and does not expose local filesystem paths."
-        ),
-        "import_group_file_as_artifact": (
-            "Download a QQ group file by fileId and busid, verify it is a "
-            "service-created artifact-package zip, and register it as a "
-            "group-scoped artifact. Use this for sealed package zips; other "
-            "files should use material tools."
-        ),
-        "propose_artifact_delivery": (
-            "Create an upload proposal for a service-registered artifact in the "
-            "current QQ group after sealing a final build, prepare, or run artifact. "
-            "The response hides local paths; ask players in natural language before "
-            "recording confirmation."
-        ),
-        "record_artifact_delivery_confirmation": (
-            "Record natural-language player confirmation or refusal for a proposed "
-            "artifact group-file upload. Call this only after the AI has asked the "
-            "group and a player has answered."
-        ),
-        "commit_artifact_group_upload": (
-            "Upload a confirmed registered artifact to the current QQ group files "
-            "through NapCat upload_group_file. Requires a confirmed proposal and "
-            "rejects changed artifact snapshots."
-        ),
-        "commit_artifact_private_upload": (
-            "Upload the original full package from a confirmed delivery proposal "
-            "to the confirming or proposing QQ user through NapCat "
-            "upload_private_file. Use when a requester needs a restorable backup "
-            "that may contain GM or seat-private members."
-        ),
-        "read_artifact_delivery_status": (
-            "Read a delivery proposal status without exposing local artifact paths."
         ),
         "save_scenario_draft": (
             "Save a build-world scenario draft after the AI has created or "
@@ -283,100 +252,6 @@ def _default_tool_descriptions() -> dict[str, str]:
             "are configured, and the unpacked generated rule-engine directory "
             "passes the source Skill engine/verify_bundle.py gate."
         ),
-        "select_scenario_bundle": (
-            "Select and contract-check a scenario bundle when prepare-world has "
-            "enough conversational context to choose a source scenario. "
-            "If artifactId is omitted, select the latest visible matching "
-            "candidate for the current group. "
-            "Stage-created artifacts from other groups are hidden."
-        ),
-        "read_scenario_lobby": (
-            "Read spoiler-safe lobby context, creation standards, menus, stat "
-            "schema, and compact world facts from the selected scenario bundle."
-        ),
-        "save_player_character_draft": (
-            "Persist a prepare-world player character draft, import, or revision "
-            "with reviewStatus such as draft or confirmed. Confirmed drafts "
-            "are checked against selected casting refs and objective "
-            "statSchema/statStandard bounds."
-        ),
-        "assign_prepare_seat": (
-            "Persist prepare-world seat metadata and optional NapCat user-to-seat "
-            "binding for later private delivery routing."
-        ),
-        "remove_prepare_seat": (
-            "Remove a prepare-world seat by seatId and clear any user binding for "
-            "that seat when players change the table roster."
-        ),
-        "clear_seat_pc": (
-            "Clear a seat's assigned pcId and private objective by seatId while "
-            "keeping the seat itself."
-        ),
-        "retire_player_character": (
-            "Retire a prepare-world player character by pcId, removing its draft, "
-            "confirmation ledger entry, and seat assignments."
-        ),
-        "unbind_seat_user": (
-            "Remove a NapCat or platform user binding by platform and userId "
-            "without changing seat metadata."
-        ),
-        "remove_private_safety_term": (
-            "Remove one private safety term by seat, or by userId when the term "
-            "was recorded before seat binding."
-        ),
-        "withdraw_content_extension": (
-            "Withdraw a prepare-stage content extension by extensionId, keeping "
-            "the draft audit trail while removing the confirmed payload."
-        ),
-        "save_table_choices": (
-            "Save prepare-world difficulty and optional-rule choices after the "
-            "AI has confirmed them through natural conversation. Pass "
-            "replaceOptionalRules to replace selected optional rules instead "
-            "of merging them."
-        ),
-        "save_table_gen_setup": (
-            "Save a non-empty tableGenSetup object for toolkit-generator or "
-            "hybrid prepare flows; the payload replaces the previous setup."
-        ),
-        "save_safety_draft": (
-            "Save prepare-world stop signal, lines, and veils after natural "
-            "conversation. When a player gives safety terms privately, call "
-            "this with visibility/private context so the raw terms are kept "
-            "as internal per-seat safety and are not merged into public table "
-            "summary text. For a private player with no private concerns, pass "
-            "noConcerns true."
-        ),
-        "read_prepare_readiness_status": (
-            "read-only prepare-world readiness/status report before assembly "
-            "or sealing. Returns safe repair hints and diagnostics without "
-            "exposing raw private text."
-        ),
-        "record_table_confirmation": (
-            "Record the final table confirmation after the AI has shown the "
-            "characters, difficulty, optional rules, safety terms, seats, and "
-            "remaining open questions through natural conversation."
-        ),
-        "save_prepare_content_extension": (
-            "Persist prepare-stage custom content such as careers, items, skills, "
-            "backgrounds, or factions that the source scenario/rules allow."
-        ),
-        "assemble_session_draft": (
-            "Assemble confirmed prepare workspace data into a schema-shaped "
-            "session draft only when required inputs are present and confirmed "
-            "characters still satisfy objective casting/stat boundaries."
-        ),
-        "save_session_draft": (
-            "Save a prepare-world session draft explicitly supplied by the AI. "
-            "Prefer assemble_session_draft when using workspace data."
-        ),
-        "validate_session_draft": (
-            "Validate a saved session draft through the source Skill schema "
-            "bridge before sealing."
-        ),
-        "seal_prepared_bundle": (
-            "Package a validated prepare-world session draft into a prepared "
-            "bundle artifact for run-world handoff."
-        ),
         "select_prepared_bundle": (
             "Select and contract-check a prepared bundle when run-world has "
             "enough conversational context to choose a table source. "
@@ -410,11 +285,8 @@ def _default_tool_descriptions() -> dict[str, str]:
 DEFAULT_TOOL_DESCRIPTIONS = _default_tool_descriptions()
 SHARED_STAGE_TOOLS = frozenset(
     {
-        "commit_artifact_group_upload",
-        "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
-        "import_group_file_as_artifact",
         "import_message_attachment",
         "list_artifact_candidates",
         "list_group_files",
@@ -423,12 +295,9 @@ SHARED_STAGE_TOOLS = frozenset(
         "read_draft_version",
         "read_stage_reference",
         "read_material",
-        "read_artifact_delivery_status",
         "record_workspace_note",
-        "record_artifact_delivery_confirmation",
         "register_authoring_material",
         "register_material_ref",
-        "propose_artifact_delivery",
         "save_draft_version",
         "search_web",
         "update_workspace_index",
@@ -462,30 +331,6 @@ STAGE_SPECIFIC_TOOLS = {
             "validate_background_package_draft",
             "validate_rule_package_draft",
             "validate_scenario_draft",
-        }
-    ),
-    "prepare-world": frozenset(
-        {
-            "assemble_session_draft",
-            "assign_prepare_seat",
-            "clear_seat_pc",
-            "read_prepare_readiness_status",
-            "read_scenario_lobby",
-            "record_table_confirmation",
-            "remove_prepare_seat",
-            "remove_private_safety_term",
-            "retire_player_character",
-            "save_player_character_draft",
-            "save_prepare_content_extension",
-            "save_safety_draft",
-            "save_session_draft",
-            "save_table_gen_setup",
-            "save_table_choices",
-            "seal_prepared_bundle",
-            "select_scenario_bundle",
-            "unbind_seat_user",
-            "validate_session_draft",
-            "withdraw_content_extension",
         }
     ),
     "run-world": frozenset(
@@ -626,69 +471,11 @@ DEFAULT_INPUT_SCHEMAS = {
         },
         required=["kind", "status"],
     ),
-    "save_player_character_draft": object_schema(
-        {
-            "pcId": {"type": "string"},
-            "name": {"type": "string"},
-            "draft": {"type": "object"},
-            "reviewStatus": {"type": "string"},
-            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
-        },
-        required=["pcId"],
-    ),
-    "assign_prepare_seat": object_schema(
-        {
-            "seatId": {"type": "string"},
-            "label": {"type": "string"},
-            "platform": {"type": "string"},
-            "userId": {"type": "string"},
-            "pcId": {"type": "string"},
-        },
-        required=["seatId"],
-    ),
-    "save_safety_draft": object_schema(
-        {
-            "stopSignal": {"type": "string"},
-            "lines": {"type": "array", "items": {"type": "string"}},
-            "veils": {"type": "array", "items": {"type": "string"}},
-            "visibility": {"type": "string"},
-            "seatId": {"type": "string"},
-            "userId": {"type": "string"},
-            "noConcerns": {"type": "boolean"},
-        },
-        required=[],
-    ),
-    "select_scenario_bundle": object_schema(
-        {
-            "artifactId": {"type": "string"},
-            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
-        },
-        required=[],
-    ),
     "select_prepared_bundle": object_schema(
         {
             "artifactId": {"type": "string"},
         },
         required=[],
-    ),
-    "save_table_choices": object_schema(
-        {
-            "selectedDifficulty": {"type": "string"},
-            "selectedOptionalRules": {"type": "array", "items": {"type": "string"}},
-            "replaceOptionalRules": {"type": "boolean"},
-            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
-        },
-        required=[],
-    ),
-    "save_prepare_content_extension": object_schema(
-        {
-            "extensionId": {"type": "string"},
-            "kind": {"type": "string"},
-            "content": {"type": "object"},
-            "status": {"type": "string"},
-            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
-        },
-        required=["extensionId", "kind", "content"],
     ),
     "map_patch_proposal": object_schema(
         {
@@ -714,14 +501,6 @@ DEFAULT_INPUT_SCHEMAS = {
     "read_stage_reference": object_schema(
         {"name": {"type": "string"}},
         required=["name"],
-    ),
-    "import_group_file_as_artifact": object_schema(
-        {
-            "fileId": {"type": "string"},
-            "busid": {"type": ["integer", "string"]},
-            "fileName": {"type": "string"},
-        },
-        required=["fileId", "busid"],
     ),
     "save_draft_version": object_schema(
         {
@@ -769,13 +548,6 @@ DEFAULT_INPUT_SCHEMAS = {
             "entries": {"type": "array", "items": {"type": "object"}},
         },
         required=["campArtifactId", "entries"],
-    ),
-    "commit_artifact_private_upload": object_schema(
-        {
-            "proposalId": {"type": "string"},
-            "userId": {"type": "string"},
-        },
-        required=["proposalId", "userId"],
     ),
     "resolve_numeric": object_schema(
         {
@@ -854,6 +626,8 @@ class ToolRegistry:
         }
 
     def stage_allowlist(self, stage: str) -> frozenset[str]:
+        if stage not in STAGE_KINDS:
+            return frozenset()
         allowed = {
             name
             for name, definition in self._definitions_by_name.items()

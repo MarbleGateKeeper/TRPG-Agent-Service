@@ -317,28 +317,10 @@ RUN_WORLD_TABLE_CHANNEL_PROMPT = (
     "table business - choosing bundles, wrap-up, archives, status; plain "
     "messages without @ flow to turn settlement, so never ask players to "
     "answer business questions in plain text.\n"
-    "ARCHIVES: the latest run-state package is the live save (存档) and the "
-    "campaign wrap-up package is the campaign archive (战役档). When players "
-    "ask for a save, propose delivery of the right one; group uploads are "
-    "automatically stripped to the public variant - tell the table that GM "
-    "and seat-private content is excluded, and offer the full package by "
-    "private upload to the requester when they need a restorable backup. "
-    "After sealing a campaign wrap-up, proactively offer to upload it to the "
-    "group files (still confirm first).\n"
     "RUN REPLACEMENT: starting a new run while one is active requires the "
     "table's explicit confirmation; pass replaceActive only after they "
     "confirm switching tables."
 )
-
-PREPARE_WORLD_HANDOFF_PROMPT = (
-    "HANDOFF: after seal_prepared_bundle succeeds, tell the table the title "
-    "and that sending /enter world starts the game - no artifact id needed "
-    "(the service also announces this). When an author drops a sealed "
-    "package zip in the group files, import it with "
-    "import_group_file_as_artifact; other files go through the material "
-    "tools."
-)
-
 
 @dataclass
 class StageSessionService:
@@ -1263,8 +1245,6 @@ class StageSessionService:
                     "synthesize, and validate phases must not persist workspace "
                     "changes or attempt save, record, apply, or seal tools."
                 )
-        if inbound.stage == "prepare-world":
-            system_content += "\n\n" + PREPARE_WORLD_HANDOFF_PROMPT
         if inbound.stage == "run-world":
             system_content += "\n\n" + RUN_WORLD_WRAPUP_PROMPT
             system_content += "\n\n" + RUN_WORLD_TABLE_CHANNEL_PROMPT

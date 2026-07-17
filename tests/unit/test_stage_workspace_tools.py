@@ -569,7 +569,7 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
                         {
                             "id": "summary_1",
                             "tool": "update_workspace_summary",
-                            "summary": "The table is preparing a self-built character.",
+                            "summary": "The table is continuing a character arc.",
                         }
                     ]
                 }
@@ -584,9 +584,9 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
     )
     await first_service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
-            text="I want to build my own character.",
+            text="I want to continue my character arc.",
             group_id="100",
             user_id="200",
             message_id="m1",
@@ -594,7 +594,7 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
         )
     )
 
-    second_provider = QueueProvider(["I still remember the preparation direction."])
+    second_provider = QueueProvider(["I still remember the run direction."])
     second_service = InMemoryStageSessionService(
         provider=second_provider,
         engine=engine,
@@ -602,7 +602,7 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
     )
     await second_service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             text="Continue from where we stopped.",
             group_id="100",
@@ -616,18 +616,18 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
         message["content"] for message in second_provider.requests[0].messages
     )
     assert "STAGE_WORKSPACE" in first_prompt
-    assert "The table is preparing a self-built character." in first_prompt
+    assert "The table is continuing a character arc." in first_prompt
 
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
         )
         assert stage_session.workspace["summaries"][0]["summary"] == (
-            "The table is preparing a self-built character."
+            "The table is continuing a character arc."
         )
 
 
@@ -732,16 +732,6 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                     }
                 },
             },
-            "prepareWorkspace": {
-                "confirmationLedger": {
-                    "productType": "prepare-session",
-                    "table": {
-                        "summary": "Table confirmed characters, safety, and difficulty.",
-                        "sourceEventIds": ["sev_table"],
-                        "rawTranscript": "NEVER_PROMPT_PREPARE_LEDGER_RAW",
-                    }
-                }
-            },
             "workspaceIndex": {
                 "decisions": [
                     {
@@ -776,7 +766,7 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                 "reviewItems": [
                     {
                         "id": "review_safety",
-                        "stage": "prepare-world",
+                        "stage": "build-world",
                         "title": "Safety terms",
                         "status": "pending",
                         "summary": "Confirm lines and veils before sealing.",
@@ -819,7 +809,6 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "difficulty-presets" in prompt
     assert "rule-package-input-scope" in prompt
     assert "fact_gate_name" in prompt
-    assert "Table confirmed characters, safety, and difficulty." in prompt
     assert "fact_moon_oath" in prompt
     assert "Finale pressure" in prompt
     assert "Safety terms" in prompt
@@ -831,7 +820,6 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "NEVER_PROMPT_PENDING_FACT_DETAILS" not in prompt
     assert "NEVER_PROMPT_LEDGER_RAW" not in prompt
     assert "NEVER_PROMPT_RULE_LEDGER_RAW" not in prompt
-    assert "NEVER_PROMPT_PREPARE_LEDGER_RAW" not in prompt
     assert "art_prompt_hidden" not in prompt
 
 
@@ -866,7 +854,7 @@ async def test_update_workspace_index_persists_and_replaces_model_led_indexes():
                             "openThreads": [
                                 {
                                     "id": "thread_player_hook",
-                                    "stage": "prepare-world",
+                                    "stage": "build-world",
                                     "title": "Player hook",
                                     "status": "open",
                                     "summary": "Ask whether self-builds can add factions.",

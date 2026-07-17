@@ -180,12 +180,12 @@ async def test_non_workbench_model_round_is_not_context_assembled():
 
     await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id="200",
-            message_id="prepare_context_control",
-            text="Prepare the lobby.",
+            message_id="run_context_control",
+            text="Continue the run.",
             raw={},
         )
     )
@@ -601,9 +601,9 @@ async def test_stage_session_public_interface_survives_internal_extraction():
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
-            text="open lobby",
+            text="continue run",
             group_id="100",
             user_id="200",
             message_id="m_interface",
@@ -789,8 +789,8 @@ async def test_stage_session_id_must_match_stage(tmp_path):
     create_tables(engine)
     with session_scope(engine) as session:
         stage_session = StageSessionRecord(
-            id="stg_prepare_existing",
-            stage="prepare-world",
+            id="stg_run_existing",
+            stage="run-world",
             scope="group",
             group_id="group_existing",
             user_id=None,
@@ -807,20 +807,20 @@ async def test_stage_session_id_must_match_stage(tmp_path):
             StageInbound(
                 stage="build-world",
                 scope="web",
-                text="This should not mutate the prepare session.",
+                text="This should not mutate the run session.",
                 group_id="group_existing",
                 user_id="owner_existing",
                 message_id="m_stage_mismatch",
                 raw={},
-                stage_session_id="stg_prepare_existing",
+                stage_session_id="stg_run_existing",
             )
         )
 
     assert provider.requests == []
     with session_scope(engine) as session:
-        stage_session = session.get(StageSessionRecord, "stg_prepare_existing")
+        stage_session = session.get(StageSessionRecord, "stg_run_existing")
         workspace = dict(stage_session.workspace)
-        events = list_stage_session_events(session, "stg_prepare_existing")
+        events = list_stage_session_events(session, "stg_run_existing")
 
     assert workspace == {"existing": "workspace"}
     assert events == []
@@ -836,9 +836,9 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
-            text="Keep preparing the dragon gate.",
+            text="Keep running the dragon gate.",
             group_id="100",
             user_id="200",
             message_id="m_provider_error",
@@ -853,7 +853,7 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -868,7 +868,7 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
         "model-error",
     ]
     failure_payload = events[-1]["payload"]
-    assert failure_payload["stage"] == "prepare-world"
+    assert failure_payload["stage"] == "run-world"
     assert failure_payload["messageId"] == "m_provider_error"
     assert failure_payload["retryable"] is True
     assert failure_payload["errorType"] == "RuntimeError"
@@ -909,9 +909,9 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="build-world",
             scope="group",
-            text="我想自建一个龙族角色。",
+            text="我想创作一个龙族世界。",
             group_id="100",
             user_id="200",
             message_id="m1",
@@ -930,8 +930,8 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
         "我先把这个入场方向记住，再帮你确认这扇门能不能容纳龙族自建。"
     ]
     assert [request.purpose for request in provider.requests] == [
-        "prepare-world",
-        "prepare-world",
+        "build-world",
+        "build-world",
     ]
     second_prompt = provider.requests[1].messages[-1]["content"]
     assert "STAGE_TOOL_RESULTS" in second_prompt
@@ -2907,7 +2907,7 @@ async def test_stage_session_prompt_drops_answered_attention_with_invalid_metada
     assert "evil-injection" not in inbound_prompt
 
 
-async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
+async def test_stage_session_returns_unavailable_tool_as_controlled_error():
     provider = SequentialProvider(
         [
             json.dumps(
@@ -2915,8 +2915,7 @@ async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
                     "toolRequests": [
                         {
                             "id": "tool_2",
-                            "tool": "select_scenario_bundle",
-                            "artifactId": "art_missing",
+                            "tool": "totally_unknown_tool",
                         }
                     ]
                 }
@@ -2928,9 +2927,9 @@ async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="build-world",
             scope="group",
-            text="进入 art_missing。",
+            text="Use an unsupported tool.",
             group_id="100",
             user_id="200",
             message_id="m2",
@@ -2942,8 +2941,8 @@ async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
         "我还不能确认这份产物，先请你换一个世界编号或让我列出最近产物。"
     ]
     second_prompt = provider.requests[1].messages[-1]["content"]
-    assert "unsupported_tool" in second_prompt
-    assert "select_scenario_bundle" in second_prompt
+    assert "tool_unavailable_for_stage" in second_prompt
+    assert "totally_unknown_tool" in second_prompt
 
 
 async def test_stage_session_prompt_lists_available_tools_and_call_format():
@@ -3171,40 +3170,11 @@ async def test_run_world_prompt_includes_table_channel_archives_and_replacement_
     assert "TABLE CHANNEL" in system_prompt
     assert "@-mentioning the bot for table business" in system_prompt
     assert "plain messages without @ flow to turn settlement" in system_prompt
-    assert "live save (存档)" in system_prompt
-    assert "campaign archive (战役档)" in system_prompt
-    assert "public variant" in system_prompt
-    assert "GM and seat-private content is excluded" in system_prompt
-    assert "full package by private upload" in system_prompt
-    assert "proactively offer to upload it to the group files" in system_prompt
+    assert "full package by private upload" not in system_prompt
+    assert "proactively offer to upload it to the group files" not in system_prompt
     assert "RUN REPLACEMENT" in system_prompt
     assert "replaceActive" in system_prompt
     assert "explicit confirmation" in system_prompt
-
-
-async def test_prepare_world_prompt_includes_handoff_and_group_file_import_disciplines():
-    provider = SequentialProvider(["I can continue naturally."])
-    service = InMemoryStageSessionService(provider=provider)
-
-    await service.handle_inbound(
-        StageInbound(
-            stage="prepare-world",
-            scope="group",
-            text="封包完成后怎么开团？",
-            group_id="100",
-            user_id="200",
-            message_id="m_prepare_handoff_prompt",
-            raw={},
-        )
-    )
-
-    system_prompt = provider.requests[0].messages[0]["content"]
-    assert "HANDOFF" in system_prompt
-    assert "/enter world starts the game" in system_prompt
-    assert "no artifact id needed" in system_prompt
-    assert "import_group_file_as_artifact" in system_prompt
-    assert "sealed package zip in the group files" in system_prompt
-    assert "other files go through the material tools" in system_prompt
 
 
 async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_mutation():
@@ -3214,7 +3184,7 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
                 {
                     "toolRequests": [
                         {
-                            "id": "tool_prepare_from_build",
+                            "id": "tool_retired_from_build",
                             "tool": "select_scenario_bundle",
                             "artifactId": "art_123",
                         }
@@ -3228,12 +3198,12 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
         provider=provider,
         tool_handlers={
             "select_scenario_bundle": lambda request, workspace: workspace.setdefault(
-                "prepareWorkspace",
+                "retiredWorkspace",
                 {},
             ).setdefault("sourceScenario", request),
         },
         tool_specs={
-            "select_scenario_bundle": "Prepare-only scenario selection tool.",
+            "select_scenario_bundle": "Retired scenario selection tool.",
         },
     )
 
@@ -3241,7 +3211,7 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
         StageInbound(
             stage="build-world",
             scope="group",
-            text="Build a world; do not prepare yet.",
+            text="Build a world without retired stage tools.",
             group_id="100",
             user_id="200",
             message_id="m_stage_tool_reject",
@@ -3252,187 +3222,11 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
     assert result.public_replies == [
         "I will stay in build-world and keep authoring instead."
     ]
-    assert "prepareWorkspace" not in service.workspace
+    assert "retiredWorkspace" not in service.workspace
     second_prompt = provider.requests[1].messages[-1]["content"]
     assert "tool_unavailable_for_stage" in second_prompt
     assert "select_scenario_bundle" in second_prompt
     assert "build-world" in second_prompt
-
-
-async def test_stage_session_rejects_build_canon_report_tool_from_prepare_stage():
-    provider = SequentialProvider(
-        [
-            json.dumps(
-                {
-                    "toolRequests": [
-                        {
-                            "id": "canon_from_prepare",
-                            "tool": "record_canon_fidelity_report",
-                            "draftId": "draft_scn_1",
-                            "status": "passed",
-                            "summary": "Should not be available in prepare.",
-                            "sourceEventIds": ["m1"],
-                        }
-                    ]
-                }
-            ),
-            "I will continue prepare-world without build sealing tools.",
-        ]
-    )
-    service = InMemoryStageSessionService(
-        provider=provider,
-        tool_handlers={
-            "record_canon_fidelity_report": lambda request, workspace: workspace.setdefault(
-                "buildWorkspace",
-                {},
-            ).setdefault("canonFidelityReports", request),
-        },
-        tool_specs={
-            "record_canon_fidelity_report": "Build-only canon-fidelity report tool.",
-        },
-    )
-
-    result = await service.handle_inbound(
-        StageInbound(
-            stage="prepare-world",
-            scope="group",
-            text="Prepare this table.",
-            group_id="100",
-            user_id="200",
-            message_id="m_prepare_canon_reject",
-            raw={},
-        )
-    )
-
-    assert result.public_replies == [
-        "I will continue prepare-world without build sealing tools."
-    ]
-    assert "buildWorkspace" not in service.workspace
-    second_prompt = provider.requests[1].messages[-1]["content"]
-    assert "tool_unavailable_for_stage" in second_prompt
-    assert "record_canon_fidelity_report" in second_prompt
-    assert "prepare-world" in second_prompt
-
-
-async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
-    provider = SequentialProvider(["Safety noted without public details."])
-    service = InMemoryStageSessionService(provider=provider)
-    service.workspace["prepareWorkspace"] = {
-        "safetyDraft": {
-            "stopSignal": "pause",
-            "lines": ["public line"],
-            "privateTerms": [
-                {
-                    "seat": "s1",
-                    "userId": "201",
-                    "lines": ["memory erasure"],
-                    "veils": ["body possession"],
-                    "sourceEventIds": ["sev_private_safety"],
-                }
-            ],
-        }
-    }
-
-    await service.handle_inbound(
-        StageInbound(
-            stage="prepare-world",
-            scope="group",
-            text="Summarize safety without revealing private terms.",
-            group_id="100",
-            user_id="200",
-            message_id="m_private_safety_prompt",
-            raw={},
-        )
-    )
-
-    workspace_prompt = next(
-        message["content"]
-        for message in provider.requests[0].messages
-        if message["content"].startswith("STAGE_WORKSPACE\n")
-    )
-    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
-
-    safety_prompt = workspace_payload["prepareWorkspace"]["safetyDraft"]
-    assert safety_prompt == {
-        "stopSignal": "pause",
-        "lines": ["public line"],
-        "privateTerms": [
-            {
-                "seat": "s1",
-                "userId": "201",
-                "lineCount": 1,
-                "veilCount": 1,
-                "sourceEventIds": ["sev_private_safety"],
-            }
-        ],
-    }
-    assert "memory erasure" not in workspace_prompt
-    assert "body possession" not in workspace_prompt
-
-
-async def test_prepare_prompt_includes_extensions_and_gen_setup():
-    provider = SequentialProvider(["Prepare state visible."])
-    service = InMemoryStageSessionService(provider=provider)
-    extension = {
-        "id": "custom.background.clockmaker",
-        "type": "background",
-        "stage": "prepare",
-        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
-    }
-    service.workspace["prepareWorkspace"] = {
-        "contentExtensions": [extension],
-        "contentExtensionDrafts": [
-            {
-                "extensionId": extension["id"],
-                "contentExtension": extension,
-                "reviewStatus": "confirmed",
-                "sourceEventIds": ["sev_extension"],
-            }
-        ],
-        "tableGenSetup": {
-            "initialWorld": {"places": ["rain garden"]},
-            "facilitatorAssignment": {"mode": "rotating"},
-        },
-        "revisionLog": [
-            {
-                "tool": "save_table_gen_setup",
-                "target": {"tableGenSetup": True},
-                "sourceEventIds": ["sev_table_gen"],
-            }
-        ],
-    }
-
-    await service.handle_inbound(
-        StageInbound(
-            stage="prepare-world",
-            scope="group",
-            text="Continue from prepare state.",
-            group_id="100",
-            user_id="200",
-            message_id="m_prepare_prompt_state",
-            raw={},
-        )
-    )
-
-    workspace_prompt = next(
-        message["content"]
-        for message in provider.requests[0].messages
-        if message["content"].startswith("STAGE_WORKSPACE\n")
-    )
-    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
-
-    prepare_prompt = workspace_payload["prepareWorkspace"]
-    assert prepare_prompt["contentExtensions"] == [extension]
-    assert prepare_prompt["contentExtensionDrafts"][0]["extensionId"] == extension["id"]
-    assert prepare_prompt["contentExtensionDrafts"][0]["reviewStatus"] == "confirmed"
-    assert prepare_prompt["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
-    assert prepare_prompt["revisionLog"] == [
-        {
-            "tool": "save_table_gen_setup",
-            "target": {"tableGenSetup": True},
-            "sourceEventIds": ["sev_table_gen"],
-        }
-    ]
 
 
 async def test_stage_session_workspace_prompt_sanitizes_material_index_entries():
@@ -3621,7 +3415,6 @@ async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {
         "build-world": "BUILD WORLD PROFILE: preserve author intent.",
-        "prepare-world": "PREPARE WORLD PROFILE: host session zero.",
         "run-world": "RUN WORLD PROFILE: route private delivery.",
     }.items():
         skill_dir = source / "skills" / stage
@@ -3649,7 +3442,6 @@ async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     assert "STAGE_PROFILE build-world" in system_prompt
     assert "BUILD WORLD PROFILE: preserve author intent." in system_prompt
     assert "profileSha256" in system_prompt
-    assert "PREPARE WORLD PROFILE" not in system_prompt
     assert "RUN WORLD PROFILE" not in system_prompt
 
 
@@ -3657,7 +3449,6 @@ async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {
         "build-world": "BUILD WORLD PROFILE.",
-        "prepare-world": "PREPARE WORLD PROFILE.",
         "run-world": "RUN WORLD PROFILE.",
     }.items():
         skill_dir = source / "skills" / stage
@@ -3674,10 +3465,6 @@ async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     )
     (source / "skills" / "build-world" / "references" / "not-stage-core.md").write_text(
         "UNLISTED BUILD REFERENCE",
-        encoding="utf-8",
-    )
-    (source / "skills" / "prepare-world" / "references" / "session-zero.md").write_text(
-        "PREPARE SESSION REFERENCE",
         encoding="utf-8",
     )
     (source / "skills" / "run-world" / "references" / "session-state.md").write_text(
@@ -3709,7 +3496,6 @@ async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     assert "read_stage_reference" in system_prompt
     assert "REFERENCE_BODY_SENTINEL" not in system_prompt
     assert "UNLISTED BUILD REFERENCE" not in system_prompt
-    assert "PREPARE SESSION REFERENCE" not in system_prompt
     assert "RUN SESSION STATE REFERENCE" not in system_prompt
 
 
@@ -3997,7 +3783,7 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             text="Keep my character secret private.",
             group_id="100",
@@ -4027,7 +3813,7 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
     ]
 
 
-async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding():
+async def test_stage_session_resolves_private_delivery_by_run_seat_binding():
     provider = SequentialProvider(
         [
             json.dumps(
@@ -4044,7 +3830,7 @@ async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding()
         ]
     )
     service = InMemoryStageSessionService(provider=provider)
-    service.workspace["prepareWorkspace"] = {
+    service.workspace["runWorkspace"] = {
         "seatBindings": [
             {"platform": "napcat", "userId": "201", "seatId": "s1"},
         ]
@@ -4052,7 +3838,7 @@ async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding()
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             text="Give s1 a private clue.",
             group_id="100",
@@ -4087,7 +3873,7 @@ async def test_stage_session_withholds_unroutable_private_delivery():
 
     result = await service.handle_inbound(
         StageInbound(
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             text="Whisper to an unbound seat.",
             group_id="100",

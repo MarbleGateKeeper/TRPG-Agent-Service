@@ -31,6 +31,7 @@ from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
+from trpg_service.texts import NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 
 def make_client(tmp_path: Path) -> TestClient:
@@ -213,8 +214,7 @@ def receive_run_public_output(websocket) -> dict:
 def assert_unbound_private_guidance(action: dict, user_id: int) -> None:
     assert action["action"] == "send_private_msg"
     assert action["params"]["user_id"] == user_id
-    assert "/prepare world" in action["params"]["message"]
-    assert "/enter world" in action["params"]["message"]
+    assert action["params"]["message"] == NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 
 def receive_run_public_private_outputs(websocket) -> tuple[dict, dict]:

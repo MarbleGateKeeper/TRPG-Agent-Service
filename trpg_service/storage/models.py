@@ -60,30 +60,6 @@ class ArtifactRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class ArtifactDeliveryRecord(Base):
-    __tablename__ = "artifact_deliveries"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("del"))
-    artifact_id: Mapped[str] = mapped_column(
-        String(64),
-        ForeignKey("artifacts.id"),
-        nullable=False,
-        index=True,
-    )
-    group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed", index=True)
-    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
-    confirmation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    upload_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=utcnow,
-        onupdate=utcnow,
-    )
-
-
 class TableRecord(Base):
     __tablename__ = "tables"
 

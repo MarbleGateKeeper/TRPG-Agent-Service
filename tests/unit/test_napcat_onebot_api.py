@@ -26,20 +26,3 @@ def test_media_and_group_file_action_builders_do_not_assign_echo():
         "action": "get_group_file_url",
         "params": {"group_id": 100, "file_id": "file-a", "busid": 102},
     }
-    assert onebot_api.upload_group_file_action("100", "F:/tmp/a.zip", "a.zip", "/") == {
-        "action": "upload_group_file",
-        "params": {
-            "group_id": 100,
-            "file": "F:/tmp/a.zip",
-            "name": "a.zip",
-            "folder": "/",
-        },
-    }
-    assert onebot_api.upload_private_file_action("200", "F:/tmp/full.zip", "full.zip") == {
-        "action": "upload_private_file",
-        "params": {
-            "user_id": 200,
-            "file": "F:/tmp/full.zip",
-            "name": "full.zip",
-        },
-    }

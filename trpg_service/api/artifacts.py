@@ -1,11 +1,9 @@
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from trpg_service.api.auth import require_admin_token, require_configured_admin_token
-from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
 from trpg_service.engine_bridge.validate import ValidationBridge
@@ -76,40 +74,6 @@ def _safe_artifact_payload(artifact) -> dict:
     return artifact_payload(artifact)
 
 
-def _write_upload_to_temp_file(filename: str, content: bytes, temp_dir: Path) -> Path:
-    filename = Path(filename or "upload.bin").name.strip() or "upload.bin"
-    target = temp_dir / filename
-    if len(content) > 25 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="upload_too_large")
-    with target.open("wb") as handle:
-        handle.write(content)
-    return target
-
-
-def _upload_source_context(fields: dict[str, str]) -> dict:
-    source_type = _clean_field(fields, "sourceType")
-    source = {
-        "type": (
-            source_type
-            if source_type in {"build-world-stage", "prepare-world-stage"}
-            else "uploaded-multipart"
-        )
-    }
-    for field in ("stage", "groupId", "userId", "messageId"):
-        value = _clean_field(fields, field)
-        if value is not None:
-            source[field] = value
-    return source
-
-
-def _clean_field(fields: dict[str, str], key: str) -> str | None:
-    value = fields.get(key)
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
-
-
 @router.post("/import", dependencies=[Depends(require_configured_admin_token)])
 def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     settings = request.app.state.settings
@@ -137,41 +101,6 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
                 detail={"code": exc.reason, "detail": exc.detail},
             ) from exc
         return _safe_artifact_payload(artifact)
-
-
-@router.post("/upload", dependencies=[Depends(require_configured_admin_token)])
-async def upload_artifact(request: Request) -> dict:
-    fields, files = await parse_multipart_request(request)
-    file = files.get("file")
-    if file is None:
-        raise HTTPException(status_code=400, detail="missing_file")
-    source_context = _upload_source_context(fields)
-    settings = request.app.state.settings
-    settings.trpg_artifact_root.mkdir(parents=True, exist_ok=True)
-    registry = ArtifactRegistry(
-        artifact_root=settings.trpg_artifact_root,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
-    )
-    with TemporaryDirectory(prefix="artifact-upload-", dir=settings.trpg_artifact_root) as temp_dir:
-        source_path = _write_upload_to_temp_file(file.filename, file.content, Path(temp_dir))
-        with session_scope(request.app.state.engine) as session:
-            try:
-                artifact = registry.import_file(
-                    session,
-                    source_path,
-                    source_type="uploaded-multipart",
-                )
-                artifact.source = {
-                    **dict(artifact.source or {}),
-                    **source_context,
-                }
-                session.add(artifact)
-            except ArtifactPackageUnsupported as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail={"code": exc.reason, "detail": exc.detail},
-                ) from exc
-            return _safe_artifact_payload(artifact)
 
 
 @router.get("/{artifact_id}")

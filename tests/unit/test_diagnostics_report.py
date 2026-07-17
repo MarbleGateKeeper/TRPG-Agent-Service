@@ -234,7 +234,8 @@ def test_build_diagnostics_report_includes_redacted_operations_section(tmp_path)
     report = build_diagnostics_report(settings)
 
     assert "operations" in report
-    assert set(report["operations"]) >= {"build", "prepare", "run", "sessions"}
+    assert set(report["operations"]) >= {"build", "run", "sessions"}
+    assert "prepare" not in report["operations"]
     assert str(tmp_path) not in json.dumps(report["operations"], ensure_ascii=False)
 
 

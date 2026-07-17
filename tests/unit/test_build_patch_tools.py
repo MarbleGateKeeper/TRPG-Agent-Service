@@ -150,7 +150,7 @@ def test_map_patch_proposal_returns_validation_failure():
 def test_patch_mapping_tools_are_build_world_only():
     assert "list_patch_proposals" in STAGE_SPECIFIC_TOOLS["build-world"]
     assert "map_patch_proposal" in STAGE_SPECIFIC_TOOLS["build-world"]
-    assert "list_patch_proposals" not in STAGE_SPECIFIC_TOOLS["prepare-world"]
+    assert "prepare-world" not in STAGE_SPECIFIC_TOOLS
     assert "map_patch_proposal" not in STAGE_SPECIFIC_TOOLS["run-world"]
 
 
