@@ -24,8 +24,9 @@ export default function HomePage() {
           <h1 id="home-title">{home.title}</h1>
           <p>{home.hero}</p>
           <div className="home-command-strip" aria-label="机器人指令示例">
-            <code>/create world</code>
-            <code>/build world</code>
+            {home.commandExamples.map((command) => (
+              <code key={command}>{command}</code>
+            ))}
           </div>
         </div>
       </section>
