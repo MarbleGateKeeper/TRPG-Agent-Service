@@ -11,6 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from trpg_service.retrieval.corpus import MemoryCorpusReader, MemorySource
 from trpg_service.retrieval.scopes import RetrievalNotFound
+from trpg_service.retrieval.vector import invalidate_memory_embeddings
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     MemoryEntryRecord,
@@ -34,6 +35,7 @@ class MemoryIndexStore:
         with session_scope(self.engine) as session:
             session.execute(delete(MemoryEntryRecord))
             session.add_all(_entry(source) for source in sources)
+        invalidate_memory_embeddings(self.engine)
         return {"ok": True, "indexed": len(sources)}
 
     def sync(self) -> dict:
@@ -42,6 +44,7 @@ class MemoryIndexStore:
         sources = self._all_sources(reader)
         desired = {source.source_id: source for source in sources}
         counts = {"added": 0, "updated": 0, "deleted": 0, "unchanged": 0}
+        invalidated_ids: list[int] = []
         with session_scope(self.engine) as session:
             existing = {
                 row.source_key: row
@@ -55,13 +58,16 @@ class MemoryIndexStore:
                     session.add(_entry(source, source_hash=source_hash))
                     counts["added"] += 1
                 elif current.source_hash != source_hash:
+                    invalidated_ids.append(current.id)
                     _apply_source(current, source, source_hash=source_hash)
                     counts["updated"] += 1
                 else:
                     counts["unchanged"] += 1
             for stale in existing.values():
+                invalidated_ids.append(stale.id)
                 session.delete(stale)
                 counts["deleted"] += 1
+        invalidate_memory_embeddings(self.engine, invalidated_ids)
         return {"ok": True, "indexed": len(sources), **counts}
 
     def _all_sources(self, reader: MemoryCorpusReader) -> tuple[MemorySource, ...]:

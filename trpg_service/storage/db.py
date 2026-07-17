@@ -20,6 +20,7 @@ def unique_id_batches(values: list[str]) -> list[list[str]]:
 
 
 def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:
+    from trpg_service.retrieval.vector import try_load_sqlite_vec
     from trpg_service.storage.content_entries import _bigram_search_text
 
     cursor = dbapi_connection.cursor()
@@ -34,6 +35,7 @@ def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:
         _bigram_search_text,
         deterministic=True,
     )
+    try_load_sqlite_vec(dbapi_connection)
 
 
 def create_sqlite_engine(url: str) -> Engine:

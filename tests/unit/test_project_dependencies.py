@@ -13,6 +13,14 @@ def test_runtime_dependencies_cover_source_engine_bridge():
     assert "referencing" in dependencies
 
 
+def test_runtime_dependency_pins_sqlite_vec_without_numpy():
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = pyproject["project"]["dependencies"]
+
+    assert "sqlite-vec==0.1.9" in dependencies
+    assert not any(dependency.split("=", 1)[0] == "numpy" for dependency in dependencies)
+
+
 def test_setuptools_package_discovery_excludes_runtime_data_dirs():
     pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
 

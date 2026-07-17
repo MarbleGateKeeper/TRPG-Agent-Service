@@ -11,6 +11,7 @@ from trpg_service.retrieval.scopes import (
     RunRetrievalScope,
 )
 from trpg_service.retrieval.search import MemoryHit, MemorySearchService
+from trpg_service.retrieval.vector import MemoryVectorStore
 
 __all__ = [
     "AuthorRetrievalScope",
@@ -20,6 +21,7 @@ __all__ = [
     "MemoryIndexStore",
     "MemorySearchService",
     "MemorySource",
+    "MemoryVectorStore",
     "RetrievalNotFound",
     "RetrievalScopeResolver",
     "RunRetrievalScope",
