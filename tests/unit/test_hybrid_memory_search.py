@@ -92,6 +92,52 @@ def test_vector_only_hit_keeps_the_exact_fts_payload_shape(tmp_path):
     assert asdict(hybrid) == asdict(baseline)
 
 
+def test_vector_only_payload_is_reauthorized_after_ranking(tmp_path, monkeypatch):
+    engine, _artifact_root = _indexed_engine(tmp_path)
+    ids = _entry_ids(engine)
+    target_id = ids["content:vce_overlay_adopted"]
+    vectors = MemoryVectorStore(engine, dimensions=2)
+    assert vectors.initialize() is True
+    assert vectors.upsert(
+        [
+            (
+                entry_id,
+                [1.0, 0.0] if entry_id == target_id else [-1.0, 0.0],
+            )
+            for entry_id in ids.values()
+        ]
+    )
+    search = MemorySearchService(
+        engine,
+        embedding_pipeline=StaticQueryPipeline([1.0, 0.0]),
+    )
+    rank = search._vector_ranking
+
+    def rank_then_move_out_of_scope(predicate, query_vector, limit):
+        ranked = rank(predicate, query_vector, limit)
+        with session_scope(engine) as session:
+            session.get(MemoryEntryRecord, target_id).version_ref = (
+                "cpv_overlay_wrong_latest"
+            )
+        return ranked
+
+    monkeypatch.setattr(search, "_vector_ranking", rank_then_move_out_of_scope)
+
+    query = "qzxvbnm"
+    assert MemorySearchService(engine).search_run_series(
+        "tbl_current",
+        query,
+        limit=1,
+    ) == []
+    hits = search.search_run_series(
+        "tbl_current",
+        query,
+        limit=1,
+    )
+
+    assert hits == []
+
+
 @pytest.mark.parametrize(
     ("scope", "source_key", "lexical_query"),
     [

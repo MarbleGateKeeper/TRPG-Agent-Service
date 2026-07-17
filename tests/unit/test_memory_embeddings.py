@@ -119,6 +119,48 @@ async def test_sync_commits_fts_before_nonblocking_embedding_tail(tmp_path, monk
     assert MemoryVectorStore(engine, dimensions=4).count() == 1
 
 
+async def test_inflight_embedding_for_changed_hash_stays_pending(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stale-tail.db'}")
+    create_tables(engine)
+    gate = asyncio.Event()
+    provider = BlockingEmbeddingProvider(dimensions=4, gate=gate)
+    pipeline = MemoryEmbeddingPipeline(
+        engine,
+        provider,
+        dimensions=4,
+        loop_getter=asyncio.get_running_loop,
+    )
+    sources = [_source("source:changing", "old embedding text")]
+    index = _index_with_sources(
+        engine,
+        tmp_path,
+        monkeypatch,
+        sources,
+        pipeline=pipeline,
+    )
+
+    index.sync()
+    await provider.started.wait()
+    sources[0] = _source("source:changing", "new embedding text")
+
+    report = index.sync()
+    gate.set()
+    await pipeline.wait_idle()
+
+    assert report["updated"] == 1
+    assert MemoryVectorStore(engine, dimensions=4).count() == 0
+    assert pipeline.pending_count() == 1
+
+    index.sync()
+    await pipeline.wait_idle()
+
+    assert MemoryVectorStore(engine, dimensions=4).count() == 1
+    assert pipeline.pending_count() == 0
+
+
 async def test_embedding_tail_is_bounded_and_pays_debt_on_next_sync(tmp_path, monkeypatch):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'bounded-tail.db'}")
     create_tables(engine)

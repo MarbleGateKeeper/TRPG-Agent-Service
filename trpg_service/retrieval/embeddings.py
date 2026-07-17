@@ -298,14 +298,21 @@ class MemoryEmbeddingPipeline:
         for offset in range(0, len(rows), self.batch_size):
             batch = rows[offset : offset + self.batch_size]
             try:
-                vectors = await self.provider.embed([text for _entry_id, text in batch])
+                vectors = await self.provider.embed(
+                    [text for _entry_id, _source_hash, text in batch]
+                )
                 if len(vectors) != len(batch):
                     raise ValueError("embedding_count_mismatch")
                 values = [
-                    (entry_id, vector)
-                    for (entry_id, _text), vector in zip(batch, vectors, strict=True)
+                    (entry_id, source_hash, vector)
+                    for (entry_id, source_hash, _text), vector in zip(
+                        batch,
+                        vectors,
+                        strict=True,
+                    )
                 ]
-                if not self.vector_store.upsert(values):
+                upserted = self.vector_store.upsert_if_current(values)
+                if upserted is None:
                     raise RuntimeError("vector_store_unavailable")
             except Exception as exc:
                 logger.warning(
@@ -315,7 +322,7 @@ class MemoryEmbeddingPipeline:
                     type(exc).__name__,
                 )
                 return
-            embedded += len(batch)
+            embedded += upserted
         logger.info(
             "memory_embedding_sync_complete selected=%s embedded=%s elapsedMs=%s",
             len(rows),
@@ -323,15 +330,18 @@ class MemoryEmbeddingPipeline:
             int((monotonic() - started) * 1000),
         )
 
-    def _pending_rows(self) -> list[tuple[int, str]]:
+    def _pending_rows(self) -> list[tuple[int, str, str]]:
         if not self.available():
             return []
         with self.engine.connect() as connection:
             return [
-                (int(row[0]), str(row[1]))
+                (int(row[0]), str(row[1]), str(row[2]))
                 for row in connection.exec_driver_sql(
                     """
-                    SELECT memory_entries.id, memory_entries.text
+                    SELECT
+                        memory_entries.id,
+                        memory_entries.source_hash,
+                        memory_entries.text
                     FROM memory_entries
                     WHERE memory_entries.id NOT IN (
                       SELECT rowid FROM memory_entry_embeddings

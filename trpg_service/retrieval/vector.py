@@ -134,6 +134,53 @@ class MemoryVectorStore:
         except (DatabaseError, OperationalError):
             return False
 
+    def upsert_if_current(
+        self,
+        values: list[tuple[int, str, list[float]]],
+    ) -> int | None:
+        if not values:
+            return 0
+        if not self.vector_available():
+            return None
+        packed = [
+            (
+                entry_id,
+                source_hash,
+                pack_float32(vector, dimensions=self.dimensions),
+            )
+            for entry_id, source_hash, vector in values
+        ]
+        placeholders = ", ".join("?" for _value in packed)
+        try:
+            with self.engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                current_hashes = {
+                    int(row.id): str(row.source_hash)
+                    for row in connection.exec_driver_sql(
+                        f"SELECT id, source_hash FROM memory_entries "
+                        f"WHERE id IN ({placeholders})",
+                        tuple(entry_id for entry_id, _source_hash, _vector in packed),
+                    )
+                }
+                current = [
+                    (entry_id, vector)
+                    for entry_id, source_hash, vector in packed
+                    if current_hashes.get(entry_id) == source_hash
+                ]
+                for entry_id, vector in current:
+                    connection.exec_driver_sql(
+                        f"DELETE FROM {_VECTOR_TABLE} WHERE rowid = ?",
+                        (entry_id,),
+                    )
+                    connection.exec_driver_sql(
+                        f"INSERT INTO {_VECTOR_TABLE}(rowid, embedding) VALUES (?, ?)",
+                        (entry_id, vector),
+                    )
+                connection.commit()
+            return len(current)
+        except (DatabaseError, OperationalError):
+            return None
+
     def delete(self, entry_ids: list[int]) -> bool:
         return invalidate_memory_embeddings(self.engine, entry_ids)
 

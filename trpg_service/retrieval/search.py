@@ -178,7 +178,8 @@ class MemorySearchService:
             missing_ids = [entry_id for entry_id in fused_ids if entry_id not in by_id]
             if missing_ids:
                 by_id.update(
-                    (int(hit.id), hit) for hit in self._hits_by_ids(missing_ids)
+                    (int(hit.id), hit)
+                    for hit in self._hits_by_ids(predicate, missing_ids)
                 )
             return [by_id[entry_id] for entry_id in fused_ids if entry_id in by_id]
         except Exception:
@@ -268,7 +269,11 @@ class MemorySearchService:
         rows.sort(key=lambda row: (float(row.distance), int(row.rowid)))
         return [int(row.rowid) for row in rows]
 
-    def _hits_by_ids(self, entry_ids: list[int]) -> list[MemoryHit]:
+    def _hits_by_ids(
+        self,
+        predicate: _Predicate,
+        entry_ids: list[int],
+    ) -> list[MemoryHit]:
         if not entry_ids:
             return []
         placeholders = ", ".join("?" for _entry_id in entry_ids)
@@ -287,9 +292,10 @@ class MemorySearchService:
                     entity_ref
                 FROM memory_entries
                 WHERE id IN ({placeholders})
+                  AND ({predicate.sql})
                 ORDER BY id
                 """,
-                tuple(entry_ids),
+                (*entry_ids, *predicate.params),
             )
         return _rows_to_hits(rows)
 

@@ -156,9 +156,12 @@ def _ready_second_table(setup, now):
     return table
 
 
-def test_phase8a_two_table_recall_author_search_and_negative_canaries(
+def _exercise_phase8a_two_table_recall_author_search_and_negative_canaries(
     monkeypatch,
     tmp_path,
+    *,
+    before_recall=None,
+    hybrid=False,
 ):
     monkeypatch.setattr(platform_tables, "NOW", BASE_TIME)
     setup = platform_tables._setup(
@@ -278,6 +281,8 @@ def test_phase8a_two_table_recall_author_search_and_negative_canaries(
     assert setup["host_client"].post(
         f"/platform/api/tables/{second_table.id}/resume"
     ).status_code == 200
+    if before_recall is not None:
+        before_recall(app, setup)
     assert _run_go(app, second_table, setup["host"], "phase8a-second-recall")
 
     assert provider.recall_request is not None
@@ -297,13 +302,20 @@ def test_phase8a_two_table_recall_author_search_and_negative_canaries(
         result["requestId"]: result
         for result in after_recall["toolResults"]
     }
-    assert [
-        hit["versionRef"]
-        for hit in by_request_id["series_fact"]["hits"]
-    ] == [adopted.id]
-    assert SERIES_FACT in by_request_id["series_fact"]["hits"][0]["snippet"]
-    assert by_request_id["series_private_negative"]["hits"] == []
-    assert OLD_TABLE_EVENT in by_request_id["table_old_event"]["hits"][0]["snippet"]
+    series_hits = by_request_id["series_fact"]["hits"]
+    private_hits = by_request_id["series_private_negative"]["hits"]
+    table_hits = by_request_id["table_old_event"]["hits"]
+    if hybrid:
+        assert series_hits[0]["versionRef"] == adopted.id
+        assert PRIVATE_CROSS_TABLE not in {
+            hit["snippet"] for hit in private_hits
+        }
+        assert any(OLD_TABLE_EVENT in hit["snippet"] for hit in table_hits)
+    else:
+        assert [hit["versionRef"] for hit in series_hits] == [adopted.id]
+        assert private_hits == []
+        assert OLD_TABLE_EVENT in table_hits[0]["snippet"]
+    assert SERIES_FACT in series_hits[0]["snippet"]
 
     author_recall = StageAuthorMemoryTools(
         engine=app.state.engine,
@@ -343,3 +355,15 @@ def test_phase8a_two_table_recall_author_search_and_negative_canaries(
     assert setup["outsider_client"].get(
         f"/platform/api/tables/{first_table.id}/record"
     ).status_code == 404
+
+    return {"app": app, "setup": setup, "provider": provider}
+
+
+def test_phase8a_two_table_recall_author_search_and_negative_canaries(
+    monkeypatch,
+    tmp_path,
+):
+    _exercise_phase8a_two_table_recall_author_search_and_negative_canaries(
+        monkeypatch,
+        tmp_path,
+    )
