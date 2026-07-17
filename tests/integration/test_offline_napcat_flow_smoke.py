@@ -1,93 +1,49 @@
-import json
-from pathlib import Path
-from zipfile import ZipFile
-
 from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
-from trpg_service.texts import BUILD_WORKBENCH_OPENED_GROUP
 
 
-def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_path):
+def test_offline_napcat_flow_smoke_runs_platform_lifecycle(tmp_path):
     report = run_offline_napcat_flow(tmp_path)
 
     assert report["ok"] is True
-    assert report["build"]["scenarioBundleId"].startswith("art_")
-    assert report["build"]["source"] == "fixture"
-    assert report["prepare"]["preparedBundleId"].startswith("art_")
-    assert report["prepare"]["source"] == "fixture"
-    assert report["prepare"]["sourceScenarioBundleId"] == report["build"][
-        "scenarioBundleId"
-    ]
-    prepared_path = Path(report["root"]) / "fixtures" / "observatory.artifact-package.zip"
-    with ZipFile(prepared_path) as archive:
-        names = set(archive.namelist())
-        package_document = json.loads(archive.read("package.json").decode("utf-8"))
-    assert "artifact.json" not in names
-    assert "visibility.json" not in names
-    assert "ai-index.json" not in names
-    assert package_document["formatVersion"] == "2.0"
-    assert package_document["manifest"]["capabilities"]["preparedSession"] == {
-        "sessionMemberId": "session.public",
-        "scenarioMemberId": "scenario.carried",
-        "runPublicMemberId": "run.initial-public",
-        "runGmMemberId": "run.initial-gm",
+    assert report["accounts"] == {
+        "hostQqUserId": "200",
+        "playerQqUserId": "201",
+        "autoProvisioned": True,
+        "webLogin": True,
     }
-    members_by_id = {
-        member["id"]: member for member in package_document["members"]
-    }
-    assert members_by_id["run.initial-gm"]["audiences"] == [
-        {"audience": "gm"},
-        {"audience": "service"},
-        {"audience": "audit"},
-    ]
-    assert members_by_id["validation.prepared-session"]["audiences"] == [
-        {"audience": "audit"}
-    ]
-    assert package_document["readProfiles"]["run"]["read"] == [
-        {"ref": "session.public", "inline": "full", "maxTokens": 2500},
-        {"ref": "run.initial-gm", "inline": "full", "maxTokens": 3000},
-        {"ref": "run.initial-public", "inline": "summary"},
-        {"ref": "scenario.carried", "inline": "none"},
-    ]
-    assert report["run"]["settleText"] == "settle turn"
-    assert report["run"]["groupActions"] >= 1
-    assert report["run"]["privateActions"] >= 4
-    assert report["run"]["privateRoutes"] == [
-        {"userId": 200, "message": "Only Lin feels the key warm."},
-        {"userId": 201, "message": "Only Mara hears the second bell."},
-        {"userId": 200, "message": "Both keys turn in the hidden lock."},
-        {"userId": 201, "message": "Both keys turn in the hidden lock."},
-    ]
+    assert report["table"]["tableId"].startswith("tbl_")
+    assert report["table"]["runId"].startswith("run_")
+    assert report["table"]["seatCount"] == 2
+    assert report["table"]["cardSnapshotCount"] == 2
     assert report["run"]["currentRunArtifactId"].startswith("art_")
-    assert report["run"]["promptDiagnostics"]["budgeted"] is True
+    assert report["run"]["groupActions"] >= 1
+    assert report["run"]["privateUserIds"] == [200, 201]
+    assert report["settlement"]["status"] == "completed"
+    assert report["settlement"]["publicLogRef"]
+    assert len(report["settlement"]["privateLogRefs"]) == 2
+    assert report["settlement"]["revealRef"]
+    assert report["settlement"]["decisionNarrative"]
+    assert report["records"]["tableRecordReadable"] is True
+    assert report["records"]["personalRecordReadable"] is True
+    assert report["records"]["authorRecordReadable"] is True
+    assert report["records"]["terminalNodeKind"] == "settled"
+    assert report["records"]["resourceIdsOpaque"] is True
+    assert report["records"]["outsiderGets404"] is True
+    assert report["records"]["safetyCanaryWithheld"] is True
     assert report["checks"] == {
-        "buildScenarioBundleCreated": True,
-        "preparedBundleCreated": True,
+        "hostAutoProvisioned": True,
+        "playerAutoProvisioned": True,
+        "webLogin": True,
+        "tableOpened": True,
+        "invitationDelivered": True,
+        "cardsReady": True,
+        "snapshotsCreated": True,
         "runStarted": True,
-        "naturalLanguageSettle": True,
         "publicAndPrivateDelivery": True,
-        "multiUserPrivateRouting": True,
         "runStatePersisted": True,
-        "runPromptBudgeted": True,
-        "buildWorkbenchEntryDoesNotRouteGroupFollowups": True,
-        "prepareStageSessionRoutesFollowups": True,
-    }
-    assert report["stageSessions"] == {
-        "usesStageSessions": True,
-        "buildTexts": [],
-        "buildWorkbenchGroupAck": (
-            BUILD_WORKBENCH_OPENED_GROUP
-        ),
-        "buildWorkbenchPrivateLinkSent": True,
-        "groupRouteAfterBuildEntry": None,
-        "prepareTexts": [
-            "Use the observatory scenario.",
-            "confirm my private safety line is eye injury.",
-        ],
-        "coauthorPrivateRouteAfterPrepare": None,
-        "groupRouteAfterPrepare": "prepare-world",
-        "privateRouteAfterPrepare": ["500", "prepare-world"],
-        "privatePrepareReply": {
-            "action": "send_private_msg",
-            "params": {"user_id": 200, "message": "private prepare noted"},
-        },
+        "settlementCompleted": True,
+        "settlementRefsReadable": True,
+        "decisionNarrativeRecorded": True,
+        "recordsHallReadable": True,
+        "safetySourceWithheld": True,
     }

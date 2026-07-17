@@ -1067,7 +1067,7 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
     assert private["params"]["user_id"] == 200
 
 
-def test_napcat_smoke_prepared_session_persists_bounded_prompt_diagnostics(tmp_path):
+def test_platform_smoke_persists_bounded_run_prompt_diagnostics(tmp_path):
     root = tmp_path / "smoke"
 
     report = run_offline_napcat_flow(root)
@@ -1079,15 +1079,10 @@ def test_napcat_smoke_prepared_session_persists_bounded_prompt_diagnostics(tmp_p
     primary = next(total for total in totals if total["call"] == "primary")
     assert primary["estimated"] <= diagnostics["budget"]["max_prompt_tokens"]
     assert diagnostics["repair_pass_count"] == 0
-    assert report["run"]["groupActions"] == 2
-    assert report["run"]["privateActions"] == 4
-    assert report["run"]["privateRoutes"] == [
-        {"userId": 200, "message": "Only Lin feels the key warm."},
-        {"userId": 201, "message": "Only Mara hears the second bell."},
-        {"userId": 200, "message": "Both keys turn in the hidden lock."},
-        {"userId": 201, "message": "Both keys turn in the hidden lock."},
-    ]
-    assert report["checks"]["runPromptBudgeted"] is True
+    assert report["run"]["groupActions"] == 1
+    assert report["run"]["privateUserIds"] == [200, 201]
+    assert report["checks"]["publicAndPrivateDelivery"] is True
+    assert report["checks"]["runStatePersisted"] is True
     assert report["ok"] is True
 
 
