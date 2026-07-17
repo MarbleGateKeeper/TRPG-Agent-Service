@@ -1,43 +1,111 @@
+import subprocess
+import time
 from pathlib import Path
 
-from trpg_service.engine_bridge.subprocesses import run_python_script
+from trpg_service.engine_bridge import validate as validate_bridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 
 
-def write_fake_engine(root: Path) -> None:
-    (root / "engine").mkdir(parents=True)
-    (root / "engine" / "validate.py").write_text(
-        "import sys\n"
-        "print('validate called:' + ' '.join(sys.argv[1:]))\n"
-        "sys.exit(0)\n",
-        encoding="utf-8",
-    )
+def _deny_subprocess(*_args, **_kwargs):
+    raise AssertionError("validation bridge must not launch a subprocess")
 
 
-def test_validation_bridge_invokes_source_validate(tmp_path):
-    source = tmp_path / "source"
-    write_fake_engine(source)
+def test_validation_bridge_invokes_vendored_validator_in_process(
+    tmp_path,
+    monkeypatch,
+):
     target = tmp_path / "demo.run.json"
     target.write_text("{}", encoding="utf-8")
+    calls = []
 
-    result = ValidationBridge(source).validate(target)
+    def fake_validate_file(path: Path, schema: str | None = None) -> list[str]:
+        calls.append((path, schema))
+        return []
+
+    monkeypatch.setattr(validate_bridge.engine_validate, "validate_file", fake_validate_file)
+    monkeypatch.setattr(
+        validate_bridge.engine_validate,
+        "_schema_name_for",
+        lambda _path, schema: schema,
+    )
+    monkeypatch.setattr(subprocess, "run", _deny_subprocess)
+
+    result = ValidationBridge().validate(target, schema="run-state")
 
     assert result.ok is True
-    assert "validate called:" in result.stdout
-    assert str(target) in result.stdout
+    assert result.returncode == 0
+    assert result.stdout == f"✓ {target}\n"
+    assert result.stderr == ""
+    assert calls == [(target, "run-state")]
+    assert result.command[-3:] == (str(target), "--schema", "run-state")
 
 
-def test_run_python_script_returns_timeout_result(tmp_path):
-    script = tmp_path / "slow.py"
-    script.write_text(
-        "import time\n"
-        "print('started')\n"
-        "time.sleep(60)\n",
-        encoding="utf-8",
+def test_validation_bridge_preserves_cli_lint_output(tmp_path, monkeypatch):
+    target = tmp_path / "demo.scenario.json"
+    target.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        validate_bridge.engine_validate,
+        "validate_file",
+        lambda _path, _schema=None: [],
+    )
+    monkeypatch.setattr(
+        validate_bridge.engine_validate,
+        "_schema_name_for",
+        lambda _path, _schema: "scenario",
+    )
+    monkeypatch.setattr(
+        validate_bridge.engine_validate,
+        "lint_scenario",
+        lambda _payload: (["[root] invalid"], ["review this"]),
     )
 
-    result = run_python_script(script, [], timeout_sec=0.1)
+    result = ValidationBridge().validate(target)
+
+    assert result.ok is False
+    assert result.returncode == 1
+    assert result.stdout == (
+        f"✗ {target} —— 不合 1 处：\n"
+        "    [root] invalid\n"
+        "    ⚠ review this\n"
+    )
+    assert result.stderr == ""
+
+
+def test_validation_bridge_returns_timeout_result(tmp_path, monkeypatch):
+    target = tmp_path / "slow.json"
+    target.write_text("{}", encoding="utf-8")
+
+    def slow_validate(_path: Path, _schema: str | None = None) -> list[str]:
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(validate_bridge.engine_validate, "validate_file", slow_validate)
+    monkeypatch.setattr(
+        validate_bridge.engine_validate,
+        "_schema_name_for",
+        lambda _path, schema: schema,
+    )
+
+    result = ValidationBridge(timeout_sec=0.01).validate(target)
 
     assert result.ok is False
     assert result.returncode == -1
-    assert "timed out after 0.1 seconds" in result.stderr
+    assert result.stdout == ""
+    assert result.stderr == "python script timed out after 0.01 seconds"
+
+
+def test_validation_bridge_fails_closed_on_exception(tmp_path, monkeypatch):
+    target = tmp_path / "broken.json"
+    target.write_text("{}", encoding="utf-8")
+
+    def broken_validate(_path: Path, _schema: str | None = None) -> list[str]:
+        raise RuntimeError("validator exploded")
+
+    monkeypatch.setattr(validate_bridge.engine_validate, "validate_file", broken_validate)
+
+    result = ValidationBridge().validate(target)
+
+    assert result.ok is False
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "in-process validation failed: RuntimeError('validator exploded')"

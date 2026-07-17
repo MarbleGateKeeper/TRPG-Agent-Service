@@ -1,6 +1,6 @@
 import json
 
-from trpg_service.engine_bridge.subprocesses import CommandResult
+from trpg_service.engine_bridge.validate import CommandResult
 from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 
 
