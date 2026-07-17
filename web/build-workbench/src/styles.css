@@ -278,6 +278,7 @@ button {
 
 .platform-workspace-header,
 .platform-import-card,
+.platform-memory-search,
 .platform-work-card,
 .platform-grants,
 .platform-versions {
@@ -333,6 +334,86 @@ button {
 
 .platform-import-card > * {
   min-width: 0;
+}
+
+.platform-memory-search {
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-4);
+}
+
+.platform-memory-search > header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.platform-memory-search h2,
+.platform-memory-search p {
+  margin: 0;
+}
+
+.platform-memory-search h2 {
+  font-family: var(--font-doc);
+}
+
+.platform-memory-search > header p,
+.platform-memory-results > p,
+.platform-memory-result-list small {
+  color: var(--ink-soft);
+}
+
+.platform-memory-search > form {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.7fr) minmax(16rem, 1.3fr) auto;
+  align-items: end;
+  gap: var(--sp-3);
+}
+
+.platform-memory-search > form > * {
+  min-width: 0;
+}
+
+.platform-memory-results,
+.platform-memory-result-list {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.platform-memory-result-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+}
+
+.platform-memory-result-list article {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-2);
+  min-width: 0;
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-inset);
+  padding: var(--sp-3);
+}
+
+.platform-memory-result-list article > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.platform-memory-result-list article > p,
+.platform-memory-result-list article > header > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.platform-memory-result-list a {
+  width: fit-content;
+  text-decoration: none;
 }
 
 .platform-work-groups {
@@ -531,6 +612,7 @@ button {
   }
 
   .platform-import-card,
+  .platform-memory-search > form,
   .platform-workspace-header {
     grid-template-columns: 1fr;
   }

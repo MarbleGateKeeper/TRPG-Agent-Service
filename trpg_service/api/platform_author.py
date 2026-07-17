@@ -13,6 +13,13 @@ from trpg_service.library.derive import PackageDeriveError
 from trpg_service.library.evolution import EvolutionError
 from trpg_service.library.imports import LibraryImportError
 from trpg_service.library.service import LibraryError
+from trpg_service.retrieval import (
+    MemoryHit,
+    MemoryIndexStore,
+    MemorySearchService,
+    RetrievalNotFound,
+    RetrievalScopeResolver,
+)
 from trpg_service.storage.models import (
     AccountRecord,
     AchievementDefinitionRecord,
@@ -298,6 +305,29 @@ def _evolution_proposal_payload(request: Request, record: EvolutionProposalRecor
         "decidedByAccountId": record.decided_by_account_id,
         "createdAt": record.created_at.isoformat(),
         "decidedAt": record.decided_at.isoformat() if record.decided_at else None,
+    }
+
+
+def _author_memory_hit_payload(request: Request, hit: MemoryHit) -> dict:
+    entity_ref = dict(hit.entity_ref)
+    if hit.version_ref is not None:
+        scenario_version = request.app.state.scenario_store.get_version(hit.version_ref)
+        if scenario_version is not None:
+            entity_ref.setdefault("scenarioId", scenario_version.scenario_id)
+        package_version = request.app.state.content_package_store.get_version(hit.version_ref)
+        if package_version is not None:
+            entity_ref.setdefault("packageId", package_version.package_id)
+    return {
+        "id": hit.id,
+        "kind": hit.kind,
+        "snippet": hit.snippet,
+        "source": {
+            "seriesId": hit.series_id,
+            "tableId": hit.table_id,
+            "seatId": hit.seat_id,
+        },
+        "versionRef": hit.version_ref,
+        "entityRef": entity_ref,
     }
 
 
@@ -603,6 +633,56 @@ def list_works(request: Request, account: PlatformAccount):
             }
             for record in works.scenarios
         ],
+    }
+
+
+@router.get("/series/{series_id}/memory-search")
+def search_author_memory(
+    series_id: str,
+    request: Request,
+    account: PlatformAccount,
+    query: str = Query(min_length=1, max_length=500),
+    limit: int = Query(default=20, ge=1, le=50),
+):
+    try:
+        RetrievalScopeResolver(request.app.state.engine).for_author(
+            account.id,
+            series_id,
+        )
+    except RetrievalNotFound as error:
+        raise HTTPException(status_code=404, detail="not_found") from error
+
+    degraded = False
+    try:
+        MemoryIndexStore(
+            request.app.state.engine,
+            request.app.state.settings.trpg_artifact_root,
+        ).rebuild()
+    except Exception:
+        degraded = True
+
+    search = MemorySearchService(request.app.state.engine)
+    if not degraded and not search.index_available():
+        degraded = True
+    hits = (
+        []
+        if degraded
+        else search.search_author(
+            account.id,
+            series_id,
+            query,
+            limit=limit + 1,
+        )
+    )
+    return {
+        "seriesId": series_id,
+        "query": query.strip(),
+        "hits": [
+            _author_memory_hit_payload(request, hit)
+            for hit in hits[:limit]
+        ],
+        "truncated": len(hits) > limit,
+        "degraded": degraded,
     }
 
 

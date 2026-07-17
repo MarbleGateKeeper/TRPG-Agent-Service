@@ -34,12 +34,26 @@ test("platform author client covers works management and targeted workbench sess
     "adoptEvolutionProposal",
     "downgradeEvolutionProposal",
     "archiveEvolutionProposal",
+    "memorySearch",
   ]) {
     assert.match(apiSource, new RegExp(`function ${operation}`));
   }
   assert.match(apiSource, /PlatformAuthError/);
   assert.match(apiSource, /credentials:\s*"include"/);
   assert.doesNotMatch(apiSource, HARDCODED_CJK);
+});
+
+test("WorksPage exposes scoped author memory search states and entity navigation", () => {
+  assert.match(worksSource, /platformAuthor\.memorySearch/);
+  assert.match(worksSource, /memorySeriesId/);
+  assert.match(worksSource, /memoryQuery/);
+  assert.match(worksSource, /memorySearching/);
+  assert.match(worksSource, /memorySearchError/);
+  assert.match(worksSource, /memoryTargetHref/);
+  assert.match(worksSource, /platform-memory-search/);
+  assert.match(apiSource, /\/series\/\$\{encodeURIComponent\(seriesId\)\}\/memory-search/);
+  assert.match(apiSource, /new URLSearchParams/);
+  assert.doesNotMatch(worksSource, HARDCODED_CJK);
 });
 
 test("WorksPage migrates lost sessions to logout and App exposes creator navigation", () => {
@@ -67,6 +81,13 @@ test("works copy is centralized", () => {
     "actionFailed",
     "importTooLarge",
     "importInvalid",
+    "memoryTitle",
+    "memoryQueryLabel",
+    "memorySearchAction",
+    "memorySearching",
+    "memoryEmpty",
+    "memorySearchFailed",
+    "memoryOpenSource",
   ]) {
     assert.match(copySource, new RegExp(`${key}:`));
   }
