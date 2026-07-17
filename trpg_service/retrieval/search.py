@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DatabaseError, OperationalError
@@ -12,6 +13,11 @@ from trpg_service.retrieval.scopes import (
     RunRetrievalScope,
 )
 from trpg_service.storage.content_entries import _fts_query
+
+if TYPE_CHECKING:
+    from trpg_service.retrieval.embeddings import MemoryEmbeddingPipeline
+
+_RRF_K = 60
 
 _AUTHOR_KINDS = (
     "content",
@@ -58,9 +64,15 @@ class _Predicate:
 
 
 class MemorySearchService:
-    def __init__(self, engine: Engine):
+    def __init__(
+        self,
+        engine: Engine,
+        embedding_pipeline: MemoryEmbeddingPipeline | None = None,
+    ):
         self.engine = engine
+        self.embedding_pipeline = embedding_pipeline
         self.last_query_sql = ""
+        self.last_vector_query_sql = ""
 
     def index_available(self) -> bool:
         try:
@@ -145,6 +157,39 @@ class MemorySearchService:
         normalized = query.strip()
         if not normalized or limit <= 0:
             return []
+        self.last_vector_query_sql = ""
+        fts_hits = self._fts_search(predicate, normalized, limit)
+        if self.embedding_pipeline is None:
+            return fts_hits
+        try:
+            if not self.embedding_pipeline.available():
+                return fts_hits
+            query_vector = self.embedding_pipeline.embed_query_from_sync_context(
+                normalized
+            )
+            if query_vector is None:
+                return fts_hits
+            vector_ids = self._vector_ranking(predicate, query_vector, limit)
+            if not vector_ids:
+                return fts_hits
+            fts_ids = [int(hit.id) for hit in fts_hits]
+            fused_ids = _rrf_fuse(fts_ids, vector_ids, limit=limit)
+            by_id = {int(hit.id): hit for hit in fts_hits}
+            missing_ids = [entry_id for entry_id in fused_ids if entry_id not in by_id]
+            if missing_ids:
+                by_id.update(
+                    (int(hit.id), hit) for hit in self._hits_by_ids(missing_ids)
+                )
+            return [by_id[entry_id] for entry_id in fused_ids if entry_id in by_id]
+        except Exception:
+            return fts_hits
+
+    def _fts_search(
+        self,
+        predicate: _Predicate,
+        normalized: str,
+        limit: int,
+    ) -> list[MemoryHit]:
         try:
             with self.engine.connect() as connection:
                 definition = connection.exec_driver_sql(
@@ -188,22 +233,65 @@ class MemorySearchService:
                 )
         except (DatabaseError, OperationalError):
             return []
-        return [
-            MemoryHit(
-                id=str(row.id),
-                source_id=str(row.source_key),
-                kind=str(row.kind),
-                snippet=str(row.snippet),
-                series_id=str(row.series_id) if row.series_id is not None else None,
-                table_id=str(row.table_id) if row.table_id is not None else None,
-                seat_id=str(row.seat_id) if row.seat_id is not None else None,
-                version_ref=(
-                    str(row.version_ref) if row.version_ref is not None else None
-                ),
-                entity_ref=_json_object(row.entity_ref),
+        return _rows_to_hits(rows)
+
+    def _vector_ranking(
+        self,
+        predicate: _Predicate,
+        query_vector: list[float],
+        limit: int,
+    ) -> list[int]:
+        from trpg_service.retrieval.vector import pack_float32
+
+        sql = f"""
+            WITH authorized(id) AS MATERIALIZED (
+                SELECT id
+                FROM memory_entries
+                WHERE {predicate.sql}
             )
-            for row in rows
-        ]
+            SELECT rowid, distance
+            FROM memory_entry_embeddings
+            WHERE embedding MATCH ?
+              AND k = ?
+              AND rowid IN (SELECT id FROM authorized)
+            ORDER BY distance
+        """
+        self.last_vector_query_sql = sql
+        packed = pack_float32(query_vector, dimensions=len(query_vector))
+        with self.engine.connect() as connection:
+            rows = list(
+                connection.exec_driver_sql(
+                    sql,
+                    (*predicate.params, packed, limit),
+                )
+            )
+        rows.sort(key=lambda row: (float(row.distance), int(row.rowid)))
+        return [int(row.rowid) for row in rows]
+
+    def _hits_by_ids(self, entry_ids: list[int]) -> list[MemoryHit]:
+        if not entry_ids:
+            return []
+        placeholders = ", ".join("?" for _entry_id in entry_ids)
+        with self.engine.connect() as connection:
+            rows = connection.exec_driver_sql(
+                f"""
+                SELECT
+                    id,
+                    source_key,
+                    kind,
+                    substr(text, 1, 240) AS snippet,
+                    series_id,
+                    table_id,
+                    seat_id,
+                    version_ref,
+                    entity_ref
+                FROM memory_entries
+                WHERE id IN ({placeholders})
+                ORDER BY id
+                """,
+                tuple(entry_ids),
+            )
+        return _rows_to_hits(rows)
 
 
 def _author_predicate(scope: AuthorRetrievalScope) -> _Predicate:
@@ -273,3 +361,39 @@ def _json_object(value) -> dict:
     except ValueError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _rows_to_hits(rows) -> list[MemoryHit]:
+    return [
+        MemoryHit(
+            id=str(row.id),
+            source_id=str(row.source_key),
+            kind=str(row.kind),
+            snippet=str(row.snippet),
+            series_id=str(row.series_id) if row.series_id is not None else None,
+            table_id=str(row.table_id) if row.table_id is not None else None,
+            seat_id=str(row.seat_id) if row.seat_id is not None else None,
+            version_ref=str(row.version_ref) if row.version_ref is not None else None,
+            entity_ref=_json_object(row.entity_ref),
+        )
+        for row in rows
+    ]
+
+
+def _rrf_fuse(
+    fts_ids: list[int],
+    vector_ids: list[int],
+    *,
+    limit: int,
+) -> list[int]:
+    scores: dict[int, float] = {}
+    for ranking in (fts_ids, vector_ids):
+        for rank, entry_id in enumerate(ranking, start=1):
+            scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (_RRF_K + rank)
+    return [
+        entry_id
+        for entry_id, _score in sorted(
+            scores.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:limit]
+    ]

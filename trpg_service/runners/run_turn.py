@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from collections.abc import Callable
@@ -311,7 +312,8 @@ class RunTurnRunner:
                 model_tool_calls=response.tool_calls,
             ):
                 break
-            new_tool_results = run_tool_requests(
+            new_tool_results = await asyncio.to_thread(
+                run_tool_requests,
                 response.text,
                 material_reader=self.material_reader,
                 web_searcher=self.web_searcher,

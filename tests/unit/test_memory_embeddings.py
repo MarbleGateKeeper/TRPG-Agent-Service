@@ -184,6 +184,70 @@ async def test_sync_from_worker_thread_schedules_embeddings_on_main_loop(
     assert MemoryVectorStore(engine, dimensions=4).count() == 1
 
 
+async def test_query_embedding_bridges_from_worker_to_main_loop(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'query-bridge.db'}")
+    create_tables(engine)
+    main_loop = asyncio.get_running_loop()
+    provider = RecordingEmbeddingProvider(dimensions=4)
+    pipeline = MemoryEmbeddingPipeline(
+        engine,
+        provider,
+        dimensions=4,
+        loop_getter=lambda: main_loop,
+    )
+
+    vector = await asyncio.to_thread(
+        pipeline.embed_query_from_sync_context,
+        "query sent from worker",
+    )
+
+    assert vector == [1.0, 0.0, 0.0, 0.0]
+    assert provider.batches == [["query sent from worker"]]
+
+
+async def test_fake_query_embedding_is_safe_on_the_current_event_loop(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'fake-query.db'}")
+    create_tables(engine)
+    provider = FakeEmbeddingProvider(dimensions=4)
+    pipeline = MemoryEmbeddingPipeline(
+        engine,
+        provider,
+        dimensions=4,
+        loop_getter=asyncio.get_running_loop,
+    )
+
+    vector = pipeline.embed_query_from_sync_context("deterministic query")
+
+    assert vector == (await provider.embed(["deterministic query"]))[0]
+
+
+async def test_query_embedding_failure_log_does_not_include_query(
+    tmp_path,
+    caplog,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'query-redaction.db'}")
+    create_tables(engine)
+    main_loop = asyncio.get_running_loop()
+    provider = QueryEchoFailureProvider(dimensions=4)
+    pipeline = MemoryEmbeddingPipeline(
+        engine,
+        provider,
+        dimensions=4,
+        loop_getter=lambda: main_loop,
+    )
+    secret_query = "PRIVATE_QUERY_CANARY"
+
+    with caplog.at_level(logging.WARNING, logger="trpg_service.retrieval.embeddings"):
+        vector = await asyncio.to_thread(
+            pipeline.embed_query_from_sync_context,
+            secret_query,
+        )
+
+    assert vector is None
+    assert secret_query not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
 async def test_provider_failure_keeps_fts_and_debt_for_next_sync(
     tmp_path,
     monkeypatch,
@@ -301,6 +365,11 @@ class FailingOnceEmbeddingProvider(RecordingEmbeddingProvider):
         if self.calls == 1:
             raise RuntimeError("provider echoed RETRY_PRIVATE_TEXT")
         return await super().embed(texts)
+
+
+class QueryEchoFailureProvider(RecordingEmbeddingProvider):
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        raise RuntimeError(f"provider echoed {texts[0]}")
 
 
 class ExplodingPipeline:

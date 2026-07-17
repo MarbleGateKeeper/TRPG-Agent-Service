@@ -59,7 +59,14 @@ class StageAuthorMemoryTools(ToolDefinitionProviderMixin):
             return _failure("series_not_found", normalized)
         if not targets:
             return _success(normalized, [], [], truncated=False)
-        search = MemorySearchService(self.engine)
+        search = (
+            MemorySearchService(self.engine)
+            if self.embedding_pipeline is None
+            else MemorySearchService(
+                self.engine,
+                embedding_pipeline=self.embedding_pipeline,
+            )
+        )
         try:
             if self.refresh_index:
                 index = (

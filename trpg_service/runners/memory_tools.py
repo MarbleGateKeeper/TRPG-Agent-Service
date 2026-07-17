@@ -116,7 +116,14 @@ class RunMemoryRecallService:
                 normalized_query[:_MAX_QUERY_CHARS],
                 "invalid_memory_query",
             )
-        search = MemorySearchService(self.engine)
+        search = (
+            MemorySearchService(self.engine)
+            if self.embedding_pipeline is None
+            else MemorySearchService(
+                self.engine,
+                embedding_pipeline=self.embedding_pipeline,
+            )
+        )
         try:
             if self.refresh_index:
                 index = (

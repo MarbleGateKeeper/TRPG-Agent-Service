@@ -48,7 +48,10 @@ class FakeEmbeddingProvider:
         self.dimensions = dimensions
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        return [_hash_projection(text, self.dimensions) for text in texts]
+        return [self.embed_sync(text) for text in texts]
+
+    def embed_sync(self, text: str) -> list[float]:
+        return _hash_projection(text, self.dimensions)
 
     async def aclose(self) -> None:
         return None
@@ -152,6 +155,7 @@ class MemoryEmbeddingPipeline:
         loop_getter: Callable[[], asyncio.AbstractEventLoop | None] | None = None,
         batch_size: int = _DEFAULT_BATCH_SIZE,
         max_rows_per_sync: int = _DEFAULT_MAX_ROWS_PER_SYNC,
+        query_timeout_sec: float | None = None,
     ):
         _validate_dimensions(dimensions)
         if provider.dimensions != dimensions:
@@ -164,6 +168,11 @@ class MemoryEmbeddingPipeline:
         self.loop_getter = loop_getter
         self.batch_size = batch_size
         self.max_rows_per_sync = max_rows_per_sync
+        self.query_timeout_sec = (
+            float(query_timeout_sec)
+            if query_timeout_sec is not None and query_timeout_sec > 0
+            else _provider_query_timeout(provider)
+        )
         self.vector_store = MemoryVectorStore(engine, dimensions)
         self._initialized = self.vector_store.initialize()
         self._state_lock = threading.Lock()
@@ -219,6 +228,47 @@ class MemoryEmbeddingPipeline:
             return max(0, total - self.vector_store.count())
         except Exception:
             return 0
+
+    def embed_query_from_sync_context(self, query: str) -> list[float] | None:
+        if not query or not self.available():
+            return None
+        sync_embed = getattr(self.provider, "embed_sync", None)
+        if callable(sync_embed):
+            try:
+                return _validated_vector(sync_embed(query), self.dimensions)
+            except Exception as exc:
+                _log_query_failure(exc)
+                return None
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        try:
+            target_loop = (
+                self.loop_getter() if self.loop_getter is not None else current_loop
+            )
+        except Exception as exc:
+            _log_query_failure(exc)
+            return None
+        if (
+            target_loop is None
+            or not target_loop.is_running()
+            or current_loop is target_loop
+        ):
+            return None
+        future = asyncio.run_coroutine_threadsafe(
+            self.provider.embed([query]),
+            target_loop,
+        )
+        try:
+            vectors = future.result(timeout=self.query_timeout_sec)
+            if len(vectors) != 1:
+                raise ValueError("embedding_count_mismatch")
+            return _validated_vector(vectors[0], self.dimensions)
+        except Exception as exc:
+            future.cancel()
+            _log_query_failure(exc)
+            return None
 
     async def aclose(self) -> None:
         with self._state_lock:
@@ -381,6 +431,34 @@ def _response_vectors(payload, expected: int, dimensions: int) -> list[list[floa
 
 def _retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
+
+
+def _validated_vector(vector, dimensions: int) -> list[float]:
+    if not isinstance(vector, list):
+        raise ValueError("embedding_vector_invalid")
+    pack_float32(vector, dimensions=dimensions)
+    return [float(value) for value in vector]
+
+
+def _provider_query_timeout(provider: EmbeddingProvider) -> float:
+    timeout = getattr(provider, "timeout_sec", 30.0)
+    delays = getattr(provider, "retry_delays_sec", ())
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = 30.0
+    if not isinstance(delays, tuple):
+        delays = ()
+    return float(timeout) * (len(delays) + 1) + sum(
+        float(delay)
+        for delay in delays
+        if isinstance(delay, (int, float)) and not isinstance(delay, bool) and delay >= 0
+    )
+
+
+def _log_query_failure(exc: Exception) -> None:
+    logger.warning(
+        "memory_embedding_query_failed errorType=%s",
+        type(exc).__name__,
+    )
 
 
 def _validate_dimensions(dimensions: int) -> None:
