@@ -623,6 +623,30 @@ class VersionContentEntryRecord(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class MemoryEntryRecord(Base):
+    __tablename__ = "memory_entries"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    series_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    table_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    seat_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    owner_account_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+    visibility_state: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    version_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    entity_ref: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    member_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_ordinal: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
 class CanonNodeRecord(Base):
     __tablename__ = "canon_nodes"
 

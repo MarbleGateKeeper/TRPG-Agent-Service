@@ -3,17 +3,22 @@ from trpg_service.retrieval.corpus import (
     MemoryCorpusReader,
     MemorySource,
 )
+from trpg_service.retrieval.index import MemoryIndexStore
 from trpg_service.retrieval.scopes import (
     AuthorRetrievalScope,
     RetrievalNotFound,
     RetrievalScopeResolver,
     RunRetrievalScope,
 )
+from trpg_service.retrieval.search import MemoryHit, MemorySearchService
 
 __all__ = [
     "AuthorRetrievalScope",
     "MemoryCorpus",
     "MemoryCorpusReader",
+    "MemoryHit",
+    "MemoryIndexStore",
+    "MemorySearchService",
     "MemorySource",
     "RetrievalNotFound",
     "RetrievalScopeResolver",

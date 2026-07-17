@@ -2,27 +2,38 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
+from zipfile import BadZipFile
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifact_packages.addressing import run_state_member_id
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.retrieval.scopes import (
     AuthorRetrievalScope,
     RetrievalScopeResolver,
     RunRetrievalScope,
 )
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
+    AccountRecord,
+    ArtifactRecord,
     CanonNodeRecord,
     CardNodeRecord,
     CharacterCardRecord,
     ContentEntryRecord,
     PlayTableRecord,
+    PlayTableRunRecord,
     PlayTableSeatRecord,
     PlayTableSettlementDecisionRecord,
     PlayTableSettlementRecord,
+    RunRecord,
     ScenarioRecord,
     ScenarioVersionRecord,
+    SeatBindingRecord,
     SeriesRecord,
     VersionContentEntryRecord,
 )
@@ -45,6 +56,10 @@ class MemorySource:
     visibility_state: dict
     version_ref: str | None
     entity_ref: dict
+    artifact_id: str | None = None
+    member_id: str | None = None
+    source_seq: int | None = None
+    source_ordinal: int | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,7 @@ class MemoryCorpus:
 @dataclass(frozen=True)
 class MemoryCorpusReader:
     engine: Engine
+    artifact_root: Path | None = None
 
     def for_author(self, account_id: str, series_id: str) -> MemoryCorpus:
         scope = RetrievalScopeResolver(self.engine).for_author(account_id, series_id)
@@ -87,6 +103,7 @@ class MemoryCorpusReader:
             sources = [
                 *_table_narrative_sources(session, scope),
                 *_ending_sources(session, scope, frozenset({scope.table_id})),
+                *_run_log_sources(session, scope, self.artifact_root),
             ]
         return MemoryCorpus(scope=scope, sources=_sorted_sources(sources))
 
@@ -140,7 +157,7 @@ def _content_sources(session, scope) -> list[MemorySource]:
             kind="content",
             text=row.search_text or "",
             series_id=scope.series_id,
-            table_id=scope.table_id if isinstance(scope, RunRetrievalScope) else None,
+            table_id=None,
             seat_id=None,
             owner_account_id=scope.owner_account_id,
             visibility_state={"audience": list(row.audience)},
@@ -511,6 +528,231 @@ def _table_narrative_sources(
         for seat_id, narrative, departure_kind in departures
     )
     return sources
+
+
+def _run_log_sources(
+    session,
+    scope: RunRetrievalScope,
+    artifact_root: Path | None,
+) -> list[MemorySource]:
+    if artifact_root is None:
+        return []
+    row = session.execute(
+        select(PlayTableRunRecord, RunRecord, ArtifactRecord)
+        .join(RunRecord, RunRecord.id == PlayTableRunRecord.run_id)
+        .join(ArtifactRecord, ArtifactRecord.id == RunRecord.current_run_artifact_id)
+        .where(PlayTableRunRecord.play_table_id == scope.table_id)
+    ).one_or_none()
+    if row is None:
+        return []
+    link, run, artifact = row
+    try:
+        reader = ArtifactPackageReader(artifact_abs_path(artifact, artifact_root))
+        manifest = reader.manifest()
+        public_member_id = run_state_member_id(
+            manifest.capabilities,
+            "session_log",
+        )
+        audience = AudienceContext(roles=frozenset({"service"}))
+        public_value = reader.read_member(public_member_id, audience).json
+        public_log = public_value if isinstance(public_value, list) else []
+        members = reader.all_members()
+        private_values = []
+        for member in members:
+            if member.role != "run-seat-private-log":
+                continue
+            runtime_seat_key = _runtime_seat_key(member.path)
+            if runtime_seat_key is None:
+                continue
+            value = reader.read_member(member.id, audience).json
+            if isinstance(value, list):
+                private_values.append((runtime_seat_key, member.id, value))
+    except (
+        ArtifactPackageError,
+        BadZipFile,
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ):
+        return []
+    seat_ids = _platform_seat_ids_by_runtime_key(
+        session,
+        scope.table_id,
+        link.table_id,
+        run.id,
+    )
+    sources = _public_log_sources(
+        scope,
+        artifact.id,
+        public_member_id,
+        public_log,
+    )
+    for runtime_seat_key, member_id, values in private_values:
+        platform_seat_id = seat_ids.get(runtime_seat_key)
+        if platform_seat_id is None:
+            continue
+        sources.extend(
+            _private_log_sources(
+                scope,
+                artifact.id,
+                member_id,
+                runtime_seat_key,
+                platform_seat_id,
+                values,
+            )
+        )
+    return sources
+
+
+def _public_log_sources(
+    scope: RunRetrievalScope,
+    artifact_id: str,
+    member_id: str,
+    values: list,
+) -> list[MemorySource]:
+    sources = []
+    for ordinal, value in enumerate(values):
+        if not isinstance(value, dict):
+            continue
+        sequence = _sequence_number(value.get("seq"), ordinal)
+        text = _public_log_text(value)
+        if not text:
+            continue
+        sources.append(
+            MemorySource(
+                source_id=f"run-public:{artifact_id}:{member_id}:{sequence}",
+                kind="run-public",
+                text=text,
+                series_id=scope.series_id,
+                table_id=scope.table_id,
+                seat_id=None,
+                owner_account_id=scope.owner_account_id,
+                visibility_state={"audience": "public", "gmTrust": True},
+                version_ref=scope.scenario_version_id,
+                entity_ref={
+                    "artifactId": artifact_id,
+                    "memberId": member_id,
+                    "seq": sequence,
+                },
+                artifact_id=artifact_id,
+                member_id=member_id,
+                source_seq=sequence,
+                source_ordinal=ordinal,
+            )
+        )
+    return sources
+
+
+def _private_log_sources(
+    scope: RunRetrievalScope,
+    artifact_id: str,
+    member_id: str,
+    runtime_seat_key: str,
+    platform_seat_id: str,
+    values: list,
+) -> list[MemorySource]:
+    sources = []
+    for ordinal, value in enumerate(values):
+        if not isinstance(value, dict):
+            continue
+        note = value.get("note")
+        if not isinstance(note, str) or not note.strip():
+            continue
+        sequence = _sequence_number(value.get("seq"), ordinal)
+        sources.append(
+            MemorySource(
+                source_id=(
+                    f"run-private:{artifact_id}:{member_id}:{sequence}:{ordinal}"
+                ),
+                kind="run-private",
+                text=note.strip(),
+                series_id=scope.series_id,
+                table_id=scope.table_id,
+                seat_id=platform_seat_id,
+                owner_account_id=scope.owner_account_id,
+                visibility_state={
+                    "audience": "gm",
+                    "gmTrust": True,
+                    "runtimeSeatKey": runtime_seat_key,
+                },
+                version_ref=scope.scenario_version_id,
+                entity_ref={
+                    "artifactId": artifact_id,
+                    "memberId": member_id,
+                    "seq": sequence,
+                    "ordinal": ordinal,
+                    "seatId": platform_seat_id,
+                },
+                artifact_id=artifact_id,
+                member_id=member_id,
+                source_seq=sequence,
+                source_ordinal=ordinal,
+            )
+        )
+    return sources
+
+
+def _platform_seat_ids_by_runtime_key(
+    session,
+    play_table_id: str,
+    runtime_table_id: str,
+    run_id: str,
+) -> dict[str, str]:
+    return {
+        runtime_seat_key: platform_seat_id
+        for runtime_seat_key, platform_seat_id in session.execute(
+            select(SeatBindingRecord.seat_key, PlayTableSeatRecord.id)
+            .join(
+                AccountRecord,
+                AccountRecord.qq_user_id == SeatBindingRecord.user_id,
+            )
+            .join(
+                PlayTableSeatRecord,
+                and_(
+                    PlayTableSeatRecord.player_account_id == AccountRecord.id,
+                    PlayTableSeatRecord.table_id == play_table_id,
+                ),
+            )
+            .where(
+                SeatBindingRecord.platform == "napcat",
+                SeatBindingRecord.table_id == runtime_table_id,
+                SeatBindingRecord.run_id == run_id,
+                SeatBindingRecord.status == "active",
+            )
+        )
+    }
+
+
+def _public_log_text(value: dict) -> str:
+    parts = []
+    recap = value.get("recap")
+    if isinstance(recap, str) and recap.strip():
+        parts.append(recap.strip())
+    for key in ("messages", "outputs"):
+        items = value.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            text = item.get("text") if isinstance(item, dict) else None
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+    return "\n".join(parts)
+
+
+def _runtime_seat_key(path: str) -> str | None:
+    prefix = "private/seat-"
+    suffix = "-log.json"
+    if not path.startswith(prefix) or not path.endswith(suffix):
+        return None
+    value = path.removeprefix(prefix).removesuffix(suffix)
+    return value or None
+
+
+def _sequence_number(value, ordinal: int) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return ordinal + 1
 
 
 def _joined_text(*values) -> str:

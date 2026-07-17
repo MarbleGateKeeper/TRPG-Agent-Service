@@ -51,9 +51,11 @@ def create_sqlite_engine(url: str) -> Engine:
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
     _ensure_nullable_columns(engine)
+    from trpg_service.retrieval.index import initialize_memory_entry_search
     from trpg_service.storage.content_entries import initialize_content_entry_search
 
     initialize_content_entry_search(engine)
+    initialize_memory_entry_search(engine)
 
 
 def _ensure_nullable_columns(engine: Engine) -> None:
