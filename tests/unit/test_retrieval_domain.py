@@ -651,6 +651,7 @@ def test_corpus_queries_do_not_read_forbidden_source_columns(tmp_path):
         if statement.lstrip().casefold().startswith("select")
     )
     for forbidden_column in (
+        "card_nodes.sheet",
         "character_cards.sheet",
         "content_entries.payload_blob",
         "content_entries.payload_json",

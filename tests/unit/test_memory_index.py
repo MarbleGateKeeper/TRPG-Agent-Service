@@ -196,6 +196,8 @@ def test_search_materializes_authorized_candidates_before_fts(tmp_path):
         hit.source_id
         for hit in search.search_run_table("tbl_current", PRIVATE_LOG_CANARY)
     ] == ["run-private:art_memory_run:run.private-seat-s1.log:1:0"]
+    assert search.search_author("acct_owner", "ser_main", PRIVATE_LOG_CANARY) == []
+    assert search.search_run_series("tbl_current", PRIVATE_LOG_CANARY) == []
 
     assert "AS MATERIALIZED" in search.last_query_sql.upper()
     assert search.last_query_sql.upper().index("AS MATERIALIZED") < (

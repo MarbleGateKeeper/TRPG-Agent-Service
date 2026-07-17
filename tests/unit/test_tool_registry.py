@@ -49,6 +49,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
             "import_bundle_as_draft",
             "list_patch_proposals",
             "map_patch_proposal",
+            "recall_author_memory",
             "read_draft_section",
             "save_draft_section",
             "save_background_package_draft",
@@ -76,6 +77,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
 EXPECTED_SCHEMA_TOOLS = {
     "map_patch_proposal",
     "read_stage_reference",
+    "recall_author_memory",
     "read_draft_section",
     "save_draft_version",
     "save_draft_section",

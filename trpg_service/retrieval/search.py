@@ -235,13 +235,15 @@ def _run_series_predicate(scope: RunRetrievalScope) -> _Predicate:
         sql, values = _in_values("version_ref", scope.canon_node_ids)
         clauses.append(f"(kind = 'canon' AND {sql})")
         params.extend(values)
-    if scope.prior_table_ids:
+    if scope.prior_table_ids and scope.series_id is not None:
         kind_sql, kind_values = _in_values("kind", _RUN_SERIES_TABLE_KINDS)
         table_sql, table_values = _in_values(
             "table_id",
             tuple(sorted(scope.prior_table_ids)),
         )
-        clauses.append(f"({kind_sql} AND {table_sql})")
+        # series_id 冗余护栏:即使索引行的 table 归属写错,也不越出本系列。
+        clauses.append(f"(series_id = ? AND {kind_sql} AND {table_sql})")
+        params.append(scope.series_id)
         params.extend(kind_values)
         params.extend(table_values)
     return _Predicate(sql=" OR ".join(clauses) or "0", params=tuple(params))
