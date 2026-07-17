@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
 from tests.unit.test_retrieval_domain import (
@@ -25,7 +25,7 @@ from trpg_service.artifact_packages.models import (
     PackageStage,
 )
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
-from trpg_service.retrieval import MemoryIndexStore, MemorySearchService
+from trpg_service.retrieval import MemoryIndexStore, MemorySearchService, MemorySource
 from trpg_service.retrieval import index as memory_index
 from trpg_service.storage.content_entries import _fts_query
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -43,12 +43,105 @@ PRIVATE_LOG_CANARY = "RETRIEVAL_PRIVATE_LOG_CANARY"
 RUN_AUDIT_CANARY = "RETRIEVAL_RUN_AUDIT_CANARY"
 
 
+def test_memory_entries_use_explicit_integer_rowid_alias_and_source_hash(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stable-rowid.db'}")
+    create_tables(engine)
+
+    columns = {column["name"]: column for column in inspect(engine).get_columns("memory_entries")}
+
+    assert columns["id"]["type"].python_type is int
+    assert columns["id"]["primary_key"] == 1
+    assert columns["source_hash"]["nullable"] is False
+
+
+def test_sync_diffs_by_source_key_and_hash_without_replacing_stable_ids(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'incremental-sync.db'}")
+    create_tables(engine)
+    state = {
+        "sources": (
+            _memory_source("source:a", "alpha memory"),
+            _memory_source("source:b", "beta memory"),
+        )
+    }
+    monkeypatch.setattr(
+        MemoryIndexStore,
+        "_all_sources",
+        lambda self, reader: state["sources"],
+    )
+    index = MemoryIndexStore(engine, tmp_path / "artifacts")
+
+    first = index.sync()
+    with session_scope(engine) as session:
+        before = {
+            row.source_key: (row.id, row.source_hash)
+            for row in session.scalars(select(MemoryEntryRecord))
+        }
+
+    second = index.sync()
+    with session_scope(engine) as session:
+        after_noop = {
+            row.source_key: (row.id, row.source_hash)
+            for row in session.scalars(select(MemoryEntryRecord))
+        }
+
+    state["sources"] = (
+        _memory_source("source:a", "gamma memory"),
+        _memory_source("source:c", "charlie memory"),
+    )
+    third = index.sync()
+    with session_scope(engine) as session:
+        after_change = {
+            row.source_key: (row.id, row.source_hash, row.text)
+            for row in session.scalars(select(MemoryEntryRecord))
+        }
+
+    assert first == {
+        "ok": True,
+        "indexed": 2,
+        "added": 2,
+        "updated": 0,
+        "deleted": 0,
+        "unchanged": 0,
+    }
+    assert second == {
+        "ok": True,
+        "indexed": 2,
+        "added": 0,
+        "updated": 0,
+        "deleted": 0,
+        "unchanged": 2,
+    }
+    assert after_noop == before
+    assert third == {
+        "ok": True,
+        "indexed": 2,
+        "added": 1,
+        "updated": 1,
+        "deleted": 1,
+        "unchanged": 0,
+    }
+    assert after_change["source:a"][0] == before["source:a"][0]
+    assert after_change["source:a"][1] != before["source:a"][1]
+    assert after_change["source:a"][2] == "gamma memory"
+    assert "source:b" not in after_change
+    assert len(after_change["source:c"][1]) == 64
+    with engine.connect() as connection:
+        assert _fts_source_keys(connection, "alpha memory") == []
+        assert _fts_source_keys(connection, "beta memory") == []
+        assert _fts_source_keys(connection, "gamma memory") == ["source:a"]
+        assert _fts_source_keys(connection, "charlie memory") == ["source:c"]
+
+
 def test_memory_fts_is_external_content_and_triggers_track_changes(tmp_path):
     engine = seeded_engine(tmp_path)
-    entry = _memory_entry("mem_trigger", "source:trigger", "old trigger phrase")
-    entry_id = entry.id
+    entry = _memory_entry("source:trigger", "old trigger phrase")
     with session_scope(engine) as session:
         session.add(entry)
+        session.flush()
+        entry_id = entry.id
 
     with engine.connect() as connection:
         definition = connection.scalar(
@@ -88,7 +181,7 @@ def test_memory_fts_falls_back_to_bigram_when_trigram_is_unavailable(
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'fallback.db'}")
     create_tables(engine)
     with session_scope(engine) as session:
-        session.add(_memory_entry("mem_fallback", "source:fallback", "钟楼守卫记得钥匙"))
+        session.add(_memory_entry("source:fallback", "钟楼守卫记得钥匙"))
 
     with engine.connect() as connection:
         definition = connection.scalar(
@@ -210,7 +303,7 @@ def test_rebuild_removes_stale_rows_and_search_degrades_on_missing_or_damaged_in
 ):
     engine = seeded_engine(tmp_path)
     with session_scope(engine) as session:
-        session.add(_memory_entry("mem_stale", "safety-source:stale", SAFETY_CANARY))
+        session.add(_memory_entry("safety-source:stale", SAFETY_CANARY))
     index = MemoryIndexStore(engine, tmp_path / "artifacts")
 
     index.rebuild()
@@ -387,10 +480,25 @@ def _member(
     )
 
 
-def _memory_entry(entry_id: str, source_key: str, value: str) -> MemoryEntryRecord:
+def _memory_entry(source_key: str, value: str) -> MemoryEntryRecord:
     return MemoryEntryRecord(
-        id=entry_id,
         source_key=source_key,
+        source_hash="0" * 64,
+        kind="canon",
+        text=value,
+        series_id="ser_main",
+        table_id=None,
+        seat_id=None,
+        owner_account_id="acct_owner",
+        visibility_state={"openable": True},
+        version_ref="cnn_root",
+        entity_ref={"canonNodeId": "cnn_root"},
+    )
+
+
+def _memory_source(source_key: str, value: str) -> MemorySource:
+    return MemorySource(
+        source_id=source_key,
         kind="canon",
         text=value,
         series_id="ser_main",

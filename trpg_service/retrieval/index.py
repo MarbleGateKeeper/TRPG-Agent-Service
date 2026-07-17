@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -34,6 +35,34 @@ class MemoryIndexStore:
             session.execute(delete(MemoryEntryRecord))
             session.add_all(_entry(source) for source in sources)
         return {"ok": True, "indexed": len(sources)}
+
+    def sync(self) -> dict:
+        initialize_memory_entry_search(self.engine)
+        reader = MemoryCorpusReader(self.engine, self.artifact_root)
+        sources = self._all_sources(reader)
+        desired = {source.source_id: source for source in sources}
+        counts = {"added": 0, "updated": 0, "deleted": 0, "unchanged": 0}
+        with session_scope(self.engine) as session:
+            existing = {
+                row.source_key: row
+                for row in session.scalars(select(MemoryEntryRecord))
+            }
+            for source_key in sorted(desired):
+                source = desired[source_key]
+                source_hash = _source_hash(source)
+                current = existing.pop(source_key, None)
+                if current is None:
+                    session.add(_entry(source, source_hash=source_hash))
+                    counts["added"] += 1
+                elif current.source_hash != source_hash:
+                    _apply_source(current, source, source_hash=source_hash)
+                    counts["updated"] += 1
+                else:
+                    counts["unchanged"] += 1
+            for stale in existing.values():
+                session.delete(stale)
+                counts["deleted"] += 1
+        return {"ok": True, "indexed": len(sources), **counts}
 
     def _all_sources(self, reader: MemoryCorpusReader) -> tuple[MemorySource, ...]:
         with session_scope(self.engine) as session:
@@ -99,7 +128,7 @@ def initialize_memory_entry_search(engine: Engine) -> None:
             connection.exec_driver_sql(
                 f"""
                 INSERT INTO {_FTS_TABLE}(rowid, text)
-                SELECT rowid, {transform}
+                SELECT id, {transform}
                 FROM memory_entries
                 WHERE text IS NOT NULL
                 """
@@ -112,7 +141,7 @@ def _create_fts_table(connection: Connection, tokenizer: str) -> None:
         CREATE VIRTUAL TABLE IF NOT EXISTS {_FTS_TABLE} USING fts5(
             text,
             content='memory_entries',
-            content_rowid='rowid',
+            content_rowid='id',
             tokenize='{tokenizer}'
         )
         """
@@ -130,7 +159,7 @@ def _create_fts_triggers(connection: Connection, tokenizer: str) -> None:
         CREATE TRIGGER IF NOT EXISTS memory_entries_ai
         AFTER INSERT ON memory_entries BEGIN
           INSERT INTO {_FTS_TABLE}(rowid, text)
-          VALUES (new.rowid, {transform_new});
+          VALUES (new.id, {transform_new});
         END
         """
     )
@@ -139,7 +168,7 @@ def _create_fts_triggers(connection: Connection, tokenizer: str) -> None:
         CREATE TRIGGER IF NOT EXISTS memory_entries_ad
         AFTER DELETE ON memory_entries BEGIN
           INSERT INTO {_FTS_TABLE}({_FTS_TABLE}, rowid, text)
-          VALUES ('delete', old.rowid, {transform_old});
+          VALUES ('delete', old.id, {transform_old});
         END
         """
     )
@@ -148,9 +177,9 @@ def _create_fts_triggers(connection: Connection, tokenizer: str) -> None:
         CREATE TRIGGER IF NOT EXISTS memory_entries_au
         AFTER UPDATE ON memory_entries BEGIN
           INSERT INTO {_FTS_TABLE}({_FTS_TABLE}, rowid, text)
-          VALUES ('delete', old.rowid, {transform_old});
+          VALUES ('delete', old.id, {transform_old});
           INSERT INTO {_FTS_TABLE}(rowid, text)
-          VALUES (new.rowid, {transform_new});
+          VALUES (new.id, {transform_new});
         END
         """
     )
@@ -165,21 +194,63 @@ def _drop_fts_triggers(connection: Connection) -> None:
         connection.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
 
 
-def _entry(source: MemorySource) -> MemoryEntryRecord:
-    return MemoryEntryRecord(
-        id=f"mem_{sha256(source.source_id.encode()).hexdigest()[:32]}",
-        source_key=source.source_id,
-        kind=source.kind,
-        text=source.text,
-        series_id=source.series_id,
-        table_id=source.table_id,
-        seat_id=source.seat_id,
-        owner_account_id=source.owner_account_id,
-        visibility_state=source.visibility_state,
-        version_ref=source.version_ref,
-        entity_ref=source.entity_ref,
-        artifact_id=source.artifact_id,
-        member_id=source.member_id,
-        source_seq=source.source_seq,
-        source_ordinal=source.source_ordinal,
+def _entry(
+    source: MemorySource,
+    *,
+    source_hash: str | None = None,
+) -> MemoryEntryRecord:
+    record = MemoryEntryRecord()
+    _apply_source(
+        record,
+        source,
+        source_hash=source_hash or _source_hash(source),
     )
+    return record
+
+
+def _apply_source(
+    record: MemoryEntryRecord,
+    source: MemorySource,
+    *,
+    source_hash: str,
+) -> None:
+    record.source_key = source.source_id
+    record.source_hash = source_hash
+    record.kind = source.kind
+    record.text = source.text
+    record.series_id = source.series_id
+    record.table_id = source.table_id
+    record.seat_id = source.seat_id
+    record.owner_account_id = source.owner_account_id
+    record.visibility_state = source.visibility_state
+    record.version_ref = source.version_ref
+    record.entity_ref = source.entity_ref
+    record.artifact_id = source.artifact_id
+    record.member_id = source.member_id
+    record.source_seq = source.source_seq
+    record.source_ordinal = source.source_ordinal
+
+
+def _source_hash(source: MemorySource) -> str:
+    payload = {
+        "kind": source.kind,
+        "text": source.text,
+        "seriesId": source.series_id,
+        "tableId": source.table_id,
+        "seatId": source.seat_id,
+        "ownerAccountId": source.owner_account_id,
+        "visibilityState": source.visibility_state,
+        "versionRef": source.version_ref,
+        "entityRef": source.entity_ref,
+        "artifactId": source.artifact_id,
+        "memberId": source.member_id,
+        "sourceSeq": source.source_seq,
+        "sourceOrdinal": source.source_ordinal,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return sha256(encoded).hexdigest()

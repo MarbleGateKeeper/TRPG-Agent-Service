@@ -60,7 +60,7 @@ class StageAuthorMemoryTools(ToolDefinitionProviderMixin):
         search = MemorySearchService(self.engine)
         try:
             if self.refresh_index:
-                MemoryIndexStore(self.engine, self.artifact_root).rebuild()
+                MemoryIndexStore(self.engine, self.artifact_root).sync()
             if not search.index_available():
                 return _failure("memory_index_unavailable", normalized)
             raw_hits: list[MemoryHit] = []

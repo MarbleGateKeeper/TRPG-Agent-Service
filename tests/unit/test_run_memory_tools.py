@@ -9,6 +9,7 @@ from tests.unit.test_memory_index import (
 )
 from tests.unit.test_retrieval_domain import _engine as seeded_engine
 from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
+from trpg_service.runners import memory_tools as memory_tools_module
 from trpg_service.runners.context_budget import RuntimeContextBudget
 from trpg_service.runners.memory_tools import (
     RUN_MEMORY_TOOL_SPECS,
@@ -160,6 +161,34 @@ def test_recall_service_returns_scoped_hits_and_budgeted_payloads(tmp_path):
     assert len(json.dumps(tight, ensure_ascii=False)) < len(
         json.dumps(table_result, ensure_ascii=False)
     )
+
+
+def test_recall_refresh_uses_incremental_sync_instead_of_rebuild(tmp_path, monkeypatch):
+    engine = seeded_engine(tmp_path)
+    calls = []
+
+    class SyncOnlyIndex:
+        def __init__(self, engine, artifact_root):
+            pass
+
+        def sync(self):
+            calls.append("sync")
+
+    monkeypatch.setattr(memory_tools_module, "MemoryIndexStore", SyncOnlyIndex)
+    service = RunMemoryRecallService(engine, tmp_path / "artifacts")
+
+    result = service.recall(
+        "run_missing",
+        {
+            "id": "recall_sync",
+            "tool": "recall_table_memory",
+            "query": "old gate",
+        },
+        RuntimeContextBudget(),
+    )
+
+    assert calls == ["sync"]
+    assert result["reason"] == "run_memory_scope_not_found"
 
 
 def test_recall_service_degrades_to_empty_payload_when_index_is_missing(tmp_path):

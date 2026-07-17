@@ -6,6 +6,7 @@ from tests.unit.test_retrieval_domain import (
 from tests.unit.test_retrieval_domain import (
     _engine as seeded_engine,
 )
+from trpg_service.stage_sessions import author_memory_tools as author_memory_tools_module
 from trpg_service.stage_sessions.author_memory_tools import StageAuthorMemoryTools
 from trpg_service.stage_sessions.tool_registry import (
     DEFAULT_INPUT_SCHEMAS,
@@ -67,6 +68,33 @@ def test_recall_scopes_to_owner_series_with_version_and_entity_refs(tmp_path):
     assert "latest scenario lore" in hit["snippet"]
     assert hit["source"]["seriesId"] == "ser_main"
     assert hit["entityRef"]["scenarioId"] == "scn_main"
+
+
+def test_author_recall_refresh_uses_incremental_sync_instead_of_rebuild(
+    tmp_path,
+    monkeypatch,
+):
+    engine = seeded_engine(tmp_path)
+    calls = []
+
+    class SyncOnlyIndex:
+        def __init__(self, engine, artifact_root):
+            pass
+
+        def sync(self):
+            calls.append("sync")
+
+    monkeypatch.setattr(author_memory_tools_module, "MemoryIndexStore", SyncOnlyIndex)
+    tools = _tools(engine, tmp_path)
+
+    result = tools.recall_author_memory(
+        {"query": "latest scenario lore"},
+        _workspace("10001"),
+    )
+
+    assert calls == ["sync"]
+    assert result["ok"] is True
+    assert result["hits"] == []
 
 
 def test_recall_never_returns_safety_rule_or_cross_series_text(tmp_path):

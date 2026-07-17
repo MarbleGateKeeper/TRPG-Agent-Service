@@ -626,8 +626,9 @@ class VersionContentEntryRecord(Base):
 class MemoryEntryRecord(Base):
     __tablename__ = "memory_entries"
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     series_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

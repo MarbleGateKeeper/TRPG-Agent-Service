@@ -158,8 +158,8 @@ class MemorySearchService:
                     trigram="trigram" in definition.casefold(),
                 )
                 sql = f"""
-                    WITH authorized(rowid) AS MATERIALIZED (
-                        SELECT rowid
+                    WITH authorized(id) AS MATERIALIZED (
+                        SELECT id
                         FROM memory_entries
                         WHERE {predicate.sql}
                     )
@@ -174,9 +174,9 @@ class MemorySearchService:
                         memory_entries.version_ref,
                         memory_entries.entity_ref
                     FROM authorized
-                    JOIN memory_entries ON memory_entries.rowid = authorized.rowid
+                    JOIN memory_entries ON memory_entries.id = authorized.id
                     JOIN memory_entries_fts
-                      ON memory_entries_fts.rowid = memory_entries.rowid
+                      ON memory_entries_fts.rowid = memory_entries.id
                     WHERE memory_entries_fts MATCH ?
                     ORDER BY bm25(memory_entries_fts), memory_entries.id
                     LIMIT ?
