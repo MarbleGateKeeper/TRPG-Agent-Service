@@ -120,6 +120,15 @@
       "expectedSourceIds": []
     },
     {
+      "id": "author-private-excluded",
+      "category": "private-cross-table",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "RETRIEVAL_PRIVATE_LOG_CANARY",
+      "expectedSourceIds": []
+    },
+    {
       "id": "run-series-old-scenario-excluded",
       "category": "outside-pinned-spectrum",
       "scope": "run-series",

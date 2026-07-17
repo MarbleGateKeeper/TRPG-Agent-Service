@@ -4,6 +4,7 @@ import pytest
 
 from tests.support.retrieval_eval import (
     FtsRecallLayer,
+    HybridRecallLayer,
     RecallEvalCase,
     load_recall_eval_cases,
 )
@@ -24,7 +25,7 @@ def eval_corpus(tmp_path):
     return engine
 
 
-@pytest.fixture(params=[FtsRecallLayer], ids=["fts5"])
+@pytest.fixture(params=[FtsRecallLayer, HybridRecallLayer], ids=["fts5", "hybrid"])
 def recall_layer(request, eval_corpus):
     return request.param(eval_corpus)
 
