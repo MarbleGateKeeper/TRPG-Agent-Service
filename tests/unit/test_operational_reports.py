@@ -13,11 +13,20 @@ from trpg_service.operational_reports import (
     build_blocked_build_report,
     build_failed_run_settlement_report,
     build_operational_reports,
+    build_platform_chain_report,
 )
 from trpg_service.runners.run_state_validation import RUN_STATE_PATCH_FORBIDDEN_PATH
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import (
+    AccountRecord,
     ArtifactRecord,
+    EvolutionProposalRecord,
+    PlayTableRecord,
+    PlayTableSettlementDecisionRecord,
+    PlayTableSettlementRecord,
+    ScenarioRecord,
+    ScenarioVersionRecord,
+    SeriesRecord,
     StageSessionEventRecord,
     StageSessionRecord,
 )
@@ -156,6 +165,143 @@ def test_operational_reports_reuses_one_bounded_event_scan(tmp_path, monkeypatch
     assert calls == 1
     assert report["sessions"]["operational"]["eventScanTruncated"] is True
     assert report["run"]["eventScanTruncated"] is True
+
+
+def test_platform_chain_report_counts_existing_entities_without_payloads(tmp_path):
+    engine = _engine(tmp_path)
+    now = _created_at(0)
+    with session_scope(engine) as session:
+        session.add(
+            AccountRecord(
+                id="acct_ops",
+                qq_user_id="ops-user",
+                password_hash="not-a-real-password-hash",
+            )
+        )
+        session.flush()
+        session.add(
+            SeriesRecord(
+                id="ser_ops",
+                owner_account_id="acct_ops",
+                name="NeverLeak series name",
+            )
+        )
+        session.flush()
+        session.add(
+            ScenarioRecord(
+                id="scn_ops",
+                owner_account_id="acct_ops",
+                series_id="ser_ops",
+                name="NeverLeak scenario name",
+                share_code="OPS001",
+            )
+        )
+        session.flush()
+        session.add(
+            ScenarioVersionRecord(
+                id="scv_ops",
+                scenario_id="scn_ops",
+                version=1,
+            )
+        )
+        session.flush()
+        for index, status in enumerate(("preparing", "active", "settled", "aborted")):
+            session.add(
+                PlayTableRecord(
+                    id=f"tbl_ops_{index}",
+                    group_id=f"ops-group-{index}",
+                    scenario_version_id="scv_ops",
+                    host_account_id="acct_ops",
+                    status=status,
+                    deadline_at=now + timedelta(days=1),
+                    hard_deadline_at=now + timedelta(days=2),
+                )
+            )
+        session.flush()
+        session.add_all(
+            [
+                PlayTableSettlementDecisionRecord(
+                    id="std_ops_pending",
+                    table_id="tbl_ops_1",
+                    requested_by_account_id="acct_ops",
+                    status="pending",
+                    options=[],
+                    created_at=now,
+                    expires_at=now + timedelta(days=1),
+                ),
+                PlayTableSettlementDecisionRecord(
+                    id="std_ops_completed",
+                    table_id="tbl_ops_2",
+                    requested_by_account_id="acct_ops",
+                    status="completed",
+                    options=[],
+                    selected_kind="settled",
+                    created_at=now,
+                    expires_at=now + timedelta(days=1),
+                    completed_at=now,
+                ),
+                PlayTableSettlementRecord(
+                    id="stl_ops_settled",
+                    table_id="tbl_ops_2",
+                    kind="settled",
+                    summary="NeverLeak settlement summary",
+                    seat_summaries={},
+                    revealed_at=now,
+                    settled_at=now,
+                ),
+                PlayTableSettlementRecord(
+                    id="stl_ops_aborted",
+                    table_id="tbl_ops_3",
+                    kind="aborted",
+                    summary="NeverLeak aborted summary",
+                    seat_summaries={},
+                    settled_at=now,
+                ),
+                EvolutionProposalRecord(
+                    id="evp_ops_overlay",
+                    table_id="tbl_ops_2",
+                    series_id="ser_ops",
+                    channel="overlay",
+                    payload={"text": "NeverLeak proposal payload"},
+                    status="pending",
+                    created_at=now,
+                ),
+                EvolutionProposalRecord(
+                    id="evp_ops_world",
+                    table_id="tbl_ops_3",
+                    series_id="ser_ops",
+                    channel="world",
+                    payload={"text": "NeverLeak adopted payload"},
+                    status="adopted",
+                    created_at=now,
+                    decided_at=now,
+                ),
+            ]
+        )
+
+    report = build_platform_chain_report(engine)
+
+    assert report == {
+        "tables": {
+            "total": 4,
+            "byStatus": {"aborted": 1, "active": 1, "preparing": 1, "settled": 1},
+        },
+        "settlementDecisions": {
+            "total": 2,
+            "byStatus": {"completed": 1, "pending": 1},
+        },
+        "settlements": {
+            "total": 2,
+            "byKind": {"aborted": 1, "settled": 1},
+            "revealed": 1,
+        },
+        "evolutionProposals": {
+            "total": 2,
+            "byStatus": {"adopted": 1, "pending": 1},
+            "byChannel": {"overlay": 1, "world": 1},
+        },
+    }
+    assert "NeverLeak" not in _json_text(report)
 
 
 def _playability_draft(
@@ -499,8 +645,8 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
         )
         session.add(
             StageSessionRecord(
-                id="stg_stalled_prepare",
-                stage="prepare-world",
+                id="stg_stalled_run",
+                stage="run-world",
                 scope="private",
                 group_id="group_never_exposed",
                 user_id="user_never_exposed",
@@ -512,7 +658,7 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
                             "sourceEventIds": ["covered-0"],
                         }
                     ],
-                    "prepareWorkspace": {
+                    "runWorkspace": {
                         "privateSafetyNotes": "NeverLeak safety text",
                     },
                 },
@@ -522,7 +668,7 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
         for index in range(7):
             session.add(
                 StageSessionEventRecord(
-                    stage_session_id="stg_stalled_prepare",
+                    stage_session_id="stg_stalled_run",
                     kind="inbound",
                     payload={
                         "messageId": f"inbound-{index}",
@@ -536,7 +682,7 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
     assert report["total"] == 2
     assert report["active"] == 1
     assert report["stalled"] == 1
-    assert report["byStage"] == {"build-world": 1, "prepare-world": 1}
+    assert report["byStage"] == {"build-world": 1, "run-world": 1}
     assert report["sessions"] == [
         {
             "id": "stg_active_build",
@@ -549,8 +695,8 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
             "summaryRequired": False,
         },
         {
-            "id": "stg_stalled_prepare",
-            "stage": "prepare-world",
+            "id": "stg_stalled_run",
+            "stage": "run-world",
             "scope": "private",
             "status": "stalled",
             "eventCount": 7,
@@ -569,7 +715,7 @@ def test_active_session_report_includes_operational_event_counters(tmp_path):
         session.add(
             StageSessionRecord(
                 id="stg_ops",
-                stage="prepare-world",
+                stage="run-world",
                 scope="group",
                 group_id="group_never_exposed",
                 user_id=None,
@@ -674,7 +820,7 @@ def test_build_playability_diagnostics_counts_only_redacted_counters():
     summary = playability.build_playability_diagnostics(
         [
             {
-                "stage": "prepare-world",
+                "stage": "run-world",
                 "workspace": _playability_workspace_with_report(),
             },
             {
@@ -1384,6 +1530,16 @@ def test_operational_diagnostics_handles_uninitialized_tables_safely(tmp_path):
                 "aiReadPlanOmissions": 0,
                 "affectedUnits": 0,
                 "topObligations": [],
+            },
+        },
+        "platform": {
+            "tables": {"total": 0, "byStatus": {}},
+            "settlementDecisions": {"total": 0, "byStatus": {}},
+            "settlements": {"total": 0, "byKind": {}, "revealed": 0},
+            "evolutionProposals": {
+                "total": 0,
+                "byStatus": {},
+                "byChannel": {},
             },
         },
         "run": {

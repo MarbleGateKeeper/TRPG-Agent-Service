@@ -27,6 +27,10 @@ from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     ArtifactRecord,
+    EvolutionProposalRecord,
+    PlayTableRecord,
+    PlayTableSettlementDecisionRecord,
+    PlayTableSettlementRecord,
     StageSessionEventRecord,
     StageSessionRecord,
 )
@@ -77,6 +81,14 @@ def build_blocked_build_report(engine: Engine) -> dict:
     return redact_diagnostic_payload(report)
 
 
+def build_platform_chain_report(engine: Engine) -> dict:
+    try:
+        report = _platform_chain_report(engine)
+    except OperationalError:
+        report = _empty_platform_chain_report()
+    return redact_diagnostic_payload(report)
+
+
 def build_failed_run_settlement_report(
     engine: Engine,
     event_batch: EventSnapshotBatch | None = None,
@@ -94,6 +106,7 @@ def build_operational_reports(engine: Engine) -> dict:
         {
             "sessions": build_active_session_report(engine, event_batch=event_batch),
             "build": build_blocked_build_report(engine),
+            "platform": build_platform_chain_report(engine),
             "run": build_failed_run_settlement_report(engine, event_batch=event_batch),
         }
     )
@@ -198,6 +211,40 @@ def _blocked_build_report(engine: Engine) -> dict:
         "blockedBuilds": _recent_items(blocked_builds_all),
         "playability": build_playability_diagnostics(records),
     }
+
+
+def _platform_chain_report(engine: Engine) -> dict:
+    with session_scope(engine) as session:
+        return {
+            "tables": {
+                "total": _model_count(session, PlayTableRecord),
+                "byStatus": _column_counts(session, PlayTableRecord.status),
+            },
+            "settlementDecisions": {
+                "total": _model_count(session, PlayTableSettlementDecisionRecord),
+                "byStatus": _column_counts(
+                    session,
+                    PlayTableSettlementDecisionRecord.status,
+                ),
+            },
+            "settlements": {
+                "total": _model_count(session, PlayTableSettlementRecord),
+                "byKind": _column_counts(session, PlayTableSettlementRecord.kind),
+                "revealed": int(
+                    session.scalar(
+                        select(func.count(PlayTableSettlementRecord.id)).where(
+                            PlayTableSettlementRecord.revealed_at.is_not(None)
+                        )
+                    )
+                    or 0
+                ),
+            },
+            "evolutionProposals": {
+                "total": _model_count(session, EvolutionProposalRecord),
+                "byStatus": _column_counts(session, EvolutionProposalRecord.status),
+                "byChannel": _column_counts(session, EvolutionProposalRecord.channel),
+            },
+        }
 
 
 def _failed_run_settlement_report(
@@ -871,6 +918,19 @@ def _count_by_key(records: list[dict], key: str) -> dict[str, int]:
     return _sorted_counter(counts)
 
 
+def _model_count(session, model) -> int:
+    return int(session.scalar(select(func.count()).select_from(model)) or 0)
+
+
+def _column_counts(session, column) -> dict[str, int]:
+    return {
+        str(value): int(count)
+        for value, count in session.execute(
+            select(column, func.count(column)).group_by(column).order_by(column)
+        )
+    }
+
+
 def _sorted_counter(counter: Counter[str]) -> dict[str, int]:
     return {key: int(counter[key]) for key in sorted(counter)}
 
@@ -908,6 +968,19 @@ def _empty_blocked_build_report() -> dict:
         "reasonCounts": [],
         "blockedBuilds": [],
         "playability": build_playability_diagnostics([]),
+    }
+
+
+def _empty_platform_chain_report() -> dict:
+    return {
+        "tables": {"total": 0, "byStatus": {}},
+        "settlementDecisions": {"total": 0, "byStatus": {}},
+        "settlements": {"total": 0, "byKind": {}, "revealed": 0},
+        "evolutionProposals": {
+            "total": 0,
+            "byStatus": {},
+            "byChannel": {},
+        },
     }
 
 

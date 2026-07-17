@@ -343,7 +343,7 @@ def _stage_workspace_summary(
         "hasRuntimeContext": isinstance(workspace.get("_runtimeContext"), dict),
         "stageWorkspaces": sorted(
             key
-            for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace")
+            for key in ("buildWorkspace", "runWorkspace")
             if isinstance(workspace.get(key), dict)
         ),
         "summaryPressure": _summary_pressure_summary(workspace, inbound_events),
@@ -391,7 +391,7 @@ def _summary_source_event_ids(workspace: dict) -> set[str]:
 
 
 def _has_sealed_stage_artifact(workspace: dict) -> bool:
-    for workspace_key in ("buildWorkspace", "prepareWorkspace", "runWorkspace"):
+    for workspace_key in ("buildWorkspace", "runWorkspace"):
         stage_workspace = workspace.get(workspace_key)
         if not isinstance(stage_workspace, dict):
             continue
@@ -539,16 +539,16 @@ def _admin_api_check(settings: Settings) -> dict[str, Any]:
         return {
             "status": "ok",
             "adminTokenConfigured": True,
-            "message": "ADMIN_API_TOKEN is configured for artifact write endpoints.",
+            "message": "ADMIN_API_TOKEN is configured for the artifact import endpoint.",
         }
     return {
         "status": "warning",
         "adminTokenConfigured": False,
         "message": (
-            "ADMIN_API_TOKEN is unset; artifact write endpoints are disabled "
+            "ADMIN_API_TOKEN is unset; the artifact import endpoint is disabled "
             "until an administrator token is configured."
         ),
-        "nextAction": "Set ADMIN_API_TOKEN before using artifact import or upload endpoints.",
+        "nextAction": "Set ADMIN_API_TOKEN before using the artifact import endpoint.",
     }
 
 

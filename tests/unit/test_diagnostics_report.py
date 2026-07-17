@@ -91,10 +91,10 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path
         "status": "warning",
         "adminTokenConfigured": False,
         "message": (
-            "ADMIN_API_TOKEN is unset; artifact write endpoints are disabled "
+            "ADMIN_API_TOKEN is unset; the artifact import endpoint is disabled "
             "until an administrator token is configured."
         ),
-        "nextAction": "Set ADMIN_API_TOKEN before using artifact import or upload endpoints.",
+        "nextAction": "Set ADMIN_API_TOKEN before using the artifact import endpoint.",
     }
     assert report["checks"]["webSearch"]["status"] == "warning"
     assert report["checks"]["webSearch"]["message"] == (
@@ -142,7 +142,7 @@ def test_diagnostics_report_marks_configured_admin_token_as_ok(tmp_path):
     assert report["checks"]["adminApi"] == {
         "status": "ok",
         "adminTokenConfigured": True,
-        "message": "ADMIN_API_TOKEN is configured for artifact write endpoints.",
+        "message": "ADMIN_API_TOKEN is configured for the artifact import endpoint.",
     }
     assert "secret-admin" not in str(report)
 
@@ -327,10 +327,10 @@ def test_stage_session_diagnostics_include_build_workbench_status_summary(tmp_pa
             )
         session.add(
             StageSessionRecord(
-                id="stg_prepare_active",
-                stage="prepare-world",
+                id="stg_run_active",
+                stage="run-world",
                 scope="group",
-                group_id="group_prepare",
+                group_id="group_run",
                 user_id=None,
                 status="active",
                 workspace={},
@@ -354,7 +354,7 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
             session,
-            stage="prepare-world",
+            stage="run-world",
             scope="group",
             group_id="100",
             user_id=None,
@@ -363,12 +363,10 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
             session,
             stage_session,
             {
-                "summaries": [{"summary": "NeverLeak prepare summary"}],
+                "summaries": [{"summary": "NeverLeak run summary"}],
                 "notes": [{"note": "NeverLeak note"}],
                 "_runtimeContext": {"groupId": "100"},
-                "prepareWorkspace": {
-                    "sealedPreparedBundle": {"artifactId": "art_NeverLeak"}
-                },
+                "runWorkspace": {"activeRun": {"artifactId": "art_NeverLeak"}},
             },
         )
         append_stage_session_event(
@@ -390,7 +388,7 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
         "total": 1,
         "truncated": False,
         "active": 1,
-        "byStage": {"prepare-world": 1},
+        "byStage": {"run-world": 1},
         "buildWorkbench": {
             "active": 0,
             "sealed": 0,
@@ -419,7 +417,7 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
         "sessions": [
             {
                 "id": stage_session_id,
-                "stage": "prepare-world",
+                "stage": "run-world",
                 "scope": "group",
                 "status": "active",
                 "eventCount": 1,
@@ -430,7 +428,7 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
                     "noteCount": 1,
                     "hasSealedArtifacts": True,
                     "hasRuntimeContext": True,
-                    "stageWorkspaces": ["prepareWorkspace"],
+                    "stageWorkspaces": ["runWorkspace"],
                     "summaryPressure": {
                         "totalInboundEvents": 1,
                         "unsummarizedInboundEvents": 1,
@@ -530,12 +528,12 @@ def test_diagnostics_report_includes_stage_route_counts_without_qq_ids(tmp_path)
     engine = create_sqlite_engine(f"sqlite:///{db_path}")
     create_tables(engine)
     with session_scope(engine) as session:
-        upsert_group_stage_route(session, "NeverLeakGroup", "prepare-world")
+        upsert_group_stage_route(session, "NeverLeakGroup", "run-world")
         upsert_private_stage_route(
             session,
             "NeverLeakUser",
             "NeverLeakGroup",
-            "prepare-world",
+            "run-world",
         )
     settings = Settings(
         trpg_db_url=f"sqlite:///{db_path}",
@@ -548,7 +546,7 @@ def test_diagnostics_report_includes_stage_route_counts_without_qq_ids(tmp_path)
     assert report["stageSessions"]["routes"] == {
         "groupActive": 1,
         "privateActive": 1,
-        "byStage": {"prepare-world": 2},
+        "byStage": {"run-world": 2},
     }
     assert "NeverLeak" not in str(report)
 
