@@ -1,17 +1,3 @@
-BUILD_WORKBENCH_UNAVAILABLE = "创世织机暂时不可用，请稍后再试。"
-BUILD_WORKBENCH_OPENED_GROUP = (
-    "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
-)
-BUILD_WORKBENCH_OWNER_LINK_PREFIX = "这是你的创世织机作者链接："
-BUILD_WORKBENCH_OWNER_LINK_SUFFIX = (
-    "这条链接可以在其他设备打开同一个创作台，但只属于你这个创作台，不要转发给其他人。\n"
-    "长时间没有操作会自动关闭；封包完成后会保留一段时间供你下载和查看成果。\n"
-    "进入页面后，你可以先确认刚才的创作想法，再决定是否开始整理设定。"
-)
-BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED = (
-    "我没能把创世织机链接发到你的私聊。请确认允许机器人私聊后，"
-    "再在群里发送 /create world 或 /build world。"
-)
 BUILD_WORKBENCH_SEAL_NOTIFICATION_TEMPLATE = (
     "创世织机封包完成：{title}（{product_type}）。作者可在工作台下载。"
 )
@@ -187,10 +173,6 @@ ACHIEVEMENT_SYSTEM_THREE_CARD_SURVIVALS_REASON = "这张角色卡已在三场正
 TABLE_ABORTED_ANNOUNCEMENT_TEMPLATE = (
     "桌 {table_id} 已中止收档，角色经历与揭幕内容现已对全桌成员开放。"
 )
-
-
-def build_workbench_owner_link_message(owner_url: str) -> str:
-    return f"{BUILD_WORKBENCH_OWNER_LINK_PREFIX}{owner_url}\n{BUILD_WORKBENCH_OWNER_LINK_SUFFIX}"
 
 
 def table_settlement_announcement(table_id: str, kind: str) -> str:

@@ -6,7 +6,7 @@ from trpg_service.runners.safety_matching import normalize_stop_signal
 
 
 class CommandKind(StrEnum):
-    ENTRY = "entry"
+    IGNORED = "ignored"
     ACCOUNT_PRIVATE = "account-private"
     TABLE_GROUP = "table-group"
     TABLE_PRIVATE = "table-private"
@@ -24,14 +24,13 @@ class CommandDecision:
     normalized: str = ""
 
 
-_ENTRY_STAGES = {
-    "/create world": "build-world",
-    "/build world": "build-world",
-    "/start world": "build-world",
-    "/prepare world": "prepare-world",
-    "/enter world": "run-world",
+_RETIRED_COMMANDS = {
+    "/create world",
+    "/build world",
+    "/start world",
+    "/prepare world",
+    "/enter world",
 }
-_BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
 _ACCOUNT_PRIVATE_COMMANDS = {"/登录", "/重置密码"}
 _TABLE_GROUP_COMMANDS = {
     "/开桌",
@@ -76,21 +75,11 @@ _SETTLE_PHRASES = frozenset(
         "process the action",
     }
 )
-_ENTRY_RE = re.compile(r"^\s*(?P<first>\S+)\s+(?P<second>\S+)(?P<body>.*)$")
-
-
 def classify_command(text: str) -> CommandDecision:
     stripped = text.strip()
     normalized = _normalize_command(stripped)
-    entry = _entry_match(text)
-    if entry is not None:
-        command, body = entry
-        return CommandDecision(
-            CommandKind.ENTRY,
-            stage=_ENTRY_STAGES[command],
-            body=body,
-            normalized=normalized,
-        )
+    if _is_retired_normalized(normalized):
+        return CommandDecision(CommandKind.IGNORED, normalized=normalized)
     if is_structured_safety_signal(stripped):
         return CommandDecision(CommandKind.SAFETY, normalized=normalized)
     if normalized in _ACCOUNT_PRIVATE_COMMANDS:
@@ -106,18 +95,12 @@ def classify_command(text: str) -> CommandDecision:
     return CommandDecision(CommandKind.ORDINARY, normalized=normalized)
 
 
-def entry_stage(text: str) -> str | None:
-    decision = classify_command(text)
-    return decision.stage if decision.kind == CommandKind.ENTRY else None
-
-
-def entry_body(text: str) -> str | None:
-    decision = classify_command(text)
-    return decision.body if decision.kind == CommandKind.ENTRY else None
-
-
 def is_unknown_slash(text: str) -> bool:
     return classify_command(text).kind == CommandKind.UNKNOWN_SLASH
+
+
+def is_ignored_command(text: str) -> bool:
+    return classify_command(text).kind == CommandKind.IGNORED
 
 
 def is_run_management_command(text: str) -> bool:
@@ -146,48 +129,22 @@ def is_settle_request(text: str) -> bool:
     return normalized == "/go" or normalized in _SETTLE_PHRASES
 
 
-def is_build_workbench_entry(text: str) -> bool:
-    decision = classify_command(text)
-    if decision.kind != CommandKind.ENTRY or decision.stage != "build-world":
-        return False
-    return any(
-        decision.normalized == command or decision.normalized.startswith(command + " ")
-        for command in _BUILD_WORKBENCH_COMMANDS
-    )
-
-
 def build_workbench_body(text: str) -> str | None:
-    if is_build_workbench_entry(text):
-        body = entry_body(text)
-        return body or None
     stripped = text.strip()
-    if stripped.startswith("/") or not stripped:
+    if not stripped or stripped.startswith("/"):
         return None
     return stripped
 
 
-def queue_text_for_pacing(text: str) -> str:
-    entry = _entry_match(text)
-    if entry is None:
-        return text
-    command, body = entry
-    if command != "/build world":
-        return text
-    return "/create world" if not body else f"/create world {body}"
-
-
-def _entry_match(text: str) -> tuple[str, str] | None:
-    match = _ENTRY_RE.match(text)
-    if match is None:
-        return None
-    command = f"{match.group('first').casefold()} {match.group('second').casefold()}"
-    if command not in _ENTRY_STAGES:
-        return None
-    return command, match.group("body").strip()
-
-
 def _normalize_command(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().casefold())
+
+
+def _is_retired_normalized(normalized: str) -> bool:
+    return any(
+        normalized == command or normalized.startswith(f"{command} ")
+        for command in _RETIRED_COMMANDS
+    )
 
 
 def _is_table_group_normalized(normalized: str) -> bool:

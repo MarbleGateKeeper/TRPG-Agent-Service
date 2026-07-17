@@ -8,15 +8,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, normalize_event
 from trpg_service.floor.commands import (
-    entry_body,
-    entry_stage,
     is_account_private_command,
-    is_build_workbench_entry,
+    is_ignored_command,
     is_run_management_command,
     is_table_group_command,
     is_table_private_command,
     is_unknown_slash,
-    queue_text_for_pacing,
 )
 from trpg_service.floor.worker import _contains_at_bot
 from trpg_service.texts import (
@@ -26,7 +23,6 @@ from trpg_service.texts import (
 
 router = APIRouter()
 
-ENTRY_ACK = "门已打开，我已接住这段内容。"
 _UNBOUND_PRIVATE_GUIDANCE = NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 logger = logging.getLogger(__name__)
@@ -49,9 +45,6 @@ def _is_onebot_response(event: dict) -> bool:
 
 def _stage_for_event(runtime, normalized) -> str | None:
     if normalized.scope == "group" and normalized.group_id is not None:
-        stage = entry_stage(normalized.text)
-        if stage is not None:
-            return stage
         if _has_table_bound_run_context(runtime, normalized):
             return "run-world"
         active_stage = _active_group_stage(runtime, normalized.group_id)
@@ -282,6 +275,8 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                         for fallback in runtime.record_table_dispatch_result(action, result):
                             await dispatcher.send_action(fallback)
                 continue
+            if is_ignored_command(text):
+                continue
             if is_unknown_slash(text):
                 continue
             stage = _stage_for_event(runtime, normalized)
@@ -306,7 +301,6 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                         )
                     )
                 continue
-            entry_text_body = entry_body(text)
             route_group_id = normalized.group_id
             if (
                 route_group_id is None
@@ -316,20 +310,15 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 private_stage = _private_stage_context(runtime, normalized.user_id)
                 if private_stage is not None and private_stage[1] == stage:
                     route_group_id = private_stage[0]
-            route_text = (
-                normalized.text
-                if is_build_workbench_entry(text)
-                else entry_text_body if entry_text_body is not None else normalized.text
-            )
             enqueue_kwargs = {
                 "platform": "napcat",
                 "scope": normalized.scope,
                 "group_id": route_group_id,
                 "user_id": normalized.user_id,
                 "message_id": normalized.message_id or f"no_id_{uuid4().hex}",
-                "text": queue_text_for_pacing(normalized.text),
+                "text": normalized.text,
                 "route_stage": stage,
-                "route_text": route_text,
+                "route_text": normalized.text,
                 "raw": normalized.raw,
                 "attachments": normalized.attachments,
                 "conversation_key_override": _conversation_key_override(
@@ -344,13 +333,6 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             )
             if not result.is_new:
                 continue
-            if (
-                entry_stage(text) is not None
-                and not is_build_workbench_entry(text)
-                and normalized.scope == "group"
-                and normalized.group_id is not None
-            ):
-                await dispatcher.send_group_text(normalized.group_id, ENTRY_ACK)
             await scheduler.maybe_send_busy_reply(
                 result.conversation_key,
                 group_id=normalized.group_id,

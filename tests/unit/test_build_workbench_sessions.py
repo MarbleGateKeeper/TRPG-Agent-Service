@@ -12,7 +12,7 @@ from trpg_service.storage.models import BuildWorkbenchTokenRecord, StageSessionR
 from trpg_service.storage.repositories import update_stage_session_workspace
 
 NOW = datetime(2026, 6, 25, tzinfo=UTC)
-COMMAND_TEXT = "/create world 海底天文台"
+COMMAND_TEXT = "海底天文台"
 
 
 def _create_engine(tmp_path):
@@ -327,7 +327,7 @@ def test_sealed_workbench_creates_new_session_by_default(tmp_path):
     second = service.ensure_workbench(
         "100",
         "200",
-        "/create world 云端灯塔",
+        "云端灯塔",
         now=NOW + timedelta(hours=2),
     )
 
@@ -371,7 +371,7 @@ def test_archive_and_create_marks_old_session_archived(tmp_path):
     second = service.archive_and_create(
         "100",
         "200",
-        "/create world 地心图书馆",
+        "地心图书馆",
         now=NOW + timedelta(minutes=5),
     )
 

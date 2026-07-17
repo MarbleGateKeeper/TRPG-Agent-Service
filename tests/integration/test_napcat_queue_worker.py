@@ -175,26 +175,6 @@ async def test_worker_does_not_fast_path_private_build_stage_messages(tmp_path):
     assert store.pending_for_conversation(created.conversation_key)
 
 
-async def test_worker_routes_build_entry_to_workbench_handler_and_consumes(tmp_path):
-    store = make_store(tmp_path)
-    created = enqueue(store, "m1", "/create world")
-    runtime = FakeRuntime()
-    dispatcher = FakeDispatcher()
-
-    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
-    await worker.run_once(created.conversation_key, stage="build-world")
-
-    assert [event.message_id for event in runtime.handle_calls] == ["m1"]
-    assert runtime.stage_calls == []
-    assert dispatcher.sent == [
-        {
-            "action": "send_group_msg",
-            "params": {"group_id": 100, "message": "handled event"},
-        }
-    ]
-    assert store.pending_for_conversation(created.conversation_key) == []
-
-
 async def test_worker_selects_messages_through_stage_trigger(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "first note")
@@ -215,13 +195,13 @@ async def test_worker_selects_messages_through_stage_trigger(tmp_path):
 
 async def test_worker_filters_run_management_from_non_run_stage_batch(tmp_path):
     store = make_store(tmp_path)
-    first = enqueue(store, "m_join", "/join", route_stage="prepare-world")
-    second = enqueue(store, "m_generate", "please generate a version", route_stage="prepare-world")
+    first = enqueue(store, "m_join", "/join", route_stage="build-world")
+    second = enqueue(store, "m_generate", "please generate a version", route_stage="build-world")
     runtime = FakeRuntime()
     dispatcher = FakeDispatcher()
 
     worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
-    await worker.run_once(first.conversation_key, stage="prepare-world")
+    await worker.run_once(first.conversation_key, stage="build-world")
 
     assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m_generate"]
     assert store.pending_for_conversation(first.conversation_key) == []
@@ -262,24 +242,6 @@ async def test_worker_routes_run_management_command_to_handle_event(tmp_path):
         }
     ]
     assert store.pending_for_conversation(created.conversation_key) == []
-
-
-async def test_worker_routes_enter_world_entry_to_run_stage_session(tmp_path):
-    store = make_store(tmp_path)
-    created = enqueue(store, "m_enter", "/enter world use art_prepared")
-    runtime = FakeRuntime()
-    dispatcher = FakeDispatcher()
-
-    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
-    await worker.run_once(created.conversation_key, stage="run-world")
-
-    assert runtime.stage_calls[0][0] == "run-world"
-    assert runtime.stage_calls[0][1][0].message_id == "m_enter"
-    assert runtime.stage_calls[0][2] == {
-        "activate_group_stage": False,
-        "clear_group_stage": True,
-    }
-    assert runtime.run_calls == []
 
 
 async def test_worker_routes_at_bot_run_message_to_stage_without_settlement_batch(tmp_path):
@@ -370,7 +332,7 @@ async def test_worker_keeps_non_self_at_run_message_in_settlement_batch(tmp_path
 
 async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     store = make_store(tmp_path)
-    first = enqueue(store, "m1", "/create world")
+    first = enqueue(store, "m1", "/join")
     enqueue(store, "m2", "followup without trigger")
     runtime = FakeRuntime()
     dispatcher = FakeDispatcher()
@@ -378,7 +340,7 @@ async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     scheduler = ConversationWorkerScheduler(
         ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
     )
-    await scheduler.run_until_idle(first.conversation_key, stage="build-world")
+    await scheduler.run_until_idle(first.conversation_key, stage="run-world")
 
     assert [event.message_id for event in runtime.handle_calls] == ["m1"]
     assert runtime.stage_calls == []
@@ -402,38 +364,11 @@ async def test_scheduler_rechecks_after_quiet_window_delay(tmp_path):
             arbiter=arbiter,
         )
     )
-    await scheduler.run_until_idle(created.conversation_key, stage="prepare-world")
+    await scheduler.run_until_idle(created.conversation_key, stage="build-world")
 
     assert arbiter.calls == 2
     assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m1"]
     assert store.pending_for_conversation(created.conversation_key) == []
-
-
-async def test_scheduler_rearbitrates_busy_entry_with_its_own_route_stage(tmp_path):
-    store = make_store(tmp_path)
-    first = enqueue(store, "m1", "/create world", route_stage="build-world", route_text="")
-    enqueue(
-        store,
-        "m2",
-        "/enter world use art_prepared",
-        route_stage="run-world",
-        route_text="use art_prepared",
-    )
-    runtime = FakeRuntime()
-    dispatcher = FakeDispatcher()
-
-    scheduler = ConversationWorkerScheduler(
-        ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
-    )
-    await scheduler.run_until_idle(first.conversation_key, stage="build-world")
-
-    assert [event.text for event in runtime.handle_calls] == [""]
-    assert runtime.stage_calls[0][0] == "run-world"
-    assert runtime.stage_calls[0][1][0].text == "use art_prepared"
-    assert runtime.stage_calls[0][2] == {
-        "activate_group_stage": False,
-        "clear_group_stage": True,
-    }
 
 
 async def test_scheduler_rechecks_when_message_arrives_while_worker_is_waiting(tmp_path):
@@ -466,7 +401,7 @@ async def test_scheduler_rechecks_when_message_arrives_while_worker_is_waiting(t
 
 async def test_scheduler_sends_throttled_busy_reply_only_for_direct_at(tmp_path):
     store = make_store(tmp_path)
-    created = enqueue(store, "m1", "/create world")
+    created = enqueue(store, "m1", "pending work")
     runtime = FakeRuntime()
     dispatcher = FakeDispatcher()
     scheduler = ConversationWorkerScheduler(

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,6 @@ from tests.support.artifact_package_compat import (
 from tests.support.providers import SequencedProvider
 from tests.unit.test_run_artifacts import base_run_state
 from trpg_service.adapters.napcat.onebot_events import normalize_event
-from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     ArtifactPackageWriter,
@@ -26,6 +26,7 @@ from trpg_service.config import Settings
 from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_run_state
+from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -177,17 +178,29 @@ def receive_action_and_ack(websocket):
 
 
 def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> dict:
-    ack = websocket.receive_json()
-    assert ack["action"] == "send_group_msg"
-    assert ack["params"]["message"] == ENTRY_ACK
-    if group_id is not None:
-        assert ack["params"]["group_id"] == group_id
-
-    lead_in = websocket.receive_json()
-    assert lead_in["action"] == "send_group_msg"
-    assert "开始" in lead_in["params"]["message"]
-
-    return websocket.receive_json()
+    target_group_id = group_id or 100
+    app = websocket.scope["app"]
+    result = asyncio.run(
+        app.state.stage_session_service.handle_inbound(
+            StageInbound(
+                stage="run-world",
+                scope="group",
+                group_id=str(target_group_id),
+                user_id="200",
+                message_id="direct-run-stage-start",
+                text="Start the selected prepared run.",
+                raw={},
+            )
+        )
+    )
+    assert result.public_replies
+    return {
+        "action": "send_group_msg",
+        "params": {
+            "group_id": target_group_id,
+            "message": result.public_replies[-1],
+        },
+    }
 
 
 def receive_run_public_output(websocket) -> dict:

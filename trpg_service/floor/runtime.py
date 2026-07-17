@@ -15,10 +15,8 @@ from trpg_service.ai.providers.base import ModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.batching import TurnBatcher
 from trpg_service.floor.commands import (
-    entry_body,
-    entry_stage,
     is_account_private_command,
-    is_build_workbench_entry,
+    is_ignored_command,
     is_run_management_command,
     is_settle_request,
     is_table_group_command,
@@ -48,8 +46,6 @@ from trpg_service.tables.service import TableError, TableService
 from trpg_service.texts import (
     ACCOUNT_BANNED_NOTICE,
     ACCOUNT_NOT_PROVISIONED_GUIDANCE,
-    BUILD_WORKBENCH_OPENED_GROUP,
-    BUILD_WORKBENCH_UNAVAILABLE,
     TABLE_ACTIVE_NOT_FOUND_MESSAGE,
     TABLE_BELOW_MINIMUM_CONTINUE_MESSAGE,
     TABLE_DEPARTURE_PLAYER_ACK,
@@ -62,7 +58,6 @@ from trpg_service.texts import (
     TABLE_SUSPENDED_NOT_FOUND_MESSAGE,
     account_login_info_message,
     account_password_reset_message,
-    build_workbench_owner_link_message,
     prepare_seal_notification,
     table_cancelled_message,
     table_command_error_message,
@@ -213,16 +208,6 @@ class StageSessionService(Protocol):
         raise NotImplementedError
 
 
-class BuildWorkbenchSessionService(Protocol):
-    def ensure_workbench(
-        self,
-        group_id: str,
-        owner_user_id: str,
-        command_text: str,
-    ):
-        raise NotImplementedError
-
-
 class StageRouteStore(Protocol):
     def activate_group_stage(self, group_id: str, stage: str) -> None:
         raise NotImplementedError
@@ -265,7 +250,6 @@ class FloorRuntime:
     run_turn_context_resolver: RunTurnContextResolver | None = None
     run_state_store: RunStateStore | None = None
     stage_session_service: StageSessionService | None = None
-    build_workbench_session_service: BuildWorkbenchSessionService | None = None
     public_base_url: str = "http://localhost:8000"
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
@@ -395,28 +379,8 @@ class FloorRuntime:
             if event.scope != "group":
                 return []
             return await self._handle_table_group_command(event, text)
-        command_stage = entry_stage(text)
-        if command_stage == "run-world":
-            if self.stage_session_service is None:
-                return self._stage_session_unavailable(event, "进入世界")
-            return await self._handle_stage_command_async(
-                event,
-                "run-world",
-                entry_body(text) or "",
-                activate_group_stage=False,
-                clear_group_stage=True,
-            )
-        if is_build_workbench_entry(text):
-            return self._handle_build_workbench_entry(event, text)
-        if command_stage == "prepare-world":
-            if self.stage_session_service is None:
-                return self._stage_session_unavailable(event, "启动入场准备")
-            return await self._handle_stage_command_async(
-                event,
-                "prepare-world",
-                entry_body(text) or "",
-                activate_group_stage=True,
-            )
+        if is_ignored_command(text):
+            return []
         if self._is_removed_trpg_stage_command(text):
             return []
         active_stage = self._active_group_stage(event)
@@ -1873,68 +1837,6 @@ class FloorRuntime:
                 },
             )
         ]
-
-    def _handle_build_workbench_entry(
-        self,
-        event: NormalizedNapCatEvent,
-        command_text: str,
-    ) -> list[dict]:
-        if event.scope != "group" or event.group_id is None or event.user_id is None:
-            return []
-        if self.build_workbench_session_service is None:
-            return self._group_message(
-                event.group_id,
-                BUILD_WORKBENCH_UNAVAILABLE,
-            )
-        active_stage = self.active_group_stages.get(event.group_id)
-        if active_stage is None and self.stage_route_store is not None:
-            active_stage = self.stage_route_store.active_group_stage(event.group_id)
-        if active_stage == "build-world":
-            self._clear_group_stage(
-                event.group_id,
-                stage="build-world",
-            )
-        entry = self.build_workbench_session_service.ensure_workbench(
-            event.group_id,
-            event.user_id,
-            command_text,
-        )
-        owner_url = self._build_workbench_owner_url(
-            entry.stage_session_id,
-            entry.owner_token.token,
-        )
-        return [
-            onebot_action(
-                "send_group_msg",
-                {
-                    "group_id": int(event.group_id),
-                    "message": BUILD_WORKBENCH_OPENED_GROUP,
-                },
-            ),
-            onebot_action(
-                "send_private_msg",
-                {
-                    "user_id": int(event.user_id),
-                    "message": build_workbench_owner_link_message(owner_url),
-                },
-            ),
-        ]
-
-    def _build_workbench_owner_url(self, stage_session_id: str, owner_token: str) -> str:
-        base_url = self.public_base_url.rstrip("/") or "http://localhost:8000"
-        return f"{base_url}/build-workbench/{stage_session_id}?token={owner_token}"
-
-    def _stage_session_unavailable(
-        self,
-        event: NormalizedNapCatEvent,
-        action_name: str,
-    ) -> list[dict]:
-        if event.group_id is None:
-            return []
-        return self._group_message(
-            event.group_id,
-            f"阶段会话服务未配置，无法{action_name}。",
-        )
 
     def _record_message(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> None:
         if event.message_id is None:

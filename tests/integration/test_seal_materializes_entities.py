@@ -243,7 +243,7 @@ def test_qq_only_owner_skips_entities_and_records_audit_event(tmp_path, monkeypa
     entry = BuildWorkbenchSessionService(app.state.engine).ensure_workbench(
         group_id="100",
         owner_user_id="qq-without-platform-account",
-        command_text="/create world",
+        command_text="",
         now=NOW,
     )
     _install_draft(

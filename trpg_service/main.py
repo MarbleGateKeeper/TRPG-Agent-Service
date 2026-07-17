@@ -500,7 +500,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
-        build_workbench_session_service=app.state.build_workbench_session_service,
         public_base_url=settings.public_base_url,
         stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),

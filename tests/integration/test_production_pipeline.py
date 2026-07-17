@@ -7,7 +7,6 @@ from tests.support.providers import RecordingProvider
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 from trpg_service.config import Settings
 from trpg_service.main import create_app
-from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import RunRecord
 from trpg_service.storage.repositories import get_outbox_item
@@ -61,91 +60,11 @@ def private_message(message_id: int, text: str, *, user_id: int = 200) -> dict:
 
 
 
-class RecordingStageSessionService:
-    def __init__(self, result: StageSessionResult):
-        self.inbounds: list[StageInbound] = []
-        self.result = result
-
-    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
-        self.inbounds.append(inbound)
-        return self.result
-
-
-def receive_stage_entry(websocket) -> dict:
-    ack = websocket.receive_json()
-    assert ack["action"] == "send_group_msg"
-    assert "门已打开" in ack["params"]["message"]
-
-    lead_in = websocket.receive_json()
-    assert lead_in["action"] == "send_group_msg"
-    assert "开始" in lead_in["params"]["message"]
-
-    return websocket.receive_json()
-
-
 def receive_run_public_output(websocket) -> dict:
     lead_in = websocket.receive_json()
     assert lead_in["action"] == "send_group_msg"
     assert "开始" in lead_in["params"]["message"]
     return websocket.receive_json()
-
-
-def test_private_prepare_reply_goes_private_through_production_pipeline(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
-    service = RecordingStageSessionService(
-        StageSessionResult(public_replies=["角色背景已记录"])
-    )
-    app.state.stage_session_service = service
-    app.state.floor_runtime.stage_session_service = service
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(group_message(100, "/prepare world open a lobby"))
-        group_reply = receive_stage_entry(websocket)
-        websocket.send_json(private_message(101, "我的角色有个秘密身世"))
-        private_reply = websocket.receive_json()
-
-    assert group_reply["action"] == "send_group_msg"
-    assert private_reply["action"] == "send_private_msg"
-    assert private_reply["params"] == {
-        "user_id": 200,
-        "message": "角色背景已记录",
-    }
-    assert service.inbounds[-1].scope == "private"
-    outbox_items = client.get("/outbox").json()["items"]
-    assert not any(
-        item["action"]
-        and item["action"]["action"] == "send_group_msg"
-        and "秘密身世" in json.dumps(item["action"], ensure_ascii=False)
-        for item in outbox_items
-    )
-
-
-def test_unbound_private_message_gets_guidance_reply(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
-    service = RecordingStageSessionService(
-        StageSessionResult(public_replies=["准备入口已打开"])
-    )
-    app.state.stage_session_service = service
-    app.state.floor_runtime.stage_session_service = service
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(private_message(150, "我可以直接私聊吗？", user_id=201))
-        websocket.send_json(group_message(151, "/prepare world open a lobby", user_id=999))
-        guidance = websocket.receive_json()
-        first_group_ack = websocket.receive_json()
-        websocket.send_json(private_message(152, "还在吗？", user_id=201))
-        websocket.send_json(group_message(153, "/prepare world keep the lobby open", user_id=999))
-        second_group_ack = websocket.receive_json()
-
-    assert guidance["action"] == "send_private_msg"
-    assert guidance["params"]["user_id"] == 201
-    assert "/prepare world" in guidance["params"]["message"]
-    assert "/enter world" in guidance["params"]["message"]
-    assert first_group_ack["action"] == "send_group_msg"
-    assert "门已打开" in first_group_ack["params"]["message"]
-    assert second_group_ack["action"] == "send_group_msg"
 
 
 def test_x_card_via_websocket_pauses_and_blocks_settlement(tmp_path):

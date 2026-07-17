@@ -2680,7 +2680,7 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
         (
             "post",
             "/build-workbench/api/sessions/archive-and-create",
-            {"json": {"commandText": "/build world blocked"}},
+            {"json": {"commandText": "blocked"}},
         ),
         ("post", "/build-workbench/api/sessions/resend-link", {}),
     ],
@@ -2715,7 +2715,7 @@ def test_terminal_workbench_statuses_cannot_archive_and_create(
 
     response = client.post(
         "/build-workbench/api/sessions/archive-and-create",
-        json={"commandText": "/build world should not open"},
+        json={"commandText": "should not open"},
     )
 
     assert response.status_code == 409
@@ -3849,7 +3849,7 @@ def test_session_actions_attach_pending_intent_and_archive_create(tmp_path):
 
     archived = client.post(
         "/build-workbench/api/sessions/archive-and-create",
-        json={"commandText": "/build world a colder observatory"},
+        json={"commandText": "a colder observatory"},
     )
     assert archived.status_code == 200
     payload = archived.json()

@@ -22,84 +22,6 @@ class ScriptedPacingProvider:
         return ModelResponse(text=self.text)
 
 
-def test_entry_command_processes_stage_with_lead_in():
-    result = GmPacingArbiter().decide(
-        stage="build-world",
-        busy=False,
-        messages=[
-            PendingMessage(
-                id="m1",
-                user_id="200",
-                text="/create world",
-                at_bot=False,
-            )
-        ],
-    )
-
-    assert result.decision == "process_stage"
-    assert result.reason == "entry_command"
-    assert result.selected_message_ids == ["m1"]
-    assert result.public_lead_in
-
-
-def test_build_world_entry_command_processes_stage_with_lead_in():
-    result = GmPacingArbiter().decide(
-        stage="build-world",
-        busy=False,
-        messages=[
-            PendingMessage(
-                id="m1",
-                user_id="200",
-                text="/build world dragon courts",
-                at_bot=False,
-            )
-        ],
-    )
-
-    assert result.decision == "process_stage"
-    assert result.reason == "entry_command"
-    assert result.selected_message_ids == ["m1"]
-    assert result.public_lead_in
-
-
-def test_entry_command_with_tail_still_processes_only_entry_message():
-    result = GmPacingArbiter().decide(
-        stage="build-world",
-        busy=False,
-        messages=[
-            PendingMessage(
-                id="m1",
-                user_id="200",
-                text="/start world neon city mystery",
-                at_bot=False,
-            ),
-            PendingMessage(id="m2", user_id="201", text="one more idea", at_bot=False),
-        ],
-    )
-
-    assert result.decision == "process_stage"
-    assert result.selected_message_ids == ["m1"]
-
-
-def test_enter_world_entry_processes_run_world_as_stage_entry():
-    result = GmPacingArbiter().decide(
-        stage="run-world",
-        busy=False,
-        messages=[
-            PendingMessage(
-                id="m1",
-                user_id="200",
-                text="/enter world use the prepared bundle",
-                at_bot=False,
-            )
-        ],
-    )
-
-    assert result.decision == "process_stage"
-    assert result.reason == "entry_command"
-    assert result.selected_message_ids == ["m1"]
-
-
 def test_run_discussion_waits_without_trigger():
     result = GmPacingArbiter().decide(
         stage="run-world",
@@ -301,29 +223,6 @@ def test_stage_discussion_inside_quiet_window_waits_with_recheck():
     assert result.source == "rule"
 
 
-def test_entry_command_bypasses_quiet_window():
-    now = datetime(2026, 6, 24, 12, 0, tzinfo=UTC)
-    result = GmPacingArbiter(quiet_window_sec=5).decide(
-        stage="build-world",
-        busy=False,
-        messages=[
-            PendingMessage(
-                id="m1",
-                user_id="200",
-                text="/create world",
-                at_bot=False,
-                created_at=now,
-            )
-        ],
-        now=now,
-    )
-
-    assert result.decision == "process_stage"
-    assert result.reason == "entry_command"
-    assert result.selected_message_ids == ["m1"]
-    assert result.recheck_after_sec is None
-
-
 async def test_model_pacing_arbiter_can_select_stage_batch_after_quiet_window():
     provider = ScriptedPacingProvider(
         json.dumps(
@@ -455,21 +354,3 @@ async def test_gm_pacing_decide_async_uses_model_after_rules_wait():
     assert result.reason == "table_pause_ready"
     assert result.source == "model"
     assert len(provider.requests) == 1
-
-
-async def test_gm_pacing_decide_async_does_not_call_model_for_entry_command():
-    provider = ScriptedPacingProvider("{}")
-    arbiter = GmPacingArbiter(
-        quiet_window_sec=0,
-        model_arbiter=ModelPacingArbiter(provider=provider),
-    )
-
-    result = await arbiter.decide_async(
-        stage="build-world",
-        busy=False,
-        messages=[PendingMessage(id="m1", user_id="200", text="/create world")],
-    )
-
-    assert result.decision == "process_stage"
-    assert result.reason == "entry_command"
-    assert provider.requests == []

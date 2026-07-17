@@ -33,7 +33,7 @@ from trpg_service.storage.repositories import (
 )
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from trpg_service.storage.seat_bindings import SeatBindingStore
-from trpg_service.texts import BUILD_WORKBENCH_UNAVAILABLE, RUN_WITHHELD_PUBLIC_NOTICE
+from trpg_service.texts import RUN_WITHHELD_PUBLIC_NOTICE
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):
@@ -368,76 +368,6 @@ async def test_unqueued_direct_event_still_dedupes(tmp_path):
     assert replay_runtime.messages["703"].run_id == "run_direct"
 
 
-async def test_create_world_requires_stage_session_by_default():
-    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
-
-    actions = await runtime.handle_event(
-        group_message(
-            "/create world 我想要一个都是龙族的世界，冲突来自血脉记忆。",
-            user_id=200,
-            message_id=301,
-        )
-    )
-
-    assert actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
-
-
-async def test_create_world_without_brief_returns_new_usage():
-    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
-
-    actions = await runtime.handle_event(group_message("/create world", user_id=200, message_id=301))
-
-    assert actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
-
-
-async def test_prepare_and_enter_world_require_stage_session_by_default():
-    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
-
-    prepared = await runtime.handle_event(
-        group_message(
-            "/prepare world 我们用这个剧本 art_123abc 开一桌偏调查的准备。",
-            user_id=200,
-            message_id=301,
-        )
-    )
-    entered = await runtime.handle_event(
-        group_message(
-            "/enter world 就用这份准备好的包 art_456def 开场。",
-            user_id=200,
-            message_id=302,
-        )
-    )
-
-    assert prepared[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
-    assert entered[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
-
-
-async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_session():
-    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
-
-    create_actions = await runtime.handle_event(
-        group_message("/create world dragon courts", user_id=200, message_id=401)
-    )
-    prepare_actions = await runtime.handle_event(
-        group_message(
-            "/prepare world use art_123abc naturally",
-            user_id=200,
-            message_id=402,
-        )
-    )
-    enter_actions = await runtime.handle_event(
-        group_message(
-            "/enter world use art_456def naturally",
-            user_id=200,
-            message_id=403,
-        )
-    )
-
-    assert create_actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
-    assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
-    assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
-
-
 async def test_stage_private_reply_with_malformed_user_id_is_withheld():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -449,7 +379,10 @@ async def test_stage_private_reply_with_malformed_user_id_is_withheld():
         ),
     )
 
-    actions = await runtime.handle_event(group_message("/prepare world brief", message_id=402))
+    actions = await runtime.process_stage_events(
+        "run-world",
+        [group_message("brief", message_id=402)],
+    )
 
     assert [action["action"] for action in actions] == ["send_group_msg"]
     assert actions[0]["params"]["message"] == "公开回复"
@@ -461,11 +394,11 @@ async def test_private_stage_batch_replies_go_private_not_group():
         stage_session_service=StaticStageSessionService(
             StageSessionResult(public_replies=["角色背景已记录"])
         ),
+        private_stage_contexts_by_user={"200": ("100", "run-world")},
     )
 
-    await runtime.handle_event(group_message("/prepare world", user_id=200, message_id=500))
     event = private_message("我的角色有个秘密身世", user_id=200, message_id=501)
-    actions = await runtime.process_stage_events("prepare-world", [event])
+    actions = await runtime.process_stage_events("run-world", [event])
 
     assert [action["action"] for action in actions] == ["send_private_msg"]
     assert actions[0]["params"]["user_id"] == 200

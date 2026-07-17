@@ -20,7 +20,7 @@ def test_inbound_queue_records_pending_event_once(tmp_path):
         group_id="100",
         user_id="200",
         message_id="m1",
-        text="/create world",
+        text="queued message",
         raw={"message_id": "m1"},
         attachments=[],
     )
@@ -30,7 +30,7 @@ def test_inbound_queue_records_pending_event_once(tmp_path):
         group_id="100",
         user_id="200",
         message_id="m1",
-        text="/create world",
+        text="queued message",
         raw={"message_id": "m1"},
         attachments=[],
     )
@@ -40,7 +40,7 @@ def test_inbound_queue_records_pending_event_once(tmp_path):
     assert second.event.id == first.event.id
     pending = store.pending_for_conversation(first.conversation_key)
     assert [event.id for event in pending] == [first.event.id]
-    assert pending[0].text == "/create world"
+    assert pending[0].text == "queued message"
 
 
 def test_concurrent_duplicate_enqueue_returns_existing_event_once(tmp_path):
@@ -63,7 +63,7 @@ def test_concurrent_duplicate_enqueue_returns_existing_event_once(tmp_path):
                     group_id="100",
                     user_id="200",
                     message_id="m_concurrent",
-                    text="/create world",
+                    text="queued message",
                     raw={"message_id": "m_concurrent"},
                     attachments=[],
                 )

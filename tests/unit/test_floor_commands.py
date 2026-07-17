@@ -2,60 +2,36 @@ import pytest
 
 from trpg_service.floor.commands import (
     CommandKind,
-    build_workbench_body,
     classify_command,
-    entry_body,
-    entry_stage,
     is_account_private_command,
-    is_build_workbench_entry,
+    is_ignored_command,
     is_run_management_command,
     is_settle_request,
     is_table_group_command,
     is_table_private_command,
     is_unknown_slash,
-    queue_text_for_pacing,
 )
 from trpg_service.texts import TABLE_GENERIC_FAILURE, table_command_error_message
 
 
 @pytest.mark.parametrize(
-    ("text", "stage", "body"),
+    "text",
     [
-        ("/create world", "build-world", ""),
-        ("/build world Haunted stars", "build-world", "Haunted stars"),
-        ("/start world Lantern coast", "build-world", "Lantern coast"),
-        ("/prepare world use art_123", "prepare-world", "use art_123"),
-        ("/enter world use art_456", "run-world", "use art_456"),
+        "/create world",
+        "/build world Haunted stars",
+        "/start world Lantern coast",
+        "/prepare world use art_123",
+        "/enter world use art_456",
+        "  /CREATE   WORLD retired  ",
     ],
 )
-def test_entry_commands_are_classified(text, stage, body):
+def test_retired_stage_commands_are_explicitly_ignored(text):
     decision = classify_command(text)
-    assert decision.kind == CommandKind.ENTRY
-    assert decision.stage == stage
-    assert decision.body == body
-    assert entry_stage(text) == stage
-    assert entry_body(text) == body
-
-
-def test_build_world_queue_text_normalizes_to_create_world():
-    assert queue_text_for_pacing("/build world Star map") == "/create world Star map"
-    assert queue_text_for_pacing("/build world") == "/create world"
-
-
-def test_build_workbench_entry_is_owner_only_entry_family():
-    assert is_build_workbench_entry("/create world") is True
-    assert is_build_workbench_entry("/build world notes") is True
-    assert is_build_workbench_entry("/start world notes") is True
-    assert is_build_workbench_entry("/prepare world notes") is False
-
-
-def test_build_workbench_body_uses_owner_entry_family_only():
-    assert build_workbench_body("/create world") is None
-    assert build_workbench_body("/build world Star map") == "Star map"
-    assert build_workbench_body("/start world Lantern coast") == "Lantern coast"
-    assert build_workbench_body("/prepare world use art") is None
-    assert build_workbench_body("/not-a-command") is None
-    assert build_workbench_body("ordinary creative text") == "ordinary creative text"
+    assert decision.kind == CommandKind.IGNORED
+    assert decision.stage is None
+    assert decision.body is None
+    assert is_ignored_command(text) is True
+    assert is_unknown_slash(text) is False
 
 
 @pytest.mark.parametrize("text", ["/join", "/leave", "/status", "/go", "/swap", "/swap @123"])

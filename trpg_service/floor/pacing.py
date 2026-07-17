@@ -5,8 +5,6 @@ from datetime import UTC, datetime
 
 from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.floor.commands import (
-    CommandKind,
-    classify_command,
     is_run_management_command,
     is_settle_request,
 )
@@ -115,14 +113,6 @@ class GmPacingArbiter:
                 )
             return PacingDecision("wait", "processing_in_flight", [])
 
-        first = messages[0]
-        if classify_command(first.text).kind == CommandKind.ENTRY:
-            return PacingDecision(
-                "process_stage",
-                "entry_command",
-                [first.id],
-                _lead_in_for_stage(stage),
-            )
         if stage == "run-world" and (
             run_trigger_index := _first_index(messages, lambda message: _is_run_trigger(message.text))
         ) is not None:

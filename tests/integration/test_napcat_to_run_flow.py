@@ -1,14 +1,12 @@
 import json
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
 from tests.support.providers import FailingProvider, RecordingProvider
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state, read_run_package
-from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.config import Settings
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.pacing import ModelPacingArbiter
@@ -17,7 +15,7 @@ from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import RunRecord, StageSessionRecord
+from trpg_service.storage.models import RunRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_artifact,
@@ -98,39 +96,6 @@ class RecordingStageSessionService:
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
         self.inbounds.append(inbound)
         return self.result
-
-
-def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> dict:
-    ack = websocket.receive_json()
-    assert ack["action"] == "send_group_msg"
-    assert ack["params"]["message"] == ENTRY_ACK
-    if group_id is not None:
-        assert ack["params"]["group_id"] == group_id
-
-    lead_in = websocket.receive_json()
-    assert lead_in["action"] == "send_group_msg"
-    assert "开始" in lead_in["params"]["message"]
-
-    return websocket.receive_json()
-
-
-def receive_build_workbench_entry_outputs(
-    websocket,
-    *,
-    group_id: int | None = None,
-) -> tuple[dict, dict]:
-    group_ack = websocket.receive_json()
-    assert group_ack["action"] == "send_group_msg"
-    if group_id is not None:
-        assert group_ack["params"]["group_id"] == group_id
-    assert "bw_" not in group_ack["params"]["message"]
-    assert "/build-workbench/" not in group_ack["params"]["message"]
-
-    private_link = websocket.receive_json()
-    assert private_link["action"] == "send_private_msg"
-    assert "/build-workbench/" in private_link["params"]["message"]
-    assert "?token=bw_" in private_link["params"]["message"]
-    return group_ack, private_link
 
 
 def receive_run_turn_outputs(websocket) -> tuple[dict, dict]:
@@ -229,74 +194,6 @@ def test_diagnostics_endpoint_includes_redacted_operations_section(tmp_path):
     payload = response.json()
     assert set(payload["operations"]) >= {"build", "prepare", "run", "sessions"}
     assert str(tmp_path) not in response.text
-
-
-def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp_path):
-    settings = make_settings(
-        tmp_path,
-        model_provider="fake",
-        fake_build_response="Diagnostic build-world response.",
-    )
-    app = create_app(settings=settings)
-    client = TestClient(app)
-
-    request = {
-        "post_type": "message",
-        "message_type": "group",
-        "group_id": 10001,
-        "user_id": 90001,
-        "message_id": 1,
-        "raw_message": "/create world 创作一个雨夜列车上的悬疑短团",
-    }
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(request)
-        receive_build_workbench_entry_outputs(websocket, group_id=10001)
-
-    response = client.get("/diagnostics")
-
-    assert response.status_code == 200
-    runtime = response.json()["model"]["runtime"]
-    assert runtime["requests"] == 0
-    assert runtime["completed"] == 0
-    assert runtime["failed"] == 0
-    assert runtime["byPurpose"] == {}
-    assert runtime["cache"]["misses"] == 0
-    assert runtime["cache"]["hits"] == 0
-    assert runtime["lastRequest"] is None
-    assert "雨夜列车" not in response.text
-
-
-def test_napcat_build_world_entry_persists_full_original_command(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 10001,
-                "user_id": 90001,
-                "message_id": 2,
-                "raw_message": "/build world dragon courts",
-            }
-        )
-        receive_build_workbench_entry_outputs(websocket, group_id=10001)
-
-    with session_scope(app.state.engine) as session:
-        record = session.scalar(
-            select(StageSessionRecord).where(
-                StageSessionRecord.stage == "build-world",
-                StageSessionRecord.group_id == "10001",
-                StageSessionRecord.user_id == "90001",
-                StageSessionRecord.status == "active",
-            )
-        )
-        assert record is not None
-        assert (
-            record.workspace["buildWorkbench"]["session"]["createdFromCommand"]
-            == "/build world dragon courts"
-        )
 
 
 def test_diagnostics_endpoint_reports_run_model_override_without_secrets(tmp_path):
@@ -499,69 +396,6 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
     assert "NeverLeak" not in response.text
 
 
-def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path):
-    app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 991001,
-                "user_id": 992001,
-                "message_id": 991,
-                "raw_message": "/prepare world keep route diagnostics private",
-            }
-        )
-        receive_stage_entry_outputs(websocket, group_id=991001)
-
-    response = client.get("/diagnostics")
-
-    assert response.status_code == 200
-    assert response.json()["stageSessions"]["routes"] == {
-        "groupActive": 1,
-        "privateActive": 1,
-        "byStage": {"prepare-world": 2},
-    }
-    assert "991001" not in response.text
-    assert "992001" not in response.text
-    assert "keep route diagnostics private" not in response.text
-
-
-def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
-    app = create_app(
-        settings=make_settings(
-            tmp_path,
-            model_provider="fake",
-            fake_build_response="diagnostic response",
-        )
-    )
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 7001,
-                "raw_message": "/create world NeverLeak diagnostic world",
-            }
-        )
-        receive_build_workbench_entry_outputs(websocket, group_id=100)
-
-    payload = client.get("/diagnostics").json()
-
-    assert "queue" in payload["napcat"]
-    assert "jobs" in payload["napcat"]
-    assert "broker" in payload["napcat"]
-    assert "outbox" in payload["napcat"]
-    assert "scheduler" in payload["napcat"]
-    assert "NeverLeak" not in str(payload)
-
-
 def test_app_wires_model_pacing_only_when_explicitly_enabled(tmp_path):
     enabled_root = tmp_path / "enabled"
     enabled_root.mkdir()
@@ -621,35 +455,25 @@ def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
 
 
 def test_napcat_websocket_does_not_emit_internal_ack_for_lifecycle_event(tmp_path):
-    client = TestClient(
-        create_app(
-            settings=make_settings(
-                tmp_path,
-                model_provider="fake",
-                fake_build_response="The gate opens.",
-            )
-        )
-    )
+    app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
+    app.state.account_service.provision("200", now=app.state.platform_clock())
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
         websocket.send_json(
             {
                 "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
+                "message_type": "private",
                 "user_id": 200,
                 "message_id": 262,
-                "raw_message": "/create world build a small smoke-test world",
+                "raw_message": "/登录",
             }
         )
-        group_ack, private_link = receive_build_workbench_entry_outputs(
-            websocket,
-            group_id=100,
-        )
+        response = websocket.receive_json()
 
-    assert group_ack["params"]["group_id"] == 100
-    assert private_link["params"]["user_id"] == 200
+    assert response["action"] == "send_private_msg"
+    assert response["params"]["user_id"] == 200
 
 
 def test_napcat_websocket_rejects_missing_configured_access_token(tmp_path):
@@ -705,131 +529,6 @@ def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
     assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "/trpg build draft something",
-        "/trpg build revise art_1",
-        "/trpg character I am a dragon",
-        "/trpg safety line eyes",
-        "/createworld missing space",
-        "/prepareworld missing space",
-        "/enterworld missing space",
-    ],
-)
-def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_call(
-    tmp_path,
-    command,
-):
-    client = TestClient(
-        create_app(
-            settings=make_settings(
-                tmp_path,
-                model_provider="fake",
-                fake_build_response="Valid entry reached.",
-            )
-        )
-    )
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 270,
-                "raw_message": command,
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 271,
-                "raw_message": "/create world valid follow-up entry",
-            }
-        )
-        group_ack, private_link = receive_build_workbench_entry_outputs(
-            websocket,
-            group_id=100,
-        )
-
-    diagnostics = client.get("/diagnostics").json()
-
-    assert group_ack["params"]["group_id"] == 100
-    assert private_link["params"]["user_id"] == 200
-    assert diagnostics["model"]["runtime"]["requests"] == 0
-
-
-def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
-    service = RecordingStageSessionService(
-        StageSessionResult(private_replies=[("200", "Tell me privately.")])
-    )
-    app.state.stage_session_service = service
-    app.state.floor_runtime.stage_session_service = service
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 280,
-                "raw_message": "/prepare world collect private lines",
-            }
-        )
-        private_prompt = receive_stage_entry_outputs(websocket, group_id=100)
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 281,
-                "raw_message": "cancel",
-            }
-        )
-        inbound_count_after_cancel = len(service.inbounds)
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "private",
-                "user_id": 200,
-                "message_id": 282,
-                "raw_message": "My follow-up should not reach prepare.",
-            }
-        )
-        follow_up = websocket.receive_json()
-
-    diagnostics = client.get("/diagnostics").json()
-    route_store = app.state.floor_runtime.stage_route_store
-
-    assert private_prompt["action"] == "send_private_msg"
-    assert private_prompt["params"] == {
-        "user_id": 200,
-        "message": "Tell me privately.",
-    }
-    assert follow_up["action"] == "send_private_msg"
-    assert follow_up["params"] == {
-        "user_id": 200,
-        "message": "Tell me privately.",
-    }
-    assert route_store.active_group_stage("100") == "prepare-world"
-    assert route_store.private_stage_context("200") == ("100", "prepare-world")
-    pending = app.state.inbound_queue.pending_for_conversation("napcat:group:100")
-    assert [record.message_id for record in pending] == ["281"]
-    assert [record.text for record in pending] == ["cancel"]
-    assert len(service.inbounds) == inbound_count_after_cancel + 1
-    assert service.inbounds[-1].scope == "private"
-    assert diagnostics["model"]["runtime"]["requests"] == 0
-
-
 def test_napcat_websocket_ignores_self_messages(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
@@ -842,7 +541,7 @@ def test_napcat_websocket_ignores_self_messages(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 2601,
-                "raw_message": "/create world this should not start a build",
+                "raw_message": "self messages never enter a run batch",
             }
         )
 

@@ -14,7 +14,6 @@ from trpg_service.floor.pacing import (
     PacingDecision,
     PendingMessage,
 )
-from trpg_service.texts import BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED
 
 
 @dataclass
@@ -148,28 +147,19 @@ class ConversationWorker:
             kind=decision.decision,
         )
         try:
-            is_build_entry = (
-                current_stage == "build-world" and decision.reason == "entry_command"
-            )
             pause_probe = getattr(self.runtime, "is_safety_pause_active_event", None)
             pause_active = (
                 bool(pause_probe(_event_from_record(selected[-1])))
                 if pause_probe is not None
                 else False
             )
-            if decision.public_lead_in and not is_build_entry and not pause_active:
+            if decision.public_lead_in and not pause_active:
                 await self._send_group_text(selected[-1].group_id, decision.public_lead_in)
             events = [_event_from_record(record) for record in selected]
-            if is_build_entry and hasattr(self.runtime, "handle_event"):
-                actions = []
-                for event in events:
-                    actions.extend(await self.runtime.handle_event(event))
-            elif decision.decision == "process_stage":
+            if decision.decision == "process_stage":
                 stage_kwargs = {
                     "activate_group_stage": current_stage in {"build-world", "prepare-world"},
                 }
-                if current_stage == "run-world" and decision.reason == "entry_command":
-                    stage_kwargs["clear_group_stage"] = True
                 events = [
                     _event_from_record(record)
                     for record in _stage_forward_records(current_stage, selected)
@@ -189,17 +179,7 @@ class ConversationWorker:
             else:
                 actions = await self.runtime.process_run_events(events)
             for action in actions:
-                result = await self.dispatcher.send_action(action)
-                if (
-                    is_build_entry
-                    and action.get("action") == "send_private_msg"
-                    and result is not None
-                    and not getattr(result, "ok", False)
-                ):
-                    await self._send_group_text(
-                        selected[-1].group_id,
-                        BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED,
-                    )
+                await self.dispatcher.send_action(action)
             self.store.finish_job(
                 job.id,
                 consumed_event_ids=[record.id for record in selected],
