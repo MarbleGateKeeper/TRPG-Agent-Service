@@ -58,6 +58,7 @@ from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
 from trpg_service.records import RecordsService
+from trpg_service.retrieval import create_memory_embedding_pipeline
 from trpg_service.runners.memory_tools import RunMemoryRecallService
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.runners.tokenizer import ProviderTokenizer
@@ -169,6 +170,13 @@ async def _lifespan(app: FastAPI):
         close = getattr(getattr(app.state, "model_provider", None), "aclose", None)
         if callable(close):
             await close()
+        embedding_close = getattr(
+            getattr(app.state, "memory_embedding_pipeline", None),
+            "aclose",
+            None,
+        )
+        if callable(embedding_close):
+            await embedding_close()
 
 
 async def _workbench_sweeper_loop(
@@ -199,6 +207,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
+    app.state.memory_embedding_pipeline = create_memory_embedding_pipeline(
+        app.state.engine,
+        settings,
+        loop_getter=lambda: getattr(app.state, "main_loop", None),
+    )
     app.state.account_store = AccountStore(app.state.engine)
     app.state.group_whitelist_store = GroupWhitelistStore(app.state.engine)
     app.state.web_session_store = WebSessionStore(app.state.engine)
@@ -429,6 +442,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StageAuthorMemoryTools(
             engine=app.state.engine,
             artifact_root=settings.trpg_artifact_root,
+            embedding_pipeline=app.state.memory_embedding_pipeline,
         ),
         stage_material_tools,
         napcat_material_tools,
@@ -456,6 +470,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.run_memory_recall_service = RunMemoryRecallService(
         app.state.engine,
         settings.trpg_artifact_root,
+        embedding_pipeline=app.state.memory_embedding_pipeline,
     )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,

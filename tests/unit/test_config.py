@@ -1,6 +1,10 @@
 from pathlib import Path
 
-from trpg_service.config import Settings, resolve_web_search_openai_config
+from trpg_service.config import (
+    Settings,
+    resolve_memory_embedding_config,
+    resolve_web_search_openai_config,
+)
 
 
 def test_settings_accept_explicit_paths(tmp_path):
@@ -112,3 +116,66 @@ def test_settings_normalize_windows_strings():
     )
 
     assert isinstance(settings.trpg_artifact_root, Path)
+
+
+def test_memory_embeddings_are_disabled_by_default():
+    settings = Settings(_env_file=None)
+
+    assert settings.memory_embedding_provider == "disabled"
+    assert resolve_memory_embedding_config(settings) is None
+
+
+def test_memory_embeddings_use_dedicated_model_with_gateway_fallback():
+    settings = Settings(
+        _env_file=None,
+        openai_base_url="https://gateway.example.test/v1",
+        openai_api_key="gateway-key",
+        memory_embedding_provider="openai-compatible",
+        memory_embedding_model="embed-model",
+        memory_embedding_dimensions=12,
+        memory_embedding_timeout_sec=9.5,
+    )
+
+    config = resolve_memory_embedding_config(settings)
+
+    assert config is not None
+    assert config.provider == "openai-compatible"
+    assert config.base_url == "https://gateway.example.test/v1"
+    assert config.api_key == "gateway-key"
+    assert config.model == "embed-model"
+    assert config.dimensions == 12
+    assert config.timeout_sec == 9.5
+
+
+def test_incomplete_or_invalid_memory_embedding_config_degrades_to_disabled():
+    assert (
+        resolve_memory_embedding_config(
+            Settings(
+                _env_file=None,
+                memory_embedding_provider="openai-compatible",
+                memory_embedding_model="",
+                memory_embedding_dimensions=12,
+            )
+        )
+        is None
+    )
+    assert (
+        resolve_memory_embedding_config(
+            Settings(
+                _env_file=None,
+                memory_embedding_provider="fake",
+                memory_embedding_dimensions=65_537,
+            )
+        )
+        is None
+    )
+    assert (
+        resolve_memory_embedding_config(
+            Settings(
+                _env_file=None,
+                memory_embedding_provider="fake",
+                memory_embedding_dimensions=0,
+            )
+        )
+        is None
+    )

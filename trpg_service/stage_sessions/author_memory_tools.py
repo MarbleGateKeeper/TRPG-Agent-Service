@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from trpg_service.retrieval import (
+    MemoryEmbeddingPipeline,
     MemoryHit,
     MemoryIndexStore,
     MemorySearchService,
@@ -39,6 +40,7 @@ class StageAuthorMemoryTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path
     refresh_index: bool = True
+    embedding_pipeline: MemoryEmbeddingPipeline | None = None
 
     def _tool_handlers(self) -> dict:
         return {"recall_author_memory": self.recall_author_memory}
@@ -60,7 +62,16 @@ class StageAuthorMemoryTools(ToolDefinitionProviderMixin):
         search = MemorySearchService(self.engine)
         try:
             if self.refresh_index:
-                MemoryIndexStore(self.engine, self.artifact_root).sync()
+                index = (
+                    MemoryIndexStore(self.engine, self.artifact_root)
+                    if self.embedding_pipeline is None
+                    else MemoryIndexStore(
+                        self.engine,
+                        self.artifact_root,
+                        embedding_pipeline=self.embedding_pipeline,
+                    )
+                )
+                index.sync()
             if not search.index_available():
                 return _failure("memory_index_unavailable", normalized)
             raw_hits: list[MemoryHit] = []

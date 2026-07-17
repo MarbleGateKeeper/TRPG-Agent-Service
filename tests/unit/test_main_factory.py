@@ -39,10 +39,35 @@ def test_create_app_wires_operator_build_model_profile(tmp_path):
     assert isinstance(app.state.card_service.validator, CardMechanicsValidator)
     assert app.state.play_table_audit_store.engine is app.state.engine
     assert app.state.run_memory_recall_service.engine is app.state.engine
+    assert app.state.memory_embedding_pipeline is None
     assert (
         app.state.floor_runtime.memory_recaller.__self__
         is app.state.run_memory_recall_service
     )
+
+
+def test_create_app_wires_configured_embeddings_to_existing_consumers(tmp_path):
+    from trpg_service.main import create_app
+
+    app = create_app(
+        Settings(
+            _env_file=None,
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_db_url=f"sqlite:///{tmp_path / 'main-embeddings.db'}",
+            model_provider="fake",
+            memory_embedding_provider="fake",
+            memory_embedding_dimensions=4,
+        )
+    )
+
+    pipeline = app.state.memory_embedding_pipeline
+    author_handler = app.state.stage_session_service.tool_handlers[
+        "recall_author_memory"
+    ]
+
+    assert pipeline is not None
+    assert app.state.run_memory_recall_service.embedding_pipeline is pipeline
+    assert author_handler.__self__.embedding_pipeline is pipeline
 
 
 def test_provider_context_window_traverses_wrappers_and_uses_explicit_value():

@@ -7,7 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from trpg_service.ai.providers.base import ModelToolSpec
-from trpg_service.retrieval import MemoryIndexStore, MemorySearchService
+from trpg_service.retrieval import (
+    MemoryEmbeddingPipeline,
+    MemoryIndexStore,
+    MemorySearchService,
+)
 from trpg_service.runners.context_budget import RuntimeContextBudget
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import PlayTableRunRecord
@@ -86,6 +90,7 @@ class RunMemoryRecallService:
     engine: Engine
     artifact_root: Path
     refresh_index: bool = True
+    embedding_pipeline: MemoryEmbeddingPipeline | None = None
 
     def recall(
         self,
@@ -114,7 +119,16 @@ class RunMemoryRecallService:
         search = MemorySearchService(self.engine)
         try:
             if self.refresh_index:
-                MemoryIndexStore(self.engine, self.artifact_root).sync()
+                index = (
+                    MemoryIndexStore(self.engine, self.artifact_root)
+                    if self.embedding_pipeline is None
+                    else MemoryIndexStore(
+                        self.engine,
+                        self.artifact_root,
+                        embedding_pipeline=self.embedding_pipeline,
+                    )
+                )
+                index.sync()
             if not search.index_available():
                 return _failure(
                     request_id,

@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
 from trpg_service.retrieval.corpus import MemoryCorpusReader, MemorySource
+from trpg_service.retrieval.embeddings import MemoryEmbeddingPipeline
 from trpg_service.retrieval.scopes import RetrievalNotFound
 from trpg_service.retrieval.vector import invalidate_memory_embeddings
 from trpg_service.storage.db import session_scope
@@ -27,6 +28,7 @@ _FORBIDDEN_KINDS = frozenset({"rule", "safety-source", "audit"})
 class MemoryIndexStore:
     engine: Engine
     artifact_root: Path
+    embedding_pipeline: MemoryEmbeddingPipeline | None = None
 
     def rebuild(self) -> dict:
         initialize_memory_entry_search(self.engine)
@@ -68,6 +70,12 @@ class MemoryIndexStore:
                 session.delete(stale)
                 counts["deleted"] += 1
         invalidate_memory_embeddings(self.engine, invalidated_ids)
+        if self.embedding_pipeline is not None:
+            try:
+                self.embedding_pipeline.schedule()
+            except Exception:
+                # FTS is already committed; semantic maintenance must fail open.
+                pass
         return {"ok": True, "indexed": len(sources), **counts}
 
     def _all_sources(self, reader: MemoryCorpusReader) -> tuple[MemorySource, ...]:

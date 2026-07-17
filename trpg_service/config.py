@@ -16,6 +16,16 @@ class OpenAIWebSearchConfig:
     uses_dedicated_config: bool
 
 
+@dataclass(frozen=True)
+class MemoryEmbeddingConfig:
+    provider: str
+    base_url: str
+    api_key: str
+    model: str
+    dimensions: int
+    timeout_sec: float
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
@@ -41,6 +51,13 @@ class Settings(BaseSettings):
     build_model_context_window_tokens: int = 0
     build_model_request_token_cap: int = 0
     build_model_max_output_tokens: int = 4000
+
+    memory_embedding_provider: str = "disabled"
+    memory_embedding_base_url: str = ""
+    memory_embedding_api_key: str = ""
+    memory_embedding_model: str = ""
+    memory_embedding_dimensions: int = 1536
+    memory_embedding_timeout_sec: float = 30.0
 
     web_search_provider: str = "bridge"
     web_search_endpoint_url: str = ""
@@ -83,4 +100,52 @@ def resolve_web_search_openai_config(settings: Settings) -> OpenAIWebSearchConfi
         model=settings.openai_model,
         timeout_sec=settings.openai_timeout_sec,
         uses_dedicated_config=False,
+    )
+
+
+def resolve_memory_embedding_config(
+    settings: Settings,
+) -> MemoryEmbeddingConfig | None:
+    provider = settings.memory_embedding_provider.strip().casefold()
+    dimensions = settings.memory_embedding_dimensions
+    timeout_sec = settings.memory_embedding_timeout_sec
+    if (
+        provider not in {"fake", "openai-compatible"}
+        or isinstance(dimensions, bool)
+        or not isinstance(dimensions, int)
+        or dimensions <= 0
+        or dimensions > 65_536
+        or isinstance(timeout_sec, bool)
+        or not isinstance(timeout_sec, (int, float))
+        or timeout_sec <= 0
+    ):
+        return None
+    if provider == "fake":
+        return MemoryEmbeddingConfig(
+            provider=provider,
+            base_url="",
+            api_key="",
+            model=settings.memory_embedding_model.strip() or "fake-hash-projection-v1",
+            dimensions=dimensions,
+            timeout_sec=float(timeout_sec),
+        )
+    base_url = (
+        settings.memory_embedding_base_url.strip()
+        or settings.openai_base_url.strip()
+        or DEFAULT_OPENAI_BASE_URL
+    )
+    api_key = (
+        settings.memory_embedding_api_key.strip()
+        or settings.openai_api_key.strip()
+    )
+    model = settings.memory_embedding_model.strip()
+    if not api_key or not model:
+        return None
+    return MemoryEmbeddingConfig(
+        provider=provider,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        dimensions=dimensions,
+        timeout_sec=float(timeout_sec),
     )
