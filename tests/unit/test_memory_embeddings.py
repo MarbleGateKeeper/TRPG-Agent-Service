@@ -109,7 +109,10 @@ async def test_sync_commits_fts_before_nonblocking_embedding_tail(tmp_path, monk
     assert provider.started.is_set() is False
     with engine.connect() as connection:
         assert _fts_ids(connection, "vectors")
-    await asyncio.sleep(0)
+    for _attempt in range(500):
+        if provider.started.is_set():
+            break
+        await asyncio.sleep(0.01)
     assert provider.started.is_set() is True
     assert MemoryVectorStore(engine, dimensions=4).count() == 0
 
@@ -465,3 +468,39 @@ def _fts_ids(connection, query: str) -> list[int]:
             (normalized,),
         ).scalars()
     )
+
+async def test_embedding_tail_runs_sqlite_steps_off_the_event_loop(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'offloop-tail.db'}")
+    create_tables(engine)
+    provider = FakeEmbeddingProvider(dimensions=4)
+    pipeline = MemoryEmbeddingPipeline(
+        engine,
+        provider,
+        dimensions=4,
+        loop_getter=asyncio.get_running_loop,
+    )
+    index = _index_with_sources(
+        engine,
+        tmp_path,
+        monkeypatch,
+        [_source("source:offloop", "tail database work leaves the loop")],
+        pipeline=pipeline,
+    )
+    offloaded = []
+    real_to_thread = asyncio.to_thread
+
+    async def recording_to_thread(func, /, *args, **kwargs):
+        offloaded.append(getattr(func, "__name__", repr(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", recording_to_thread)
+
+    index.sync()
+    await pipeline.wait_idle()
+
+    assert "_pending_rows" in offloaded
+    assert "upsert_if_current" in offloaded
+    assert MemoryVectorStore(engine, dimensions=4).count() == 1

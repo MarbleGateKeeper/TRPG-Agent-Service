@@ -7,12 +7,11 @@ from pathlib import Path
 
 from sqlalchemy import delete, select
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DatabaseError, OperationalError
 
 from trpg_service.retrieval.corpus import MemoryCorpusReader, MemorySource
 from trpg_service.retrieval.embeddings import MemoryEmbeddingPipeline
 from trpg_service.retrieval.scopes import RetrievalNotFound
-from trpg_service.retrieval.vector import invalidate_memory_embeddings
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     MemoryEntryRecord,
@@ -37,7 +36,8 @@ class MemoryIndexStore:
         with session_scope(self.engine) as session:
             session.execute(delete(MemoryEntryRecord))
             session.add_all(_entry(source) for source in sources)
-        invalidate_memory_embeddings(self.engine)
+            # 向量清空与条目重建同事务:任一失败整体回滚,内容与向量不分叉。
+            _invalidate_embeddings_in_session(session)
         return {"ok": True, "indexed": len(sources)}
 
     def sync(self) -> dict:
@@ -69,7 +69,9 @@ class MemoryIndexStore:
                 invalidated_ids.append(stale.id)
                 session.delete(stale)
                 counts["deleted"] += 1
-        invalidate_memory_embeddings(self.engine, invalidated_ids)
+            # 向量失效与条目变更同事务(验收 8b M-B):事务后独立失效一旦失败
+            # 或中途崩溃,旧向量将因 hash 已一致且 NOT IN 补嵌而永久残留。
+            _invalidate_embeddings_in_session(session, invalidated_ids)
         if self.embedding_pipeline is not None:
             try:
                 self.embedding_pipeline.schedule()
@@ -112,6 +114,36 @@ class MemoryIndexStore:
             if source.kind.startswith("audit") or source.kind.startswith("rule"):
                 continue
             by_id.setdefault(source.source_id, source)
+
+
+def _invalidate_embeddings_in_session(session, entry_ids: list[int] | None = None) -> None:
+    """在当前条目事务内删除对应向量行;删除失败随事务整体回滚。
+
+    vec0 虚拟表的删除需要扩展在本连接可用;不可用时语义层本就整层不可用
+    (vector_available() 恒 False,无任何读者),跳过删除是可接受的边缘。
+    """
+    if entry_ids is not None and not entry_ids:
+        return
+    connection = session.connection()
+    try:
+        connection.exec_driver_sql("SELECT vec_version()").scalar_one()
+    except (DatabaseError, OperationalError):
+        return
+    exists = connection.exec_driver_sql(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        ("memory_entry_embeddings",),
+    ).scalar_one_or_none()
+    if exists is None:
+        return
+    if entry_ids is None:
+        connection.exec_driver_sql("DELETE FROM memory_entry_embeddings")
+        return
+    normalized = sorted({int(entry_id) for entry_id in entry_ids})
+    placeholders = ", ".join("?" for _entry_id in normalized)
+    connection.exec_driver_sql(
+        f"DELETE FROM memory_entry_embeddings WHERE rowid IN ({placeholders})",
+        tuple(normalized),
+    )
 
 
 def initialize_memory_entry_search(engine: Engine) -> None:

@@ -287,7 +287,9 @@ class MemoryEmbeddingPipeline:
     async def _embed_pending(self) -> None:
         started = monotonic()
         try:
-            rows = self._pending_rows()
+            # 同步 SQLite 步骤必须离开事件循环(验收 8b M-A):
+            # BEGIN IMMEDIATE + busy_timeout 在写锁竞争下可阻塞主循环数秒。
+            rows = await asyncio.to_thread(self._pending_rows)
         except Exception as exc:
             logger.warning(
                 "memory_embedding_sync_failed batchSize=0 embedded=0 errorType=%s",
@@ -311,7 +313,10 @@ class MemoryEmbeddingPipeline:
                         strict=True,
                     )
                 ]
-                upserted = self.vector_store.upsert_if_current(values)
+                upserted = await asyncio.to_thread(
+                    self.vector_store.upsert_if_current,
+                    values,
+                )
                 if upserted is None:
                     raise RuntimeError("vector_store_unavailable")
             except Exception as exc:

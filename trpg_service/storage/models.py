@@ -625,6 +625,9 @@ class VersionContentEntryRecord(Base):
 
 class MemoryEntryRecord(Base):
     __tablename__ = "memory_entries"
+    # AUTOINCREMENT:禁止 SQLite 复用已删除的最大 id——否则新行可能继承
+    # 残留在 vec0 表里的孤儿向量(验收 8b M-B)。
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)

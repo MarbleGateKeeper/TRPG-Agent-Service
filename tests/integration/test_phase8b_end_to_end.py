@@ -148,7 +148,7 @@ def test_phase8b_has_no_frontend_diff_or_new_http_route_surface(tmp_path):
         for marker in ("@app.", "@router.", "include_router(", "add_api_route(")
     )
     assert not any(
-        token in route.path.casefold()
+        token in getattr(route, "path", "").casefold()
         for route in app.routes
         for token in ("memory", "recall")
     )

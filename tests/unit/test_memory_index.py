@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
@@ -27,6 +28,7 @@ from trpg_service.artifact_packages.models import (
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.retrieval import MemoryIndexStore, MemorySearchService, MemorySource
 from trpg_service.retrieval import index as memory_index
+from trpg_service.retrieval.vector import MemoryVectorStore
 from trpg_service.storage.content_entries import _fts_query
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import (
@@ -534,3 +536,66 @@ def _fts_source_keys(connection, query: str) -> list[str]:
             {"query": normalized_query},
         )
     )
+
+def test_memory_entries_primary_key_never_reuses_deleted_ids(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'autoincrement.db'}")
+    create_tables(engine)
+
+    with engine.connect() as connection:
+        definition = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'memory_entries'"
+        ).scalar_one()
+
+    assert "AUTOINCREMENT" in str(definition).upper()
+
+
+def test_sync_invalidates_vectors_inside_the_entry_transaction(tmp_path, monkeypatch):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'atomic-invalidate.db'}")
+    create_tables(engine)
+    state = {"sources": (_memory_source("source:a", "alpha memory"),)}
+    monkeypatch.setattr(
+        MemoryIndexStore,
+        "_all_sources",
+        lambda self, reader: state["sources"],
+    )
+    index = MemoryIndexStore(engine, tmp_path / "artifacts")
+    index.sync()
+    store = MemoryVectorStore(engine, dimensions=2)
+    assert store.initialize() is True
+    with session_scope(engine) as session:
+        entry_id = session.scalars(select(MemoryEntryRecord)).one().id
+    assert store.upsert([(entry_id, [1.0, 0.0])]) is True
+    assert store.count() == 1
+
+    real_invalidate = memory_index._invalidate_embeddings_in_session
+
+    def failing_invalidate(session, entry_ids=None):
+        raise RuntimeError("vector_invalidate_failed")
+
+    state["sources"] = (_memory_source("source:a", "gamma memory"),)
+    monkeypatch.setattr(
+        memory_index,
+        "_invalidate_embeddings_in_session",
+        failing_invalidate,
+    )
+    with pytest.raises(RuntimeError):
+        index.sync()
+    with session_scope(engine) as session:
+        row = session.scalars(select(MemoryEntryRecord)).one()
+        assert row.text == "alpha memory"
+        assert row.id == entry_id
+    assert store.count() == 1
+
+    monkeypatch.setattr(
+        memory_index,
+        "_invalidate_embeddings_in_session",
+        real_invalidate,
+    )
+    report = index.sync()
+    assert report["updated"] == 1
+    with session_scope(engine) as session:
+        row = session.scalars(select(MemoryEntryRecord)).one()
+        assert row.text == "gamma memory"
+        assert row.id == entry_id
+    assert store.count() == 0
