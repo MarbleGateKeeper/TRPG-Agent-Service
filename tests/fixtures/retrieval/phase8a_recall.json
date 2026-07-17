@@ -1,0 +1,171 @@
+{
+  "fixtureVersion": 1,
+  "baseTime": "2000-01-01T00:00:00Z",
+  "cases": [
+    {
+      "id": "author-latest-scenario",
+      "category": "author-latest-version",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "latest scenario lore",
+      "expectedSourceIds": ["content:vce_scenario_latest"]
+    },
+    {
+      "id": "author-canon",
+      "category": "canon",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "root revealed canon",
+      "expectedSourceIds": ["canon:cnn_root"]
+    },
+    {
+      "id": "author-settlement",
+      "category": "settlement",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "prior settlement memory",
+      "expectedSourceIds": ["settlement:stl_prior"]
+    },
+    {
+      "id": "author-card-experience",
+      "category": "card-experience",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "prior card experience",
+      "expectedSourceIds": ["card-node:cnd_prior"]
+    },
+    {
+      "id": "author-ending",
+      "category": "ending",
+      "scope": "author",
+      "accountId": "acct_owner",
+      "seriesId": "ser_main",
+      "query": "prior ending memory",
+      "expectedSourceIds": ["ending:std_prior"]
+    },
+    {
+      "id": "run-series-adopted-overlay",
+      "category": "adopted-overlay",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "exact adopted overlay lore",
+      "expectedSourceIds": ["content:vce_overlay_adopted"]
+    },
+    {
+      "id": "run-series-settlement",
+      "category": "settlement",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "prior settlement memory",
+      "expectedSourceIds": ["settlement:stl_prior"]
+    },
+    {
+      "id": "run-series-card-experience",
+      "category": "card-experience",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "prior card experience",
+      "expectedSourceIds": ["card-node:cnd_prior"]
+    },
+    {
+      "id": "run-series-canon",
+      "category": "canon",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "root revealed canon",
+      "expectedSourceIds": ["canon:cnn_root"]
+    },
+    {
+      "id": "run-table-suspension",
+      "category": "table-narrative",
+      "scope": "run-table",
+      "tableId": "tbl_current",
+      "query": "current suspension memory",
+      "expectedSourceIds": ["suspension:tbl_current"]
+    },
+    {
+      "id": "run-table-departure",
+      "category": "table-narrative",
+      "scope": "run-table",
+      "tableId": "tbl_current",
+      "query": "current departure memory",
+      "expectedSourceIds": ["departure:seat_current"]
+    },
+    {
+      "id": "run-table-public-event",
+      "category": "run-public",
+      "scope": "run-table",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_PUBLIC_LOG_CANARY",
+      "expectedSourceIds": ["run-public:art_memory_run:session-log.public:1"]
+    },
+    {
+      "id": "run-table-private-event",
+      "category": "run-private",
+      "scope": "run-table",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_PRIVATE_LOG_CANARY",
+      "expectedSourceIds": ["run-private:art_memory_run:run.private-seat-s1.log:1:0"]
+    },
+    {
+      "id": "run-series-private-excluded",
+      "category": "private-cross-table",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_PRIVATE_LOG_CANARY",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-old-scenario-excluded",
+      "category": "outside-pinned-spectrum",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "old scenario lore",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-wrong-overlay-excluded",
+      "category": "unadopted-version",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_WRONG_ADOPTION_CANARY",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-later-table-excluded",
+      "category": "outside-pinned-spectrum",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "later settlement must not drift",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-rule-excluded",
+      "category": "rule-text",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_RULE_TEXT_CANARY",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-safety-excluded",
+      "category": "safety-source",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_SAFETY_SOURCE_CANARY",
+      "expectedSourceIds": []
+    },
+    {
+      "id": "run-series-cross-series-excluded",
+      "category": "cross-series",
+      "scope": "run-series",
+      "tableId": "tbl_current",
+      "query": "RETRIEVAL_CROSS_SERIES_CANARY",
+      "expectedSourceIds": []
+    }
+  ]
+}
