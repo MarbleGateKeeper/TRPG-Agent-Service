@@ -10,11 +10,18 @@ from pathlib import Path
 MAX_REPORT_ERRORS = 10
 MAX_REPORT_ERROR_LENGTH = 300
 MAX_REPORT_SUMMARY_LENGTH = 500
+_VENDORED_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 
 class RulePackageVerificationBridge:
-    def __init__(self, skill_source_root: str | Path, timeout_sec: float = 30.0):
-        self.skill_source_root = Path(skill_source_root)
+    def __init__(
+        self,
+        skill_source_root: str | Path | None = None,
+        timeout_sec: float = 30.0,
+    ):
+        self.skill_source_root = Path(
+            skill_source_root if skill_source_root is not None else _VENDORED_SERVICE_ROOT
+        )
         self.timeout_sec = timeout_sec
 
     def verify(self, bundle_dir: str | Path) -> dict:

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/session.schema.json",
+  "title": "桌面会话配置 / Session",
+  "description": "准备世界(第②段)的产出——**一份薄『桌面层』，搭在 build 的 scenario-bundle 上，而非另产一个胖世界模型**(prepare 重定位后的新产出形态)。prepare＝进游戏大厅：从 scenario 的玩家面菜单里**选**(选角/难度/可选规则) + **建角色** + **定安全**，结果落本文件。【不可变·自包含·可无限次重开】：要问玩家的事在准备期全部问完、角色定死、无待办玩家交互。run 吃 scenario-bundle + 本 session 实例化一份会话状态(*.run)去演化，绝不回写。实例扩展名 `*.session.json`。",
+  "type": "object",
+  "required": ["meta", "playerCharacters", "selectedDifficulty", "safety"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["scenarioId", "schemaVersion"],
+      "properties": {
+        "scenarioId": { "type": "string", "description": "本 session 对应的剧本 id(= scenario.meta.scenarioId)。" },
+        "schemaVersion": { "type": "string", "const": "0.1" }
+      }
+    },
+    "pins": {
+      "type": "object",
+      "description": "锁这一桌用的依赖版本(= scenario 的 backgroundPackages / rulePackages 锁版本)，保证重开一致。",
+      "properties": {
+        "background": { "type": "array", "items": { "type": "object", "required": ["package", "version"], "properties": { "package": { "type": "string" }, "version": { "type": "string" } } } },
+        "rules": { "type": "array", "items": { "type": "object", "required": ["package", "version"], "properties": { "package": { "type": "string" }, "version": { "type": "string" } } } }
+      }
+    },
+    "selectedCasting": {
+      "type": "array",
+      "description": "这一桌每个玩家选了哪个选角选项(引用 scenario.playerSetup.castingOptions)，并绑定到所建角色。",
+      "items": {
+        "type": "object",
+        "required": ["castingOptionRef", "pcId"],
+        "properties": {
+          "castingOptionRef": { "type": "string", "description": "引用 scenario.playerSetup.castingOptions[].id。" },
+          "pcId": { "type": "string", "description": "对应 playerCharacters[].id。" }
+        }
+      }
+    },
+    "playerCharacters": {
+      "type": "array",
+      "description": "**已固定**的玩家角色(准备期对话建卡完成；多人则多角色)。每个建在所选 castingOption 的标准上、按 statSchema(或 rule-pack 合法范围)校验过。run 时它们进入会话状态。",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "stats"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "stats": { "type": "object", "description": "符合 scenario.statSchema(自由叙事轨)或所挂规则引擎包定的合法范围(重规则轨)。" },
+          "leverage": { "type": "array", "items": { "type": "string" }, "description": "可动用的杠杆/筹码(须可追溯所选 castingOption 的 leverage / canon / statSchema)。" },
+          "drives": { "type": "object" },
+          "preferences": { "type": "string", "description": "玩家风格偏好(影响导演/难度)。" },
+          "importedFrom": { "type": "string", "description": "若由外部角色卡导入:来源与适配结果(导入卡同样按合法范围校验)。" },
+          "castingOptionRef": { "type": "string", "description": "本角色建在哪个 castingOption 上。" },
+          "mechanics": { "type": "array", "description": "可选·**这个角色装的机械内容/能力**(重规则轨·从 castingOption.contentRefs 装来、或自建时在标准内选定)——每条 `ruleRef`(引机制能力)或 `contentRef`(引包内容:职业/法术/装备)+`params`；形状同 world-model Entity.mechanics·由包的引擎/标准解释。**run 据此知道这角色会什么、按需从包 content 载完整数据喂引擎**(治『PC 内容到不了 run』断点)。", "items": { "type": "object", "additionalProperties": false, "anyOf": [ { "required": ["ruleRef"] }, { "required": ["contentRef"] } ], "properties": { "ruleRef": { "type": "string" }, "contentRef": { "type": "string" }, "params": { "type": "object" } } } }
+        }
+      }
+    },
+    "contentExtensions": {
+      "type": "array",
+      "description": "可选·**prepare 期造的「运行时额外规则数据」**(玩家自定种族/职业等·须所挂规则引擎包 content-schema 里该类型声明了 `runtimeExtensible.stage` 含 prepare·过 validate_content)。run 承接它(→ run-state.contentExtensions)。PC 的 `mechanics[].contentRef` 可指向这里某条。**不写回不可变包**(包不可变·这是 run 层数据)。",
+      "items": { "$ref": "world-model.schema.json#/$defs/ContentExtension" }
+    },
+    "seats": {
+      "type": "array",
+      "description": "可选·**座位表(多人/PVP 地基·L0 身份)**：座位＝**稳定编号的椅子**(`seatId` 贯穿全局)，skill 全程只认 seatId、**不认现实身份**。**座位↔现实玩家的映射归场务层**(运行态·可变·换人/离席/重连都在那处理·**不进本 durable 文件**·见 `floor-manager-contract.md`)。**角色 pcId 后贴**：入场先占空椅子(大厅期可无角色)、认领角色由 run/prepare 在对话里裁。run 据座位做 per-座位私密分发(L3)/视角隔离(L2)。**缺省=单流『整桌一个输入』**(solo/简单合作不变)。prepare 的『座位分配步』产出。",
+      "items": {
+        "type": "object",
+        "required": ["seatId"],
+        "additionalProperties": false,
+        "properties": {
+          "seatId": { "type": "string", "description": "座位稳定 id(身份锚·贯穿全局·skill 唯一认的 handle)。" },
+          "pcId": { "type": "string", "description": "可选·本座位控制的角色(→ playerCharacters[].id)。**选角后才贴**(大厅期椅子可空)。一个座位一个角色。" },
+          "displayName": { "type": "string", "description": "可选·玩家面 handle 快照(现实的人·非角色名)——**非权威**，权威的座位↔人映射在场务层。" },
+          "secretObjective": { "type": "object", "additionalProperties": false, "description": "可选·**本座位的隐藏目标(P2·PvP 本·prepare 从 scenario.castingOptions.secretObjective 私密分发到此座位)**：run 期落 overlay 的 audience=本 pcId、只此座位可见(L3)。", "properties": { "goal": { "type": "string" }, "hiddenRole": { "type": "string" }, "winsIf": { "type": "string" } } }
+        }
+      }
+    },
+    "selectedDifficulty": { "type": "string", "description": "选中的难度档——引用 scenario.difficultyPresets 里某档的 id。prepare 只**选**、不重定义(难度因果定义在 build)。" },
+    "selectedOptionalRules": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "这一桌开启的可选规则(引用 scenario.playerSetup.optionalRules[].id)。菜单外的＝回 build，不在此现造。"
+    },
+    "safety": {
+      "type": "object",
+      "description": "安全工具 · 准备期与玩家谈妥、运行时严格遵守。",
+      "required": ["stopSignal"],
+      "properties": {
+        "lines": { "type": "array", "items": { "type": "string" }, "description": "红线：绝对不出现的内容。" },
+        "veils": { "type": "array", "items": { "type": "string" }, "description": "帷幕：可发生但淡出/不细描。" },
+        "stopSignal": { "type": "string", "description": "叫停机制：玩家如何随时喊停/跳过/倒回，GM 立即照办、不追问。" },
+        "perPlayer": {
+          "type": "array",
+          "description": "可选·多人时逐座位的红线/帷幕(默认从严取并集)。`seat` 引用 seats[].seatId。",
+          "items": { "type": "object", "properties": { "seat": { "type": "string", "description": "引用 seats[].seatId(收紧·取代原裸字符串 player)。无座位表时可填 displayName。" }, "lines": { "type": "array", "items": { "type": "string" } }, "veils": { "type": "array", "items": { "type": "string" } } } }
+        }
+      }
+    },
+    "briefSpoilerFreeShown": { "type": "string", "description": "可选·实际向玩家展示过的无剧透简报(取自 scenario.playerSetup.briefSpoilerFree·留档供续团/新玩家参考)。" },
+    "tableGenSetup": { "type": "object", "description": "**仅 toolkit-generator/hybrid·开局共创仪式的产物(P3 充实)**：toolkit 模式下 prepare 不是『从菜单选』而是带桌子过 `scenario.meta.worldGenProtocol` 共建。authored 模式省略。", "properties": {
+      "relationshipSeeds": { "type": "array", "items": { "type": "string" }, "description": "关系网播种(ask-1-left/1-right 之类·谁和谁有什么关系)。" },
+      "toneAnswers": { "type": "object", "description": "定调问题的桌面答案(worldGenProtocol.genProcedure 各步现场填的结果)。" },
+      "initialWorld": { "type": "object", "description": "桌面共建的初始地图/社区/起点(toolkit 生成的世界初值·run 据此起步)。" },
+      "facilitatorAssignment": { "type": "string", "description": "谁当 facilitator/是否轮转(authorityDistribution=GMless/shared-transferable 时)。" }
+    } }
+  }
+}

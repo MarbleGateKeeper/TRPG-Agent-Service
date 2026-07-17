@@ -48,7 +48,6 @@ def test_retired_commands_are_dropped_before_runtime_and_queue(tmp_path):
             model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{tmp_path / 'retired-commands.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             napcat_access_token="test-token",
             public_base_url="http://localhost:8000/",
         )

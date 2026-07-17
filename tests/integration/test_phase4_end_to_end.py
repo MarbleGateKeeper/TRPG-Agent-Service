@@ -60,7 +60,6 @@ def _app(tmp_path: Path, clock: FakeClock):
             model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{tmp_path / 'phase4-e2e.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             napcat_access_token="test-token",
             public_base_url="https://trpg.example/",
         )

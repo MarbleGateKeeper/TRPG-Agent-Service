@@ -86,8 +86,6 @@ from trpg_service.build_workbench.workspace_view import (
     patch_proposals as workspace_patch_proposals,
 )
 from trpg_service.config import resolve_web_search_openai_config
-from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
-from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.library.service import LibraryError
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
@@ -155,7 +153,7 @@ def _material_service(request: Request) -> BuildWorkbenchMaterialService:
     return BuildWorkbenchMaterialService(
         request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        validation_bridge=request.app.state.validation_bridge,
         lifecycle=getattr(session_service, "lifecycle", None),
     )
 
@@ -286,9 +284,9 @@ def _bundle_tools(request: Request) -> StageBuildBundleTools:
     return StageBuildBundleTools(
         engine=request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        rule_package_verification_bridge=RulePackageVerificationBridge(
-            settings.trpg_skill_source
+        validation_bridge=request.app.state.validation_bridge,
+        rule_package_verification_bridge=(
+            request.app.state.rule_package_verification_bridge
         ),
     )
 

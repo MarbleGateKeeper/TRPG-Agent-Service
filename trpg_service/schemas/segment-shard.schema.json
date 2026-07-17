@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/segment-shard.schema.json",
+  "title": "SegmentShard",
+  "type": "object",
+  "description": "巨型战役(meta.scaleHandling=mega-campaign)的**段内分片**(把段内容拆到独立文件·内部代号 D1)。剧本主体太大不能一次读，故按 scope.staging 的段切片：**根 scn 只留世界级/跨段元素 + staging 索引；每个段把自己的 concrete 内容放进一个分片**(契约即本文件)，下游(prepare/run·build 逐段生成)按需只读当前段的分片。**复用 scenario 的同名字段定义**(不重复定义)——分片就是『剧本对象按段切出来的那一片承重内容』。交付时所有段分片仍须 concrete(红线不变·分片只为按需读取)。`segmentId` 对应 scope.staging[].id。",
+  "required": ["segmentId"],
+  "properties": {
+    "segmentId": { "type": "string", "description": "本分片对应的段 id(= scope.staging[].id)。" },
+    "beats": {
+      "type": "array",
+      "description": "本段的 concrete beat(通常是该段顶层 beat 的递归子树)。复用 scenario 的 Beat 定义。",
+      "items": { "$ref": "scenario.schema.json#/$defs/Beat" }
+    },
+    "localCanon": {
+      "description": "本段引入的局部正典(NPC/地点/物件承重事实·关系/事件/叙事/时钟/摘要)。结构同 scenario.localCanon。",
+      "$ref": "scenario.schema.json#/properties/localCanon"
+    },
+    "nodeGraph": {
+      "description": "本段的节点骨架(节点可挂 features 驱动生成侧重·边为段内连接·跨段连接靠 id+索引解析)。结构同 scenario.nodeGraph。",
+      "$ref": "scenario.schema.json#/properties/nodeGraph"
+    },
+    "defaultTimeline": {
+      "description": "本段的默认时间线拍(玩家不介入时本段世界自转基线)。结构同 scenario.defaultTimeline。",
+      "$ref": "scenario.schema.json#/properties/defaultTimeline"
+    },
+    "leads": {
+      "description": "本段的线索实文(Lazy GM 秘密+Alexandrian 线索语义·只写内容不绑发现地)。结构同 scenario.keyDetail.leads。",
+      "$ref": "scenario.schema.json#/properties/keyDetail/properties/leads"
+    },
+    "sideThreads": {
+      "description": "本段挂载的支线(有自身行动弧的副线/个人线·恒可选非阻塞)。结构同 scenario.sideThreads。",
+      "$ref": "scenario.schema.json#/properties/sideThreads"
+    },
+    "sea": {
+      "description": "本段的『海』(凡常世界质感/闲笔/演变·非剧情)。结构同 scenario.sea。巨型战役的海也分片、也写到出版级。",
+      "$ref": "scenario.schema.json#/properties/sea"
+    }
+  }
+}

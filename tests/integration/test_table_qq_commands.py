@@ -38,7 +38,6 @@ def _client(tmp_path: Path):
             model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{tmp_path / 'table-qq.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             napcat_access_token="test-token",
             public_base_url="https://trpg.example/base/",
         )

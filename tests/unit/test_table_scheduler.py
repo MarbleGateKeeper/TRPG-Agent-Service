@@ -279,7 +279,6 @@ def test_app_lifespan_runs_scheduler_startup_scan_with_platform_clock(tmp_path):
             _env_file=None,
             trpg_db_url=f"sqlite:///{tmp_path / 'lifespan-scheduler.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             model_provider="fake",
             model_response_cache_enabled=False,
         )

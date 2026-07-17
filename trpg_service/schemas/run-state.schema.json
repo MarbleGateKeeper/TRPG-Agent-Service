@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/run-state.schema.json",
+  "title": "本剧本活存档 / Scenario Save",
+  "description": "**单个剧本这一局**的活存档 = 可随时存读、跨会话续跑的工作态。实例扩展名 *.run.json。**每个剧本一份独立的 *.run——不跨剧本、不承载下一个剧本。** run-world 读写它、续跑读它(配合它引用的不可变 *.world)。**run-world 绝不读 *.camp 来开团。** 剧本**结团后**：把有持久后果的蒸馏进 *.camp(跨剧本结转层)，*.run 本身**留作结尾归档/回顾**(放着即可、不再被消费)。worldState 用写时复制：正典基底(引用) + 本局活叠加，改动只写活叠加、不复制庞大正典。世界无关：不含具体正典名。",
+  "type": "object",
+  "required": ["meta", "activeScenario", "worldState"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["campaignId", "schemaVersion"],
+      "properties": {
+        "campaignId": { "type": "string", "description": "所属战役(跨剧本结转态在同 campaignId 的 *.camp)。" },
+        "schemaVersion": { "type": "string", "const": "0.1" }
+      }
+    },
+
+    "activeScenario": {
+      "type": "object",
+      "description": "本局在跑哪个剧本/世界包。",
+      "required": ["scenarioId"],
+      "properties": {
+        "scenarioId": { "type": "string" },
+        "scenarioRef": { "type": "string", "description": "对应的源剧本 *.scn(世界本体/不可变内容/数值schema/难度档/接入点/线索都在它里面)；装配时与 sessionRef 一起读。" },
+        "sessionRef": { "type": "string", "description": "对应的桌面会话配置 *.session(这一桌的角色/选难度/可选规则/安全)；run 据 scenario+session 实例化本局。" }
+      }
+    },
+
+    "worldState": {
+      "type": "object",
+      "description": "**本局**演变中的世界 = 不可变正典基底(引用) + 本局活叠加。有效世界 = 正典切片(从背景包按需取) ＋ 本世界包已含态 ＋ 本 overlay。**正典不复制进来。** 本局游玩产生的全部变更直接写进 overlay。",
+      "required": ["basePins", "overlay"],
+      "properties": {
+        "basePins": {
+          "type": "array",
+          "description": "本局所基于的正典基底版本快照(锁版本保证可复现)。",
+          "items": {
+            "type": "object",
+            "required": ["package", "version"],
+            "properties": { "package": { "type": "string" }, "version": { "type": "string" } }
+          }
+        },
+        "overlay": {
+          "type": "object",
+          "description": "**本局活变更层**(play 产生的 established/generated/improvised-pending；非 canon)。`provenance` 标层。结团时有持久后果的蒸馏进 *.camp。复用 world-model 的节点/边定义。",
+          "properties": {
+            "entities": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Entity" } },
+            "events": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Event" } },
+            "narratives": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Narrative" } },
+            "relations": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Relation" } },
+            "summaries": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CommunitySummary" } },
+            "clocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" }, "description": "本剧本内的场景钟(战役慢钟在 *.camp.longHorizon)。" }
+          }
+        }
+      }
+    },
+
+    "resolvedCache": {
+      "type": "object",
+      "description": "可选·**run 内部的懒缓存**(解析后展平视图)。每实体单一有效态 = 【正典切片 + 剧本 localCanon + 本局 overlay】合并结果，免每拍跨源合并+判优先级。**WorldEdit 改动某实体→把它标失效(`dirty:true`)→下次访问时重算回填、刷新 refreshedAtSeq**(沿用 CommunitySummary.refreshedAtSeq 那套失效做法)。**注意：prepare 重定位后不再预编译镜像(scenePackets/resolvedSnapshot 已废)——本缓存纯由 run 自建自用、可丢弃可重建、不是真相源**(真相仍三层写时复制：正典切片→camp→run overlay)；run 只写 worldState.overlay + 标失效，绝不把它当真相直接改。",
+      "properties": {
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "effectiveCoreFacts": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CoreFact" } },
+              "effectiveStatus": { "type": "string" },
+              "refreshedAtSeq": { "type": "integer", "description": "上次重算的拍号。" },
+              "dirty": { "type": "boolean", "description": "true=源已变、缓存失效，下次访问须重算。" }
+            }
+          }
+        }
+      }
+    },
+
+    "ruleTraceLog": {
+      "type": "array",
+      "description": "**仅重规则轨·本局判定的规则遵循轨迹日志**(配合 resolution.ruleTrace)。每条记一次调规则引擎包的判定：触发了哪条机制/入口、取了哪个值、掷了什么(真随机·**来自包自带的引擎**)、得到什么效果(edits)。**用途**：①续跑一致(接档时调同一规则引擎包重放)；②自检/审计『判定真调了包、AI 没私自改数』(把『骰子诚实』扩成『规则诚实』的凭证)。自由叙事轨可空。",
+      "items": {
+        "type": "object",
+        "required": ["seq", "ruleRef"],
+        "properties": {
+          "seq": { "type": "integer", "description": "对应的拍号/判定序号。" },
+          "ruleRef": { "type": "string", "description": "触发的规则集机制 id。" },
+          "rulePackId": { "type": "string", "description": "出自哪个规则集(多包堆叠时定位)。" },
+          "trace": { "type": "object", "description": "可审计明细：用了哪个值/掷了什么(骰池→点数)/按效果表得什么效果(= resolution.ruleTrace 落档)。" }
+        }
+      }
+    },
+
+    "party": {
+      "type": "array",
+      "description": "本局**工作中的玩家角色态**(从 *.world 已固定角色起步；本局内的成长/受创/攒到的杠杆都记这里)。结团时把跨剧本该留的成长蒸馏进 *.camp.party。",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "stats"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "stats": { "type": "object", "description": "符合所用 statSchema 的当前态。" },
+          "leverage": { "type": "array", "items": { "type": "string" } },
+          "conditions": { "type": "array", "items": { "type": "string" }, "description": "当前状态/伤势(轻量·纯人话标签)。**结构化的机械状态(优势/掩护/抗性等)由所挂规则引擎包自管——它的引擎读写自己定义的状态形状·不在中央 schema 固定。**" },
+          "mechanics": { "type": "array", "description": "可选·**这角色装的机械内容/能力**(重规则轨·从 `session.playerCharacters[].mechanics` 承接·本局机械增改[升级/造物]在此更新)——每条 `ruleRef`/`contentRef`+`params`；形状同 world-model Entity.mechanics。run 据此知道 PC 会什么、按需从包 content 载完整数据喂引擎。", "items": { "type": "object", "additionalProperties": false, "anyOf": [ { "required": ["ruleRef"] }, { "required": ["contentRef"] } ], "properties": { "ruleRef": { "type": "string" }, "contentRef": { "type": "string" }, "params": { "type": "object" } } } },
+          "position": { "type": "object", "description": "可选·**per-座位位置覆盖(分头行动时·L1)**——缺省=用顶层共享 position(聚合默认·全队同镜头)；分头时填本座位单独位置。world-tick 据覆盖分歧做分镜。", "properties": { "scene": { "type": "string" }, "location": { "type": "string" }, "node": { "type": "string" } } },
+          "privateLog": { "type": "array", "description": "可选·**本座位私密历史(L3·供续跑)**——只此座位可见的私密旁白/信息/暗投记录(对应 overlay 里 audience 含本 pcId 的私密事实)。续跑恢复，不进合并 sessionLog。", "items": { "type": "object", "properties": { "seq": { "type": "integer" }, "note": { "type": "string" } } } }
+        }
+      }
+    },
+
+    "contentExtensions": {
+      "type": "array",
+      "description": "可选·**本局「运行时额外规则数据」**(从 session.contentExtensions 承接 + run 期新造:打造武器/升级·须所挂规则引擎包 content-schema 里该类型声明了 `runtimeExtensible.stage` 含 run·过 validate_content + createGate)。party/实体的 `mechanics[].contentRef` 可指向这里某条·引擎读内容时把它和包 content 一视同仁。**不写回不可变包**。结团时有持久价值者蒸馏进 `camp.ruleDataExtensions`。",
+      "items": { "$ref": "world-model.schema.json#/$defs/ContentExtension" }
+    },
+
+    "position": {
+      "type": "object",
+      "description": "现场位置指针(续跑读它接着跑)。**多人=共享/聚合默认镜头**(全队在一起时的位置)；分头时各座位用 `party[].position` 覆盖、world-tick 分镜。",
+      "properties": {
+        "scene": { "type": "string" },
+        "location": { "type": "string" },
+        "node": { "type": "string", "description": "在节点图的哪儿。" }
+      }
+    },
+    "spotlightLedger": {
+      "type": "array",
+      "description": "可选·**聚光灯账本(多人·落 multiplayer.md 文档承诺『住 *.run』却缺的字段)**：记每座位/角色最近出场拍号，导演据此主动点名冷落者(每人轮到戏)。",
+      "items": { "type": "object", "required": ["pcId"], "additionalProperties": false, "properties": { "pcId": { "type": "string", "description": "→ party[].id。" }, "lastSpotlightSeq": { "type": "integer", "description": "最近被聚光的拍号。" } } }
+    },
+
+    "pending": {
+      "type": "array",
+      "description": "待决项(动作进行到一半：未结的判定/选择/钩子)。",
+      "items": { "type": "string" }
+    },
+
+    "focusMemory": {
+      "type": "array",
+      "description": "焦点层 NPC 的工作记忆/反思(本局内有效)。",
+      "items": { "type": "string" }
+    },
+
+    "sessionLog": {
+      "type": "array",
+      "description": "本局的场次回顾(供续跑装配上下文与长线一致)。",
+      "items": {
+        "type": "object",
+        "required": ["seq", "recap"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "recap": { "type": "string" },
+          "gameTime": { "type": "string" }
+        }
+      }
+    },
+
+    "achievements": {
+      "type": "array",
+      "description": "**结团涌现识别**的成就(纯涌现·不预置)。玩时不填、不提示玩家(防『为刷而玩』)；**结团时**由『与 defaultTimeline 逐项比对找差异 + 从记录里筛故事』识别。玩家只见 `signifier.narrative`。`campWorthy` 者蒸馏进 *.camp。",
+      "items": { "$ref": "#/$defs/Achievement" }
+    },
+    "runGround": {
+      "type": "object",
+      "description": "**给现场发挥的世界底子**(只读)——从剧本的 `sea.worldLogic` 拷来的快照。**仅**当玩家深挖/戳到任何模组都不可能预先写到的极端边界时，run 照它**一致即兴**：新裁定必须从这底子推、并记进 worldState.overlay 保持前后一致。**承重不在这里**(承重世界本体已在 build 写实)；这只兜『无限的尾巴』。",
+      "properties": {
+        "worldLogic": { "type": "array", "items": { "type": "string" }, "description": "世界自洽逻辑(生计/物候/势力消长/亲缘…)的只读快照。" },
+        "tone": { "type": "string", "description": "本地基调(让即兴的语气一致)。" }
+      }
+    },
+    "foreshadowState": { "type": "array", "description": "**可选·长战役**伏笔账运行态：哪些 `scenario.foreshadowLedger` 条目已兑现/待兑现(run 在对应节点兑现伏笔时更新)。", "items": { "type": "object", "properties": { "id": { "type": "string" }, "status": { "type": "string", "enum": ["pending", "paid"] } } } },
+    "campaignProgress": { "type": "object", "description": "**可选·长战役**章节/里程碑进度(当前章、已过里程碑·驱动『升级绑剧情节点』而非刷怪)。", "properties": { "currentChapter": { "type": "string" }, "milestonesPassed": { "type": "array", "items": { "type": "string" } } } }
+  },
+
+  "$defs": {
+    "Achievement": {
+      "type": "object",
+      "description": "成就(纯涌现·叙事性认可)——给参与者满足感：代表发挥了不一样/超乎想象的**正面功能**、甚至**改写了原本命运的流向**。**不是打勾点数**(打勾刷分会毁内在动机、诱人为刷而玩)；奖励是『信息性』(确认你做到了)非『控制性』。由结团管线涌现识别：① 把 *.run 终态 与 defaultTimeline(玩家不介入的对照基线)逐项比对找差异、找出『被弯折的命运』→② 归因(but-for 检验 + Shapley 分摊·分离技巧与运气)→③ 从游玩记录里筛出金块(story-sift·越出人意料=含金量越高)→④ 四维打分→⑤ 人话叙事化。",
+      "required": ["achievementId", "signifier"],
+      "additionalProperties": false,
+      "properties": {
+        "achievementId": { "type": "string" },
+        "signifier": {
+          "type": "object",
+          "required": ["narrative"],
+          "properties": {
+            "title": { "type": "string", "description": "后台标题。" },
+            "narrative": { "type": "string", "description": "**玩家唯一可见字段**——叙事化认可段落(像一段回应玩家这一局的尾声/结语，非徽章)；含反事实时用『若没有你…』，但**只在确有实质差异时才摆反事实**。" }
+          }
+        },
+        "recipients": {
+          "type": "array",
+          "description": "归属(多人按 Shapley 边际贡献公平分摊功劳；没出力的剔除、防搭便车)。",
+          "items": {
+            "type": "object",
+            "required": ["characterId"],
+            "properties": {
+              "characterId": { "type": "string" },
+              "shapleyCredit": { "type": "number", "description": "边际贡献占比。" }
+            }
+          }
+        },
+        "siftProvenance": {
+          "type": "object",
+          "description": "涌现来源溯源。",
+          "properties": {
+            "logRefs": { "type": "array", "items": { "type": "string" }, "description": "sessionLog 拍号等。" },
+            "pattern": { "type": "string", "description": "命中的筛选模式 / LLM 识别理由。" }
+          }
+        },
+        "counterfactual": {
+          "type": "object",
+          "description": "改写命运的证据(可空)。playerNecessary=but-for 检验通过(即『若不是这位玩家这一手』检验：抽掉该玩家关键动作、世界照自转，结局会回退到对照基线)。",
+          "properties": {
+            "divergenceKind": { "type": "string", "description": "如 saved-the-doomed / toppled-faction / stopped-clock / world-state-shift…" },
+            "baselineFate": { "type": "string", "description": "defaultTimeline 里本会怎样。" },
+            "actualFate": { "type": "string", "description": "实际怎样。" },
+            "playerNecessary": { "type": "boolean" }
+          }
+        },
+        "scores": {
+          "type": "object",
+          "description": "含金量四维(改写命运给最高权)：meaningfulness=意义有多重、uniqueness=有多独特、unexpectedness=有多出人意料、positiveFunction=正面功能有多强。",
+          "properties": {
+            "meaningfulness": { "type": "number" }, "uniqueness": { "type": "number" },
+            "unexpectedness": { "type": "number" }, "positiveFunction": { "type": "number" }
+          }
+        },
+        "campWorthy": { "type": "boolean", "description": "是否够格升进 *.camp.chronicle 长线传奇(很出人意料 + 大的命运分叉 + 能在后续剧本里回响)。" }
+      }
+    }
+  }
+}

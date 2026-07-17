@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/background-package.schema.json",
+  "title": "背景包 / Background Package",
+  "description": "可复用·可堆叠·带依赖的正典单元（如『某世界』『某文明』『某地域』，或更碎的『某组织/种族/神明』）。作者写一次即可被多个剧本组合复用。【不可变·带版本(MAJOR.MINOR.PATCH)·自包含】。实例扩展名 *.bgpkg.json。组合语义=导入并保留本包自己的局部解释（扩展/细化被依赖包，原则上不矛盾；如需局部改写下层正典须显式登记+理由）。先于、并外活于任何剧本。",
+  "type": "object",
+  "required": ["meta", "canon", "hardConstraints"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "type": "string", "description": "包标识(如 void / crossroads / hanmo)。" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "三段版本号 MAJOR.MINOR.PATCH：MAJOR=破坏性正典变更(回头改写了被依赖方引用的某条既定设定，使下游引用失效)；MINOR=新增正典；PATCH=澄清/修订。" },
+        "title": { "type": "string" },
+        "scope": { "type": "string", "description": "粒度自由：大块的世界/文明，或更碎的可复用单元(一个组织/种族/神明)。" }
+      }
+    },
+    "dependsOn": {
+      "type": "array",
+      "description": "依赖声明(如 B dependsOn A、C dependsOn B)。组合时解析依赖图、按依赖优先级裁平局。",
+      "items": {
+        "type": "object",
+        "required": ["package", "version"],
+        "properties": {
+          "package": { "type": "string", "description": "被依赖包 id。" },
+          "version": { "type": "string", "description": "依赖的版本(精确或范围，如 >=1.2.0 <2.0.0)。" }
+        }
+      }
+    },
+    "canon": {
+      "type": "object",
+      "description": "本包的正典内容(canon 层 world-model 图)。复用 world-model 的节点/边定义；实体/事件/叙事的 provenance 应为 canon。**正典保真(治失真)**：角色等实体的承重事实(性别/称谓/物种/生死/关键关系)必须落进 `Entity.coreFacts`(原子化、置顶、强制注入)，**经构建世界导出问诊单填齐、并过导出对账**(claim 抽取+遗漏/扭曲/时间线/自一致性核验)；材料没明说的标 status=pending-review、不静默丢。质感放 textureFacts、人话放 summary(不当事实真源)。",
+      "properties": {
+        "entities": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Entity" } },
+        "events": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Event" } },
+        "narratives": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Narrative" } },
+        "relations": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Relation" } },
+        "summaries": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CommunitySummary" }, "description": "多海拔摘要：供选择性检索，不整体吞入(只取依赖栈相关切片入上下文)。" }
+      }
+    },
+    "hardConstraints": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "从本包蒸馏的⛔硬不变量：常驻、供下游约束(下层约束上层)。这是『始终在场』的那一小撮；全量正典在 canon 里被按需检索。"
+    },
+    "localOverrides": {
+      "type": "array",
+      "description": "本包对被依赖包正典的『局部改写』(如一个架空分支包故意改掉被依赖包的某条设定)。须显式登记——本包持有自己的局部视角，但改写必须有意、可见、带理由，不是隐式覆盖。",
+      "items": {
+        "type": "object",
+        "required": ["overrides", "newView", "reason"],
+        "properties": {
+          "overrides": { "type": "string", "description": "被改写的下层既定(引用其 id/描述)。" },
+          "newView": { "type": "string", "description": "本包的局部解释。" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "description": "冲突登记表(两阶段裁决的可复用记录)：堆叠时发现的跨包冲突 + 其裁决，记下来避免重复劳动。",
+      "items": {
+        "type": "object",
+        "required": ["with", "about", "resolution", "by"],
+        "properties": {
+          "with": { "type": "string", "description": "与哪个包冲突。" },
+          "about": { "type": "string", "description": "冲突点。" },
+          "resolution": { "type": "string", "description": "裁决结论(先意义协商=选哪种语义，再零和=保留哪条)。" },
+          "by": { "type": "string", "enum": ["dependency-precedence", "arbitration", "author"], "description": "依据：依赖优先(默认) / 无依赖关系同级的等权仲裁合并 / 作者裁定(真冲突)。" }
+        }
+      }
+    }
+  }
+}

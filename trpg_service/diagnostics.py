@@ -38,7 +38,6 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
         "napcat": _napcat_check(settings),
         "adminApi": _admin_api_check(settings),
         "storage": storage_diagnostics(settings),
-        "skillSource": _skill_source_check(settings),
     }
     return {
         "ok": all(check["status"] != "error" for check in checks.values()),
@@ -571,20 +570,6 @@ def _storage_backend(db_url: str) -> str:
     if "://" not in db_url:
         return "unknown"
     return db_url.split("://", 1)[0] or "unknown"
-
-
-def _skill_source_check(settings: Settings) -> dict[str, Any]:
-    exists = settings.trpg_skill_source.exists()
-    return {
-        "status": "ok" if exists else "error",
-        "configured": bool(str(settings.trpg_skill_source).strip()),
-        "exists": exists,
-        "message": (
-            "Original Skill source is readable."
-            if exists
-            else "Original Skill source does not exist."
-        ),
-    }
 
 
 def main() -> int:

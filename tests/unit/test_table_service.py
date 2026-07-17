@@ -349,7 +349,6 @@ def test_create_app_wires_phase3a_table_service(tmp_path):
             _env_file=None,
             trpg_db_url=f"sqlite:///{tmp_path / 'app.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             model_provider="fake",
             model_response_cache_enabled=False,
         )

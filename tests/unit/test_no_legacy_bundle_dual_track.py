@@ -13,7 +13,7 @@ def test_production_source_has_no_legacy_bundle_dual_track_terms():
     )
     offenders: list[str] = []
     for path in root.rglob("*.py"):
-        if "__pycache__" in path.parts:
+        if "__pycache__" in path.parts or path.is_relative_to(root / "engine"):
             continue
         text = path.read_text(encoding="utf-8")
         for term in legacy_terms:

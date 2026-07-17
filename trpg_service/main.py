@@ -192,6 +192,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Obsidian Gate", version="0.1.0", lifespan=_lifespan)
     app.state.settings = settings
+    app.state.validation_bridge = ValidationBridge()
+    app.state.rule_package_verification_bridge = RulePackageVerificationBridge()
     app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
@@ -244,7 +246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         artifact_root=settings.trpg_artifact_root,
         table_service=app.state.table_service,
         content=app.state.content_entry_service,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        validation_bridge=app.state.validation_bridge,
         audits=app.state.play_table_audit_store,
         run_links=app.state.play_table_run_store,
         validation_cache=app.state.scenario_run_validation_store,
@@ -260,8 +262,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         library=app.state.library_service,
         content=app.state.content_entry_service,
         artifact_root=settings.trpg_artifact_root,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        rule_verification_bridge=RulePackageVerificationBridge(settings.trpg_skill_source),
+        validation_bridge=app.state.validation_bridge,
+        rule_verification_bridge=app.state.rule_package_verification_bridge,
     )
     app.state.row_native_package_deriver = RowNativePackageDeriver(
         artifact_root=settings.trpg_artifact_root,
@@ -394,7 +396,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openai_model=web_search_openai_config.model,
         timeout_sec=web_search_openai_config.timeout_sec,
     )
-    stage_profile_provider = StageProfileProvider(settings.trpg_skill_source)
+    stage_profile_provider = StageProfileProvider()
     stage_material_tools = StageMaterialTools(
         app.state.engine,
         web_searcher=web_searcher.search,
@@ -410,7 +412,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StageProfileTools(stage_profile_provider),
         StageBuildTools(
             validation_bridge=StageJsonValidationBridge(
-                ValidationBridge(settings.trpg_skill_source),
+                app.state.validation_bridge,
                 settings.trpg_artifact_root / ".stage-validation",
             )
         ),
@@ -418,10 +420,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StageBuildBundleTools(
             engine=app.state.engine,
             artifact_root=settings.trpg_artifact_root,
-            validation_bridge=ValidationBridge(settings.trpg_skill_source),
-            rule_package_verification_bridge=RulePackageVerificationBridge(
-                settings.trpg_skill_source
-            ),
+            validation_bridge=app.state.validation_bridge,
+            rule_package_verification_bridge=app.state.rule_package_verification_bridge,
         ),
         StageBuildLedgerTools(),
         stage_material_tools,
@@ -430,7 +430,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.engine,
             artifact_root=settings.trpg_artifact_root,
             validation_bridge=StageJsonValidationBridge(
-                ValidationBridge(settings.trpg_skill_source),
+                app.state.validation_bridge,
                 settings.trpg_artifact_root / ".stage-validation",
             ),
         ),

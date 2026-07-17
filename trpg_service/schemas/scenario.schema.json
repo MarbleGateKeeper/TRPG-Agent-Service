@@ -1,0 +1,841 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/scenario.schema.json",
+  "title": "剧本对象 / Scenario",
+  "description": "构建世界(第①段)的产出，交给准备世界(总纲接口1)。用户=作者。= 戏剧/体验结构 + 背景与硬约束 + 会自转的力量 + 默认时间线 + 写实到可玩的世界 + **玩家面预设菜单**(人数/选角/建卡标准/难度/可选规则/接入点/强开场/数值体系/无剧透简报)。【不可变·带版本·自包含】：可无限次喂进准备世界，隔多久只要版本对应即可。**prepare 不再补可玩内容、只从本剧本的玩家面菜单里选**——故本剧本须自带接入点/数值schema/详细线索/强开场/玩家面菜单(prepare 重定位后由 build 写实)。",
+  "type": "object",
+  "required": ["meta", "hardConstraints", "arc", "defaultTimeline", "endingConditions"],
+  "additionalProperties": false,
+  "if": { "properties": { "meta": { "properties": { "source": { "const": "continue" } }, "required": ["source"] } } },
+  "then": { "required": ["continuation"] },
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["scenarioId", "schemaVersion", "source", "intendedExperience", "experienceProfile", "scope"],
+      "properties": {
+        "scenarioId": { "type": "string" },
+        "schemaVersion": { "type": "string", "const": "0.1", "description": "产出物带版本；同版本即可被下游无限次消费。" },
+        "source": { "type": "string", "enum": ["import", "request", "random", "continue"], "description": "来源适配器标记：导入扩展 / 按玩家要求 / 随机生成 / continue=战役续作。**四来源是同一输入模式的不同填充级别**(见 inputCompleteness)，只在摄入适配器不同(import抽脊/request扩词/random采种/continue读camp)，之后汇入同一条管线。" },
+        "contentMode": { "type": "string", "enum": ["authored-scenario", "authored-sandbox", "toolkit-generator", "hybrid"], "default": "authored-scenario", "description": "**内容模式·顶层元决策(决定整条产线形态·三段分流)**：authored-scenario=写实整本世界(默认·现有产线)；**authored-sandbox=有大量预写世界本体+单一GM权威，但开放据点留『用我给的表/功能标签即时生成』(开放世界沙盒本·per-site 见 nodeGraph.nodes[].siteContentMode)**；toolkit-generator=不写实世界、而产『生成世界的引擎』(生成协议 `worldGenProtocol` + 提示牌库 + 示范样板·世界由桌面共建·如 Wanderhome/Briar&Bramble)；hybrid=部分写实+部分生成(按部位)。**build 按它选产线、prepare 按它选『从菜单选』vs『开局共创仪式』、run 按它选『渲染写好的世界』vs『主持生成式游玩/混合』**。源真人剧本分析(D2/D4)。" },
+        "authorityDistribution": { "type": "string", "enum": ["single-GM", "rotating-facilitator", "shared-transferable", "GMless-distributed"], "default": "single-GM", "description": "叙事权分布(**结构性 mode·非程度档**)：single-GM=一个 AI-GM 持叙事权主持(默认)；rotating-facilitator=轮转主持人；**shared-transferable=叙事权可被玩家用投票/激励点实时争夺转移(run 须支持玩家改写既定虚构)**；GMless-distributed=无 GM·玩家共担·安全工具当唯一仲裁。**GM 权威强度/临场裁量度是连续『程度』、不另立离散档**(要记就用自由描述·不做成枚举值·守原理15)。run 据此决定主持模式、prepare 据此决定承接方式。" },
+        "worldAuthorship": { "type": "string", "enum": ["pre-authored", "gm-improvised", "table-generated"], "default": "pre-authored", "description": "世界由谁写：pre-authored=build 预写(默认)；gm-improvised=GM 临场；table-generated=桌面用生成工具现搓(配 toolkit-generator)。" },
+        "worldGenProtocol": { "type": "object", "description": "**仅 toolkit-generator/hybrid·『生成世界的引擎』本体(P3 充实)**：NPC/地点/环境的生成模板 + 提示牌库 + 示范样板 + 即兴主持程序(facilitationKit)。world 由桌面据此共建·非 build 预写。authored 模式省略。", "properties": {
+          "genProcedure": { "type": "array", "description": "生成流程/四问模板(What/Harm/Moves/Wants/Offers 之类·每步一问一表)。", "items": { "type": "object", "properties": { "step": { "type": "string" }, "question": { "type": "string" }, "table": { "type": "array", "items": { "type": "string" }, "description": "该步的随机表/提示词条。" } } } },
+          "promptDecks": { "type": "array", "description": "提示牌库(按主题分组的词条卡·桌面抽取驱动生成)。", "items": { "type": "object", "properties": { "id": { "type": "string" }, "theme": { "type": "string" }, "cards": { "type": "array", "items": { "type": "string" } } } } },
+          "exemplars": { "type": "array", "items": { "type": "string" }, "description": "示范样板(既教学又可直接搬用的生成结果范例)。" },
+          "safetyMechanics": { "type": "string", "description": "安全机制(toolkit 安全常是核心玩法·如 X卡/帷幕内建进生成流程)。" },
+          "facilitationKit": { "type": "object", "description": "**即兴主持程序(给 facilitator/run 的现场工具·P3)**。", "properties": {
+            "readingTheTable": { "type": "string", "description": "读人(看桌面能量/谁想说话)。" },
+            "pacing": { "type": "string", "description": "控速(何时收何时放)。" },
+            "promptCues": { "type": "array", "items": { "type": "string" }, "description": "任务纸条/提示线(给玩家的即兴种子)。" },
+            "yesAndProtocol": { "type": "string", "description": "yes-and/共创协议(怎么接住玩家 offer)。" },
+            "offScriptArbitration": { "type": "string", "description": "脱稿仲裁(无 GM 时谁来裁·安全工具兜底)。" } } }
+        } },
+        "contentModeLayers": { "type": "object", "additionalProperties": false, "description": "可选·**分层 contentMode(治『机制层写满+世界层外包』·机制壳类)**：同一本里机制层与世界层各自的写实度——与整本 contentMode 正交(一本可 contentMode=authored-scenario 但 worldLayer=delegated)。prepare/run 据此知世界层要不要现场承接/生成。源 D4。", "properties": { "mechanicsLayer": { "type": "string", "enum": ["authored", "delegated", "generated"], "description": "机制/规则层写实度：authored=写满 / delegated=委托GM补 / generated=toolkit生成。" }, "worldLayer": { "type": "string", "enum": ["authored", "delegated", "generated"], "description": "世界/设定层写实度(同上枚举)。" } } },
+        "conflictOrientation": { "type": "string", "enum": ["PvE", "PvP", "mixed"], "default": "PvE", "description": "**对抗朝向(P2·正交结构维·默认 PvE·守『别过度泛化』)**：PvE=玩家 vs 世界/NPC(默认·绝大多数本)；PvP=有玩家间对抗；mixed=PvPvE(主体合作但内嵌玩家间对抗)。**只标『有没有/多大程度有玩家间对抗』这一个正交问题——具体风味(政治博弈/竞技/隐藏身份/对称性/兵棋…)绝不在此预分类**(那会把某本当类型、且违原理15离散标签禁令)，而由 `competitive` 契约的字段(playerBalance/hiddenRoleDesign/turnStructure/winConditions…)与 `economicSystem`/`escalationGates` **连续刻画、可自由叠加**(一个 PvP 本可同时是政治资源博弈+隐藏身份+暗投对称)。非 PvE 才激活 `competitive` 契约——prepare 据它走选边/分发隐藏目标、run 据它主持对抗。" },
+        "inputCompleteness": { "type": "string", "enum": ["rich", "moderate", "sparse", "validated"], "description": "输入完备度旋钮(治『四来源其实是一套模式的不同填充级别』)：rich=作者给了大量信息(典型 import)；moderate=给了一些；sparse=极少关键词(典型 request/random)；validated=一套经 run 验证、玩家演化过的完整世界(典型 continue)。**build 的工作量≈目标规模−输入承载力**：completeness 越低，要生成的越多。与下方 `provenance` 字段配合(一个管『给了多少』、一个管『多该忠实保留』)。" },
+        "provenance": { "type": "string", "enum": ["author-canon", "validated", "author-intent", "ai-seeded"], "description": "输入权威度/可改度旋钮：author-canon=作者既有正典(高、须尊重)；validated=经 run 验证+玩家演化(continue，**最须忠实保留**、不可随意重塑)；author-intent=作者点单意图(须尊重)；ai-seeded=AI 撒种(random，可自由重塑)。供下游判断哪些可即兴改、哪些须照搬。大致与 source 相关但独立(同一 import 可能是粗点子=低权威或挚爱正典=高权威)。" },
+        "generationTier": { "type": "string", "enum": ["minimal", "full"], "description": "多样性引擎档位(作者每次 build 选『快而糙 vs 慢而精』)：minimal=维度+发散+陪审团+人挑(成本可控，默认问作者)；full=再加 规格约束+反套路闸门+MAP-Elites档案+可选轻量模拟-sifting(质量/多样性最高，token 成本显著)。大规模剧本可建议升 full。" },
+        "scaleHandling": { "type": "string", "enum": ["standard", "mega-campaign"], "default": "standard", "description": "体量处理模式。**standard(默认)**=常规剧本，单文件、一次性整本 concrete 生成。**mega-campaign**=巨型战役专门模式，仅在体量大到一次性具体化不可行、且作者**坚持要一个剧本而非拆成多场**时 opt-in(步1 分流闸门先劝拆成 continuation 多场·见 build skill)。mega 下：**递归按序生成**(每段 charter→可选中间层 charters→concrete)、**每段写出独立分片**(scope.staging[].shardPath·D1 物理分家)、交付时仍**全 concrete**(红线不变·分片只为按需读取不一次性 load·若远段天生依赖前段玩法而不该现在定死=该走『劝拆』而非塞进一个 build)。生成成本/质量差异须人话告知作者。" },
+        "intendedExperience": { "type": "string", "description": "本剧本要给的体验的**人话摘要标签**(真源是 `experienceProfile`——多维 profile 才是结构化真源；本字段只是它一句话的便读摘要，并供选预算主量纲)。推荐值(开放)：conflict | mystery | exploration | slice-of-life | sightseeing | mixed | <自定>。**冲突非默认**，玩家有明确风格要求(如『和平、只是逛逛』)以玩家为准、不硬塞冲突。" },
+        "experienceProfile": {
+          "type": "object",
+          "required": ["anchor", "axes"],
+          "description": "本剧本的**多维体验 profile**(体验引擎产物·后台案头·**不掀玩家**)：刻画『要给什么体验』并据此**路由该用哪些生成引擎、压制哪些**(惊讶/峰终/主题/涌现…只在对的体验里增值，放错地方=为效果而效果)。**多维连续配比、非离散标签**——永不当作『属于X类』，只记各轴取值+主导/次要(原型论:只出配比+离原型距离)。是真源；`intendedExperience` 只是它的人话摘要。据输入自适应的**次序控制流**产出、收口到清晰 `anchor`(详见 build skill `references/experience-engine.md`)。**开放**：`axes` 不锁枚举，工具箱罩不住的体验可现场第一性派生(provenance=derived)或现场研究(researched)新轴、**直接进 `axes` 标 provenance·不另存过程日志**。",
+          "properties": {
+            "anchor": { "type": "string", "description": "收口后的清晰前提/命题(premise/thesis)。无论体验先行/材料先行/共生自举哪条次序路径，最终都必须收敛到它——否则下游 beat 树会漂流、收尾哑火(收口铁律)。" },
+            "orderingMode": { "type": "string", "enum": ["experience-first", "material-first", "co-evolution"], "description": "本 profile 由哪条次序路径产出：experience-first(作者指明体验→据体验生成种子)/material-first(丰富材料→反推固有体验、勿外加扭曲)/co-evolution(稀疏或随机→采便宜锚→yes-and 长出另一端→fan-out 评分→按规模决定是否迭代)。" },
+            "semanticLayer": { "type": "array", "items": { "type": "string" }, "description": "语义皮肤=题材元素(可自由杂交·低风险·几乎不影响路由)。混血时这层是材质，不决定体验。" },
+            "syntacticSkeleton": { "type": "string", "description": "句法骨架=主导体验逻辑的结构(决定路由·高风险)。混血先定句法主从(哪种体验逻辑主导结构)，语义只当材质。**下游路由几乎只看它。**" },
+            "axes": {
+              "type": "array",
+              "minItems": 1,
+              "description": "体验的多维刻画(连续配比)。**开放数组、不锁枚举**——核心工具箱轴(情绪正负 Valence/唤起强度 Arousal/掌控感 Dominance权能/松散自由↔结构规则 paidia-ludus/创作优先级 GNS〔游戏性·叙事·模拟三取向〕/情感弧形状/反思深度·余味…)与现场派生/研究的新轴同构并存。每轴带『成功条件/反目标』供下游反向生成特化检查项(rubric)。",
+              "items": {
+                "type": "object",
+                "required": ["axis", "role"],
+                "properties": {
+                  "axis": { "type": "string", "description": "维度名(开放·非枚举)。" },
+                  "value": { "type": "string", "description": "该轴取值/配比(连续描述，非离散标签)。" },
+                  "role": { "type": "string", "enum": ["dominant", "secondary", "flavor"], "description": "主导/次要/调味——下游对 dominant 轴的成功条件零容忍、对 flavor 可妥协。" },
+                  "successConditions": { "type": "string", "description": "这一轴靠什么成立(第一性推导的成功条件)。" },
+                  "antiGoals": { "type": "string", "description": "这一轴被什么毁掉/退化(反目标)——反向生成特化质量检查项的来源。" },
+                  "provenance": { "type": "string", "enum": ["core-toolkit", "derived", "researched"], "description": "本轴来源：core-toolkit(先验工具箱)/derived(现场第一性派生)/researched(现场搜索/研究钉出、**结果当场消化进本轴**)。" }
+                }
+              }
+            },
+            "tensions": {
+              "type": "array",
+              "description": "张力检测(防混血退化)：两高权轴的成功条件相矛盾时记此并给解法。已知互斥如 恐惧×掌控感(fear×power)、随机×自由玩耍(alea×paidia)、游戏性×叙事(G×N)、爽快代偿×情感重量。",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "axes": { "type": "array", "items": { "type": "string" }, "description": "冲突的轴。" },
+                  "conflict": { "type": "string", "description": "为何互斥。" },
+                  "resolution": { "type": "string", "description": "解法：分时(时间交替)或分层(空间/层次分担)。" }
+                }
+              }
+            },
+            "engineRouting": {
+              "type": "array",
+              "description": "据 profile 把生成引擎库**路由**成 on/off/加权(下传 run 用作导演节拍/判定调参/引擎开关)。引擎库含现有(多样性/前向模拟/features 自转引擎[dramatic/sandbox/rhythmic]/反套路/种子潜力评估/峰终/主题过滤/戏剧性反讽/惊讶)与待建(涌现 sim+sift·大尺度才建)。",
+              "items": {
+                "type": "object",
+                "required": ["engine", "mode"],
+                "properties": {
+                  "engine": { "type": "string" },
+                  "mode": { "type": "string", "enum": ["on", "off", "weight"] },
+                  "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "rationale": { "type": "string", "description": "据哪条轴的成功条件/反目标如此路由(带因果)。" }
+                }
+              }
+            },
+            "qualityRubric": { "type": "array", "items": { "type": "string" }, "description": "特化质量检查项——由被激活轴的 antiGoals 反向生成(如恐怖 profile:『玩家此刻是否仍感到不能正面战胜威胁』)。出厂核查与 run 期自检都用。" }
+          }
+        },
+        "backgroundPackages": {
+          "type": "array",
+          "description": "本剧本依赖的背景包引用(可堆叠，自动解析依赖：若 B 依赖 A 则先拉入 A)。复用写好一次的正典，不必每次从讲故事重导入。",
+          "items": {
+            "type": "object",
+            "required": ["package", "version"],
+            "properties": {
+              "package": { "type": "string" },
+              "version": { "type": "string" }
+            }
+          }
+        },
+        "background": { "type": "string", "description": "可选·临时内联背景(无现成背景包时的一次性世界设定；正式/复用应改用 backgroundPackages)。" },
+        "rulePackages": {
+          "type": "array",
+          "description": "可选·本剧本采用的**规则引擎包**引用(每个是一个**自带 Python 引擎+数据+rules.md 的包**·契约 rule-engine.schema.json·可堆叠/锁版本·像 backgroundPackages 一样)。**不挂＝自由叙事轻量轨**(AI 当场裁量 + 内联真随机掷骰·现状不变)；**挂了＝重规则/既有系统轨**(COC/DND/自定重策略·**run 读包的 rules.md、调包自带的引擎执行**·中央不跑规则、只在交付前用 verify_bundle 验证包编译对了没)。归 build 选用/编写。(字段名沿用 rulePackages·语义已是『规则引擎包』。)",
+          "items": { "type": "object", "required": ["package", "version"], "properties": { "package": { "type": "string" }, "version": { "type": "string" } } }
+        },
+        "scope": {
+          "type": "object",
+          "required": ["targetScale", "primaryCurrency", "contentBudget"],
+          "description": "剧本规模与多币种内容预算(治『没有量的概念』+『场景跨量级』)。**规模不冷问，而是评估输入承载力后与作者双向商定**(内容富→AI 提议规模；内容贫→作者给目标驱动生成)；据体验类型选**主量纲**、倒推预算；进度仪表贯穿全程。`工作量≈目标规模−承载力`。",
+          "properties": {
+            "targetScale": { "type": "string", "enum": ["one-shot", "mini-campaign", "long-campaign"], "description": "目标规模档(承载力评估后商定)。one-shot≈3–4小时/1核心情境;mini-campaign≈4–12场;long-campaign≈40–80场/多区域。开放可扩展,拿不准偏小、但该大敢大。" },
+            "estimatedHours": { "type": "number", "description": "目标可玩时长(小时)。" },
+            "primaryCurrency": { "type": "string", "enum": ["beats", "nodes", "fronts"], "description": "预算主量纲(按 `experienceProfile` 的句法骨架/主导轴选)：线性戏剧→beats(框定情境+价值转向)；探索沙盒→nodes(节点+连通度)；战役→fronts(派系/慢钟/战线)。**因为 scene 是跨量级分形单元、不能当唯一量纲。**" },
+            "contentBudget": {
+              "type": "object",
+              "description": "多币种预算(目标值)：三层并存(骨架 nodeGraph / 血肉 beats / 心跳 fronts)，主量纲那层是『玩穿』判据。校准后面每步该产多少。",
+              "properties": {
+                "beats": { "type": "integer", "description": "框定情境(beat)目标数(线性向主量纲)。" },
+                "nodeGraph": {
+                  "type": "object",
+                  "description": "节点骨架预算(探索向主量纲)。承载力≈节点×连通度的组合爆炸。",
+                  "properties": {
+                    "nodeCount": { "type": "integer" },
+                    "meanConnectivity": { "type": "number", "description": "平均每节点进/出线索数(三线索律要求 ≥3进/≥3出)。" }
+                  }
+                },
+                "fronts": { "type": "integer", "description": "派系/战线数(战役向主量纲；建议 ≥2–3 制造交叉压力)。" }
+              }
+            },
+            "carryingCapacityNote": { "type": "string", "description": "输入承载力评估：这材料/点单天然能撑多大(用主量纲表述)。" },
+            "workloadNote": { "type": "string", "description": "工作量=目标规模−承载力：为正=要生成多少、为负(给了大材料却要小剧本)=要筛选聚焦哪些。" },
+            "progress": {
+              "type": "object",
+              "description": "进度仪表(已备/目标，按主量纲)——治『拉满也十几轮就穿』。build 全程维护,出厂反映实备量。",
+              "properties": {
+                "preppedNote": { "type": "string", "description": "如『已备 5/6 beat、8 节点、2 front』。" }
+              }
+            },
+            "staging": {
+              "type": "object",
+              "description": "剧本内分段＝**生成脚手架**(治『大 scope 一次性具体化只能产梗概』)：把大体量剧本切成段、**一段段地高质量生成、最后合成一个完整剧本**。**它不是增量交付、不是先出能玩的部分**——『长战役』指剧本体量长，不是在 build 阶段拆段分期交付。**交付前所有段都必须细化到 `concrete`(整本可跑)**；`staged` 只是 build 期『这段还没生成完』的中转态、**绝非交付态**(出厂可玩体量闸门要求全段 concrete)。若真要拆成可分开玩的场次＝那是**不同的 build-world 任务/不同剧本对象**(经 continuation 串联)，不属于同一剧本的 staged 段。与跨剧本 camp 循环正交；与递归(深度分形·生成脚手架的另一轴)正交并存。",
+              "properties": {
+                "segmented": { "type": "boolean", "description": "本剧本是否采用剧本内分段。" },
+                "segments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "status"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "summary": { "type": "string" },
+                      "status": { "type": "string", "enum": ["concrete", "staged"], "description": "concrete=已具体到可跑(承重骨已铺)；staged=尚未生成、待细化(交付前必须全部转成 concrete)。" },
+                      "charter": { "type": "string", "description": "延后段的细化指引(crystallizeCharter＝约束+种子)，使后续具体化是照指引推导出来、而非凭空现编。" },
+                      "trigger": { "type": "string", "description": "何时具体化此段(玩家推进到/某条件触发)。" },
+                      "shardPath": { "type": "string", "description": "**仅 meta.scaleHandling=mega-campaign**：本段 concrete 内容所在的分片文件(包内相对路径，如 `shards/seg-1.shard.json`，契约 segment-shard.schema.json)。物理分家(把段内容拆到独立文件·内部代号 D1)：段内的 beats 深层/localCanon/nodeGraph 节点/defaultTimeline 拍/leads/sideThreads 住分片，根 scn 只留世界级元素 + 本 staging 索引。**本字段 + 交付包 manifest.shards + index.md 合起来就是分片索引**(不另造索引)。常规剧本(standard)省略。" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "toneDial": { "type": "string", "enum": ["无失败", "温和", "中性", "致命"], "description": "致死性档。**无失败**=零致死/失败转为『温柔的事态向前』而非惩罚(治愈/观光/生活流本的合法档·是正向设计不是难度缺失·配 difficultyPresets 的安心档)。" },
+        "dramaSimDial": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.3, "description": "导演手轻重，默认 0.3 偏模拟。" }
+      }
+    },
+    "hardConstraints": {
+      "type": "array",
+      "description": "⛔ 不可违背条目(正典/物理/边界/前提锁)，约束此后生成的一切。**支持『真锁 vs 可覆盖』分级**：裸字符串=默认 `locked`(真锁·零作者负担)；只有作者想把某条开放成玩家可调时，才写成对象标 `tier:overridable`。**重定位后**：玩家不再在 prepare 期运行时魔改约束——想动约束的体验由 build 预设成 `playerSetup.optionalRules`(作者写实·标 constraintTier)，prepare 只从中选。`tier` 标这条能否被作者开放成可选项：locked=绝不开放；overridable=可作可选规则、prepare 呈现其影响。",
+      "items": {
+        "oneOf": [
+          { "type": "string", "description": "裸约束＝默认 locked(真锁)·零作者负担的简写(大多数硬约束就是一句锁死的文本，不必写成对象)。" },
+          {
+            "type": "object",
+            "required": ["constraint", "tier"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint": { "type": "string", "description": "约束内容。" },
+              "tier": { "type": "string", "enum": ["locked", "overridable"], "description": "locked=前提/正典/物理真锁(玩家不可覆盖)；overridable=平衡性/风味约束(玩家可在 prepare 覆盖，但触发偏离确认)。" },
+              "overrideCost": { "type": "string", "description": "可选·若 overridable：覆盖会破坏什么体验(供 prepare 回玩家确认『偏离光谱』时引用)。" }
+            }
+          }
+        ]
+      }
+    },
+    "arc": {
+      "type": "object",
+      "description": "体验结构——按 intendedExperience 取形。冲突弧有反派与高潮；游览/日常则是好奇·惊奇·关系的曲线 + 满足的收束，**可无冲突无高潮**。",
+      "required": ["throughline"],
+      "properties": {
+        "throughline": { "type": "string", "description": "这段体验到底关于什么(冲突 / 谜题 / 一片值得逛的地方 / 一段关系…)。" },
+        "stakesOrDraw": { "type": "string", "description": "赌注(冲突向) 或 吸引力(非冲突向：什么让玩家想继续看下去)。" },
+        "climax": { "type": "string", "description": "可选：若有高潮，它是必将到来的、走向由玩家弯折；游览/日常可无。" },
+        "beats": {
+          "type": "array",
+          "description": "节拍/框定情境。**beat 是尺度无关的原子单元、可递归**(scene 是跨量级分形单元，不能当固定刻度)——见 $defs/Beat。",
+          "items": { "$ref": "#/$defs/Beat" }
+        },
+        "curveNote": { "type": "string" }
+      }
+    },
+    "invariants": {
+      "type": "object",
+      "description": "脊的『底线』——一组必须守住的约束，**不是一条写死的事件链**。模拟(见 simulation-pillar)在这些约束内自由跑，出厂时校验它们都还守着。**必须稀**：只放作者真在乎的命题/伦理/物理底线，不放『先发生A、再发生B』这种纯排序(排序交给模拟撞出来)。底线写太多＝退回『处处写死』。",
+      "properties": {
+        "existence": {
+          "type": "array",
+          "description": "必须保留的元素(例：某角色始终可敬可悯、某物本章碰不到、玩家角色不许被起名)。",
+          "items": { "type": "object", "required": ["mustHold"], "properties": {
+            "ref": { "type": "string", "description": "指向哪个实体/设定(id 或人话指代)。" },
+            "mustHold": { "type": "string", "description": "必须守住的是什么(人话一句)。" },
+            "rationale": { "type": "string", "description": "为什么这是底线。" }
+          } }
+        },
+        "propositionTension": {
+          "type": "array",
+          "description": "命题的正反两方必须都有活的承载者，谁都不许塌成纯反派或纯受害者。",
+          "items": { "type": "object", "properties": {
+            "ideaCarrier": { "type": "string", "description": "正方(作者要肯定的一面)由谁承载。" },
+            "counterCarrier": { "type": "string", "description": "反方(有力的对立面)由谁承载。" }
+          } }
+        },
+        "peaks": {
+          "type": "array",
+          "description": "必须出现的体验拍——只写它要起的作用，不写由谁、第几拍发生(那交给模拟撞出来)。",
+          "items": { "type": "object", "required": ["functionDesc"], "properties": {
+            "functionDesc": { "type": "string", "description": "这个高潮/转折要起什么作用(例：在确知判死的处境下做一个不可逆抉择)。" },
+            "mustOccur": { "type": "boolean", "default": true },
+            "whoWhenOpen": { "type": "boolean", "default": true, "description": "由谁、在第几拍撞出来，敞开。" }
+          } }
+        }
+      }
+    },
+    "designPressures": {
+      "type": "object",
+      "description": "可选·按需。把 arc 落成『会自转的力量』。**和平/游览体验可以没有敌对力量**——那就留空或只放中性的活物(过路人、市集、天气)。若有压力，须满足『因果+角色意图双满足』，填 intentBasis。下游实例化为 world-model 的实体+关系+时钟。",
+      "properties": {
+        "factions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "goal", "intentBasis", "features"],
+            "properties": {
+              "id": { "type": "string" }, "name": { "type": "string" },
+              "goal": { "type": "string" }, "plan": { "type": "string" },
+              "intentBasis": { "type": "string", "description": "此计划为何是该派系/角色可信的自身意图(因果+角色意图双满足)。**IPOCL 强制项**：每股力量必填，缺则不合格。" },
+              "resources": { "type": "string" }, "clock": { "type": "string" },
+              "features": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/Feature" },
+                "description": "『性质特征集』(取代旧 selfRunKit)——**可叠加**：这股力量同时具哪些性质(dramatic/sandbox/rhythmic/派生)，每个 feature 自带其自转规格 + 生成参数。**命脉强制项**：每股力量必有 ≥1 个 feature(否则 run 阶段无法自转)；至少一个 feature 的自转子结构(dramatic/sandbox/rhythmic)被其 type 强制填全。一股力量可既 dramatic 又 sandbox(如『可探索的危险据点』)。"
+              }
+            }
+          }
+        },
+        "keyCharacters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "goal", "intentBasis"],
+            "properties": {
+              "id": { "type": "string" }, "name": { "type": "string" },
+              "goal": { "type": "string" }, "situation": { "type": "string" },
+              "relationToThroughline": { "type": "string" }, "intentBasis": { "type": "string", "description": "**IPOCL 强制项**：此角色的目标/行动为何是其可信自身意图(因果+角色意图双满足)。" },
+              "features": { "type": "array", "items": { "$ref": "#/$defs/Feature" }, "description": "可选·若此角色是会自转的力量(有自身行动弧)，挂其性质特征集(同 factions.features)。" }
+            }
+          }
+        }
+      }
+    },
+    "defaultTimeline": {
+      "type": "array",
+      "description": "玩家不介入时世界自转的逐拍基线。**它是模拟筛出来的结果、不是手写设计的**(各力量按独立时钟真跑→记录→筛出有故事性的拍·见 simulation-pillar)。无冲突体验里它可能就是『日子照常过』。运行世界要用。**每拍应能回指模拟记录(simTraceRef)以证明是真跑出来的、不是凑的。**",
+      "items": {
+        "type": "object",
+        "required": ["seq", "description"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "description": { "type": "string" },
+          "participants": { "type": "array", "items": { "type": "string" } },
+          "effects": { "type": "string" },
+          "drivenBy": { "type": "string", "description": "可选·驱动本拍的高阶动机(模拟里这股力量真正怕什么/谁会背叛谁),而非『X所以X』的浅因果。" },
+          "secondOrderRipples": { "type": "array", "items": { "type": "string" }, "description": "连锁影响——这一拍给【其它】力量制造了什么损失/机会、引出哪些分叉。**注意：只有承重事件(recruitable:true)才必须算连锁；『海』里的事件(如一个老人按自然规律死去)允许 0 条连锁、『他只是死了』。**" },
+          "rippleStatus": { "type": "array", "description": "可选·每条连锁的命运：传开了(fired)还是哑火了(fizzled，没传到后续)。**真实世界大量扰动会哑火，故 fizzled 应 ≥40%**；哑火的连锁留在文本里(让人看见『差点发生但没成』)但不进任何后续拍的 drivenBy。", "items": { "type": "object", "properties": {
+            "ripple": { "type": "string" },
+            "status": { "type": "string", "enum": ["fired", "fizzled"] },
+            "rollRef": { "type": "string", "description": "可选·定这条命运的掷骰(指向 sim-trace)。" }
+          } } },
+          "simTraceRef": { "type": "string", "description": "可选·回指 run/<id>.sim-trace.jsonl 的某几行——证明本拍是真模拟跑出来、不是手写凑的。" },
+          "randomnessNote": { "type": "string", "description": "可选·若本拍走向由真随机(内联 random.SystemRandom·先承诺两个结果再掷)定夺,记下骰果与所选分支(诚实留痕,不偷改)。" }
+        }
+      }
+    },
+    "endingConditions": {
+      "type": "array",
+      "description": "收束条件——与体验相称：冲突向=高潮如何触发；游览/日常向=何为『一次满足的游历的自然收尾』。**这是『默认/通常会到的收束』、不是封闭的结局枚举**：除非作者明确要锁死结局集，否则**给涌现留空间**——玩家有信息的真实弯折可达成设计者未列出的结局(原理6 玩家是改写者+反量子巨魔+涌现成就)。**唯一的硬边界是 `hardConstraints`**（如某剧本锁『无力量回归』，则力量型翻盘被禁、但非力量的逆转/翻盘仍可涌现）。**别把『默认收束』误写成『只可能这几种』。**",
+      "items": {
+        "type": "object",
+        "required": ["trigger"],
+        "properties": {
+          "trigger": { "type": "string" },
+          "towardClose": { "type": "string" },
+          "openness": { "type": "string", "description": "可选·标明此收束是『默认/通常』而非排他；以及留给涌现的空间(哪些非默认结局玩家可凭真实弯折达成、只受 hardConstraints 约束)。" }
+        }
+      }
+    },
+    "endingMatrix": {
+      "type": "array",
+      "description": "**可选·长战役/多结局分支本**(区别于 `endingConditions` 的底线收束·这是多结局的**分叉矩阵**)。每个结局＝一组承重事实开关的组合 → 一段结局演出 + 战后逐 NPC if-then 结算。仍守『**结局别封闭**』：这是默认/通常会到的分叉、不是封闭枚举(玩家有信息的真实弯折可达成没列的结局·只受 hardConstraints)。run 结团时据玩家终态算到哪个结局 + 逐 NPC 结算(见 run `session-state.md`)。",
+      "items": { "type": "object", "required": ["id", "whenFacts"], "properties": {
+        "id": { "type": "string" },
+        "whenFacts": { "type": "array", "items": { "type": "string" }, "description": "触发本结局的承重事实开关组合(如 [烧了枫树, 杨兰槿存活])。" },
+        "epilogue": { "type": "string", "description": "本结局的演出/收场文本要点。" },
+        "npcFates": { "type": "array", "items": { "type": "object", "properties": { "npc": { "type": "string" }, "fate": { "type": "string" } } }, "description": "战后逐 NPC if-then 结算(谁活/谁死/谁去向)。" }
+      } }
+    },
+    "foreshadowLedger": {
+      "type": "array",
+      "description": "**可选·长战役**：跨章伏笔的**埋设→兑现账**(治长战役伏笔回环管理)。每条记『在哪埋下、预期在哪兑现、兑现成什么』。run 据此在对应节点兑现伏笔、并在 `run-state.foreshadowState` 标已兑现/待兑现。",
+      "items": { "type": "object", "required": ["id", "planted"], "properties": {
+        "id": { "type": "string" },
+        "planted": { "type": "string", "description": "在哪/怎么埋下(章节/场景/细节)。" },
+        "payoff": { "type": "string", "description": "预期在哪兑现、兑现成什么。" }
+      } }
+    },
+    "difficultyPresets": {
+      "type": "array",
+      "description": "可选·**难度档定义**(从 prepare 收回 build·治『难度被现场即兴生成』)。『这本怎么变难变易、各档调哪些旋钮、各档什么体验』是与脊/致死性/时钟耦合的**设计判断**、归 build。prepare 只**呈现给玩家选 + 按这桌人数/选角缩放**，run 执行。**『无失败/安心』档是合法档**(治愈/观光/生活流本：致死性=无、失败=温柔的事态向前、导演缓冲最大、不推致命钟)——是正向设计、不是难度缺失。",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "description": "档名(如 温和/标准/致命 或 普通/英雄)。" },
+          "experienceNote": { "type": "string", "description": "这档玩起来什么体验(人话·给玩家选时看)。" },
+          "knobs": { "type": "object", "description": "这档把哪些旋钮调成什么(判定门槛/对抗强度/时钟凶猛度/致死性/资源稀缺/导演缓冲…·与 toneDial/时钟段数等真源一致)。" },
+          "runtimeAdjustable": { "type": "boolean", "description": "true=这档允许 run 临场重调(GM 按规则微调)。" },
+          "lethalSoftening": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "**确定性致命软化（故事档安全网·诚实裁量 B4det·零 AI 分配裁量）**：本档是否把『致命的 PC 结果』**确定性地**转成 `险胜`(带价存活)。**作者声明、玩家选这档即同意安全网存在**(接诚实的难『知情同意』·docs/00 原理8/22)；**致命档应 enabled:false**(死了就死·玩家选极端档即同意无救)。**确定性=规则一律触发、不由 AI 挑何时/救谁**(这才避开『分配任意性』那个谄媚漏洞)；每次触发留 ruleTrace。",
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "convertTo": { "type": "string", "description": "转成什么(默认 险胜=带价存活·并发症由 run 按声明施加)。" },
+              "appliesTo": { "type": "string", "description": "对哪类结果触发(如 致命的PC伤害结果)·**这一击是否『致命』须由硬判据[如 HP≤0]定、不是 AI 凭感觉**·每次触发落 ruleTrace 受审计。" },
+              "limit": { "type": "string", "description": "可选·人话次数上限说明(如 每场一次)。**机器强制看 `maxUses`**。" },
+              "maxUses": { "type": "integer", "minimum": 1, "description": "可选·**机器强制的次数上限**——run 从裁量账本数已用次数、交给包引擎的安全网逻辑判，用尽则不再软化(死了就死)。缺省=不限次(故事档『没人会冤死』也是合法声明)。" },
+              "note": { "type": "string", "description": "人话说明(给玩家选档时看·如『本档不会让你在最扫兴时冤死』)。" }
+            }
+          }
+        }
+      }
+    },
+    "playerSetup": {
+      "type": "object",
+      "description": "**玩家面预设菜单**(build 著·prepare 只从中选·治『prepare 没数据可选、剧本不考虑人数与建卡』)。整张菜单经 build「玩家面封装」步与作者确认。难度档另见 `difficultyPresets`(同属这张菜单)。**想要菜单外的体验＝回 build 改/加**(选角/重投影/玩家魔改不再是 prepare 的运行时引擎，而是这里作者预设的选项)。",
+      "additionalProperties": false,
+      "properties": {
+        "briefSpoilerFree": { "type": "string", "description": "给玩家看的无剧透简报(这是什么本/基调/体验·绝不含暗线)——prepare 上桌时展示。" },
+        "partySize": {
+          "type": "object",
+          "required": ["supportsSolo", "supportsMulti"],
+          "description": "预计支持几个人跑——**单人和多人都要明确表态**(治『剧本不考虑人数』)。",
+          "properties": {
+            "min": { "type": "integer", "minimum": 1 },
+            "max": { "type": "integer", "minimum": 1 },
+            "supportsSolo": { "type": "boolean" },
+            "supportsMulti": { "type": "boolean" },
+            "note": { "type": "string", "description": "人话说明(如『最佳 2–3 人，单人也可但某线会变难』)。" }
+          }
+        },
+        "statStandard": { "type": "string", "description": "这桌角色的强度基准/点数预算(人话或结构)。**自由叙事轨**在此给；**重规则轨**可空(走规则引擎包定的合法范围)。" },
+        "castingOptions": {
+          "type": "array",
+          "minItems": 1,
+          "description": "**选角菜单**(每个具体写·零通用化负担)——预定角色(pregen)/允许自建(self-build)/原型模板(archetype)。prepare 据此让玩家选 + 建卡，**不自造重投影**。",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "descriptionSpoilerFree": { "type": "string" },
+              "kind": { "type": "string", "enum": ["pregen", "self-build", "archetype"], "description": "pregen=预定角色(作者写好的主角)；self-build=玩家自建；archetype=给模板让玩家填。" },
+              "pregenRef": { "type": "string", "description": "kind=pregen：指向 localCanon/canon 里写好的主角实体 id。" },
+              "contentRefs": { "type": "array", "items": { "type": "string" }, "description": "可选·**这个选角带哪些规则引擎包内容**(职业/起手法术/装备的 content id·见 content-system.md)。prepare 建卡时据它把内容装进角色、过包标准校验；self-build 可在标准内自选。" },
+              "leverage": { "type": "array", "items": { "type": "string" }, "description": "这个选项能动用的杠杆/下手接口(影响接入点/强开场·须可追溯既有 canon/statSchema)。" },
+              "entryRefs": { "type": "array", "items": { "type": "string" }, "description": "这个选项从哪些 `accessPoints` 入(per-option 落点·Requirement B)。" },
+              "strongStartRef": { "type": "string", "description": "这个选项用哪个 `strongStart` id。" },
+              "characterCreation": {
+                "type": "object",
+                "description": "**仅 self-build/archetype**：建卡标准(治『自建角色没有硬性/推荐要求』)。",
+                "properties": {
+                  "hardRequirements": { "type": "array", "items": { "type": "string" }, "description": "**硬性要求(MUST)**：prepare 建卡时强制、过不了拦回(如『必须是该城居民/有理由身处案发地/不得超出某力量层级』)。" },
+                  "recommendedRequirements": { "type": "array", "items": { "type": "string" }, "description": "**推荐要求(SHOULD)**：建卡引导、不拦(如『最好与谜案有个人利害』)。" },
+                  "statStandard": { "type": "string", "description": "本选项的强度基准(覆盖顶层 statStandard)。" }
+                }
+              },
+              "secretObjective": { "type": "object", "additionalProperties": false, "description": "可选·**该角色/选项的隐藏目标(P2·PvP 本·接座位地基)**：只有扮此角色的玩家知道的秘密胜利条件/身份。prepare 把它**私密分发**给该座位(run 期落 overlay 的 audience=该 pcId·L3)；run 据它算独立胜负、隐藏信息只对该座位可见。", "properties": { "goal": { "type": "string", "description": "秘密目标(人话)。" }, "hiddenRole": { "type": "string", "description": "隐藏身份(社交推理类·某玩家暗藏的真实阵营/身份)。" }, "winsIf": { "type": "string", "description": "达成判据(可指向 competitive.winConditions 某 id 或自含)。" } } }
+            }
+          }
+        },
+        "optionalRules": {
+          "type": "array",
+          "description": "**自定义/可选项菜单**(作者预设·prepare 选·菜单外＝回 build)。取代旧 prepare 的 playerOverlay 运行时魔改。",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "descriptionSpoilerFree": { "type": "string" },
+              "impactSpoilerFree": { "type": "string", "description": "只说影响类别(会让战斗变轻松/改难度平衡/可能跳过某些挑战…)·不剧透。" },
+              "constraintTier": { "type": "string", "enum": ["safe", "affects-balance", "affects-canon"], "description": "这条可选规则的影响层级(供 prepare 呈现风险)。" }
+            }
+          }
+        }
+      }
+    },
+    "statSchema": { "type": "object", "description": "本剧本**数值体系**(能力/杠杆/状态维度及其含义·从 prepare 收回 build)。**自由叙事轨(没挂规则引擎包)：build 写实**(它知道考验什么)；**重规则轨：省略**，合法范围由所挂**规则引擎包**定(包的数值定义/内容标准·中央无 statModel 字段·两轨纪律不破)。prepare 建卡按它(或规则引擎包合法范围)校验、run 判定用它。" },
+    "economicSystem": {
+      "type": "object",
+      "description": "**可选·经营/跑商类型**(规则诚实轨)：经济世界态。**定价/结算是机制 → 走 rule-pack 的经济机制(kind=custom + engine 注册的经济 compute·如 `econ.price`)机械执行、AI 不口算市场价**(规则诚实·留 ruleTrace·反谄媚硬闸:钱/货不够引擎直接拒)；run 期市场周期=一个 `features.simClock` 推进、经济态(资金/库存/市场)住 `run-state.worldState.overlay`。世界可信度是这类本的承重判据(经济基底＝双演的海)。",
+      "properties": {
+        "goods": { "type": "array", "description": "商品表(产料→加工→销售闭环)。", "items": { "type": "object", "properties": { "id": { "type": "string" }, "basePrice": { "description": "基准价。" }, "supplyTier": { "type": "string", "description": "供需档位(大量盈余/平衡/抢购一空…·定价修正按它)。" }, "inputs": { "type": "array", "items": { "type": "string" }, "description": "原料链。" } } } },
+        "pricingRuleRef": { "type": "string", "description": "定价机制 ruleRef(指向所挂规则引擎包的经济机制能力·按供需档+修正算价)。" },
+        "marketClockRef": { "type": "string", "description": "市场周期时钟 id(驱动供需/事件改价·一个 simClock)。" },
+        "couplingToEndings": { "type": "string", "description": "经济结果如何耦合结局(如『资金达标→出兵→打通商路』·呼应 endingMatrix.whenFacts)。" },
+        "currencies": { "type": "array", "description": "可选·**多币种(P2·政治/经济竞技类)**：声誉/人脉/权力/资金等多种资源币及其兑换。", "items": { "type": "object", "properties": { "id": { "type": "string" }, "label": { "type": "string" }, "convertsTo": { "type": "array", "description": "可兑换的其它币+率+损耗。", "items": { "type": "object", "properties": { "currency": { "type": "string" }, "rate": { "description": "兑换率(如 3:7)。" }, "loss": { "description": "兑换损耗(如 10%)。" } } } } } } },
+        "decayRules": { "type": "array", "description": "可选·**腐蚀/损耗规则**(如某种交易降低某资源·『以权谋钱必伤公信』之类)。", "items": { "type": "object", "properties": { "trigger": { "type": "string" }, "effect": { "type": "string" } } } }
+      }
+    },
+    "competitive": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "**可选·PVP 上层通用契约(P2·仅 conflictOrientation≠PvE 时)**：玩家间对抗的胜负/平衡/回合/仲裁/隐藏目标——**通用层进 build；具体兵棋(战宽/工事/部队等窄类型数值)走 rule-pack 的 kind=custom compute、不焊进本契约**(守『别过度泛化』·架构同 COC/经济)。prepare 据此选边/分发隐藏目标、run 据此主持回合/仲裁/算胜负(暗投走座位私密通道·独立胜负走座位视角隔离)。",
+      "properties": {
+        "winConditions": { "type": "array", "description": "**胜负条件(区别于 endingMatrix 的世界结局·这是玩家/阵营胜负)**。", "items": { "type": "object", "required": ["id", "condition"], "properties": { "id": { "type": "string" }, "who": { "type": "string", "description": "谁的胜利条件(seat/阵营/角色·空=通用)。" }, "condition": { "type": "string", "description": "达成判据(如『选帝侯会议得12/17票』)。" } } } },
+        "zeroSumStructure": { "type": "string", "description": "零和程度/此消彼长结构(如『利益集团支持度排他·一方得即他方失』)。" },
+        "playerBalance": { "type": "string", "description": "可选·玩家间平衡设计(作者自定·**不预设方向**——起始对称/非对称、有无平衡阀、是否允许滚雪球，全由作者按本作意图定·build 只如实记录、**不内建任何平衡偏好**)。" },
+        "turnStructure": { "type": "object", "description": "回合/行动结构。", "properties": { "mode": { "type": "string", "enum": ["sequential", "simultaneous-secret"], "description": "sequential=顺序行动；simultaneous-secret=同时秘密提交(暗投·走座位私密通道)。" }, "note": { "type": "string" } } },
+        "conflictArbitration": { "type": "object", "description": "玩家间冲突仲裁。", "properties": { "method": { "type": "string", "enum": ["vote", "bid", "duel", "war"], "description": "怎么裁(投票/竞价/决斗/战争)。" }, "deadlockBreaker": { "type": "string", "description": "解死锁规则(如平局由中立领袖定/三轮不出则重创稳定度)。" } } },
+        "eliminationHandling": { "type": "object", "description": "出局机制。", "properties": { "trigger": { "type": "string", "description": "出局条件(如威望<30)。" }, "onEliminate": { "type": "string", "description": "出局后果(如资源被瓜分)。" }, "reentry": { "type": "string", "description": "能否/如何再加入。" } } },
+        "tiebreaker": { "type": "string", "description": "平局裁决。" },
+        "hiddenRoleDesign": { "type": "object", "description": "社交推理/隐藏身份设计(与 castingOptions.secretObjective 配合)。", "properties": { "generation": { "type": "string", "description": "暗牌怎么生成(开局私骰/分发)。" }, "smokescreen": { "type": "string", "description": "烟雾弹(非隐藏者也可能现可疑特征·制造人人可疑)。" }, "revealTrigger": { "type": "string", "description": "揭示触发条件。" }, "deceptionReward": { "type": "string", "description": "成功隐瞒的奖励(如跨局难度调节)。" } } }
+      }
+    },
+    "escalationGates": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "**可选·等级闸门状态机(P2·政治/大战略类)**：一条压力轴分级，**每级机械开关哪些行动合法**(如某等级才解锁某类行动·跌破某级则某些动作非法/局面终止)——把『制度约束』做成所有玩家共享、可被策略操纵的规则地形。状态用 world-model Clock 表(复用 localCanon.clocks)。run 据当前级过滤合法动作。",
+      "properties": {
+        "axes": { "type": "array", "description": "压力轴(每条分级+每级合法动作)。", "items": { "type": "object", "required": ["id", "levels"], "properties": { "id": { "type": "string", "description": "轴 id(可绑一个 Clock id)。" }, "name": { "type": "string" }, "clockRef": { "type": "string", "description": "关联的 world-model Clock id(localCanon.clocks)。" }, "levels": { "type": "array", "description": "从低到高各级。", "items": { "type": "object", "properties": { "level": { "type": "integer" }, "range": { "type": "string", "description": "对应数值区间。" }, "legalActions": { "type": "array", "items": { "type": "string" }, "description": "本级**开放**的行动(其余视为非法·run 据此过滤)。" }, "forbiddenActions": { "type": "array", "items": { "type": "string" }, "description": "本级**封禁**的行动。" } } } } } } }
+      }
+    },
+    "keyDetail": {
+      "type": "object",
+      "description": "到骨架级即止。Build 保证世界『活、且处处留得出口让玩家介入』——不是封闭过场；但**具体玩家接入点交给准备世界设计**(它才知道真实玩家是谁)。",
+      "properties": {
+        "places": { "type": "array", "items": { "type": "string" } },
+        "characters": { "type": "array", "items": { "type": "string" } },
+        "leads": { "type": "array", "items": { "type": "string" }, "description": "线索种子。判据:每个核心结论应有 ≥3 条线索指向,且线索只写『内容』不绑『在哪发现』(发现方式临场即兴;Alexandrian 三线索律+秘密与线索法)。完整的节点线索冗余由准备世界播种。" },
+        "openings": { "type": "array", "description": "世界天然对外敞开、可被介入的『缝隙』。**裸字符串=只标缝隙(无需被引用时的简写)；对象={id,desc}=带 id 的缝隙**，供 `accessPoints.where` 稳定引用。build 现据这些缝隙具体写 `accessPoints`(接入点已收回 build)。", "items": { "oneOf": [ { "type": "string" }, { "type": "object", "required": ["id", "desc"], "additionalProperties": false, "properties": { "id": { "type": "string" }, "desc": { "type": "string" } } } ] } },
+        "wonders": { "type": "array", "items": { "type": "string" }, "description": "奇景地点——值得驻足惊奇的去处(Lazy GM 备团八步之一,常被漏)。" },
+        "rewards": { "type": "array", "items": { "type": "string" }, "description": "奖励种子(Lazy GM 八步之一,常被漏)。" },
+        "strongStartHooks": { "type": "array", "items": { "type": "string" }, "description": "把玩家直接拖进场的开场钩子的素材(强开场的具体形态由准备世界据真实玩家定)。" },
+        "expansionSeeds": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "localCanon": {
+      "type": "object",
+      "description": "剧本局部正典——本剧本**细化中按需生成的、非世界级**的实体承重事实(NPC/地点/物件的 coreFacts、关系)。**世界级可复用者晋升 `backgroundPackages` 引的 *.bgpkg.json·canon；只本剧本用的留这里**(治『承重事实无处安放、被迫塞进散文袋或 keyCharacters.situation』——正是 canon-fidelity 要防的失真)。承重事实须原子化进 `Entity.coreFacts`、过导出问诊单/对账。与 `continuation.carriedWorld.overlay` 正交(那是续作承接态，这是新剧本自己引入的局部)。复用 world-model 的 Entity/Relation 定义；provenance 取 generated。",
+      "properties": {
+        "entities": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Entity" } },
+        "relations": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Relation" } },
+        "events": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Event" }, "description": "本剧本引入的局部历史/既定事件(与 continuation.carriedWorld.overlay 同构、补齐不对称)。" },
+        "narratives": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Narrative" }, "description": "本剧本引入的局部叙事线。" },
+        "clocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" }, "description": "本剧本引入的局部时钟(承重的局部进度/倒计时)。" },
+        "summaries": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CommunitySummary" } }
+      }
+    },
+    "sea": {
+      "type": "object",
+      "description": "『海』——非剧情的世界本体，按世界自己的逻辑长出来、给世界以真实感与呼吸感(治『密不透风：每条细节都在服务剧情』)。**它和『脊』(命题/承重)是结构上分开的两层**：海由『不喂命题』的海产线生成(见 sea-generation)，意义引擎不许把它拉去当剧情用(见防火墙)。**海要写到出版级、按重要性分详略**(主舞台深、边缘也是写实速写、没有一处空着)，但**不进强制注入、不被连锁收编、run 可渲染可忽略**。",
+      "properties": {
+        "worldLogic": {
+          "type": "array",
+          "description": "世界的自洽逻辑(生计/物候/势力消长/亲缘/经济…)——**全覆盖**，是 run 在玩家深挖/戳边界时『照着一致即兴』的底子。",
+          "items": { "type": "string" }
+        },
+        "entities": {
+          "type": "array",
+          "description": "凡常世界实体(地方/人/物/习俗的非剧情结构)。复用 world-model 的 Entity，但**默认 recruitable=false(不可被剧情征用)、不得用 salience=always**(不进强制注入)。",
+          "items": { "$ref": "world-model.schema.json#/$defs/Entity" }
+        },
+        "texture": {
+          "type": "array",
+          "description": "闲笔/质感。『删了零损失』测试测的是**对剧情/线索零损失**(删掉它，剧情/命题/反转/玩家决策毫无损失·用于确认它不是伪线索)、**不是对体验零损失**：纯质感闲笔对剧情零损失、但对『世界可住/在场感/烟火气』可能恰是核心。挂在一个真实维度上(如井水的铁锈味挂在『水源』)、绝不点题、绝不变成线索。**海/闲笔的密度随 `experienceProfile` 多维配比连续变、且按剧本部位不同**：游览/可住性/生活流/喘息轴重的部位，纯质感丰盈、是产品主体；调查/谜题/命题轴重的部位，闲笔适量、海的承重落情绪/主题层。混合本两类并存、按各场景的功能轴就地定，别全本一刀切。",
+          "items": { "type": "object", "required": ["content"], "properties": {
+            "content": { "type": "string" },
+            "textureRole": { "type": "string", "const": "ambient", "description": "标明这是纯质感、无叙事功能。" },
+            "hangsOnDimension": { "type": "string", "description": "挂在哪个真实维度上(防『随机填充』：闲笔要从某个真实维度长出来)。" },
+            "contactDepth": { "type": "string", "enum": ["deep", "sketch"], "description": "玩家接触多深→写多深(主舞台 deep、边缘 sketch；sketch 仍是写实速写、不是空白)。" }
+          } }
+        },
+        "evolution": {
+          "type": "array",
+          "description": "看得见的演变——让世界显出『正在进行中、有过去』。build 埋『过去的痕迹 + 走向』，演变的『正在发生』留给 run 演。",
+          "items": { "type": "object", "required": ["content"], "properties": {
+            "content": { "type": "string" },
+            "kind": { "type": "string", "enum": ["旧痕", "磨损", "未完成", "正在变的习俗"], "description": "演变的形态。" },
+            "trajectoryVector": { "type": "string", "description": "走向(往哪变·给 run 当演变方向)。" }
+          } }
+        }
+      }
+    },
+    "nodeGraph": {
+      "type": "object",
+      "description": "节点骨架(build 出)。节点=地点/情境/事件，边=线索/路径连接。承载力≈节点×连通度的组合爆炸。**详细线索播种(lead/evidence/conclusionKey·三线索冗余)现归 build**(随 build 写实到可玩·从 prepare 收回)——落各节点 `clues`；validate 的 `lint_scenario` 查『每 conclusionKey ≥3 条线索』。",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "summary"],
+            "properties": {
+              "id": { "type": "string" },
+              "summary": { "type": "string" },
+              "scaleHint": { "type": "string", "enum": ["moment", "scene", "sequence", "arc", "campaign"], "description": "该节点的分辨率(尺度无关)。" },
+              "inDegree": { "type": "integer", "description": "指向本节点的线索数(目标 ≥3)。" },
+              "outDegree": { "type": "integer", "description": "从本节点指出的线索数(目标 ≥3)。" },
+              "clues": {
+                "type": "array",
+                "description": "**详细线索播种(从 prepare 收回 build)**：三线索冗余(lead 指向其它节点 / evidence 回答某结论；每 conclusionKey ≥3 条·Alexandrian 三线索律)。线索只写『内容』、发现方式临场即兴。",
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "content"],
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["lead", "evidence"] },
+                    "content": { "type": "string" },
+                    "target": { "type": "string", "description": "lead 指向的节点 id。" },
+                    "conclusionKey": { "type": "string", "description": "evidence 支撑的结论键(同键 ≥3 条线索)。" }
+                  }
+                }
+              },
+              "features": { "type": "array", "items": { "$ref": "#/$defs/Feature" }, "description": "可选·该区域/节点的性质特征(同 designPressures.features)——**驱动生成侧重**：标了 sandbox(高 breadth) 的区域,步4 给它更深更广的内容/设定生成预算；标 rhythmic 的区域按节律自转。这是『有沙盒性质的区域就更深广地生成』的落点。" },
+              "siteContentMode": { "type": "string", "enum": ["fully-authored", "skeleton-stub", "toolkit-generated"], "description": "可选·**per-据点内容模式(密度真相·治『同本有的据点写满、有的留生成』·开放沙盒类)**：fully-authored=本据点写实到可玩(run 渲染)；skeleton-stub=只给功能标签+骨架(run 期生成式补·密度铁律据此 + dominant 轴判它是 under-authored 还是 by-design)；toolkit-generated=本就该走生成(给表/功能标·run 即时生成)。run 据它选『渲染』vs『生成式主持』。源 D4。" },
+              "designFunction": { "type": "string", "description": "可选·**功能定位自注释**：本据点在系统里干什么(资源/盟友/威胁/秘密/枢纽…)——既给 GM 即时判用途、又是 skeleton-stub/toolkit-generated 据点 run 期生成的种子。" }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "description": "节点间的线索/路径连接。",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string" }, "to": { "type": "string" },
+              "via": { "type": "string", "description": "经由什么线索/路径连接。" }
+            }
+          }
+        }
+      }
+    },
+    "accessPoints": {
+      "type": "array",
+      "description": "玩家如何/从哪儿介入活世界(**从 prepare 收回 build**·按选角选项具体写)。接入点是接口不是关卡(可无视、世界照走)；反量子巨魔(可分辨信息、不预定结果)。可 **per-option**(`appliesToCasting`·不同选角入口不同)。",
+      "items": {
+        "type": "object",
+        "required": ["id", "where", "bendsToward"],
+        "properties": {
+          "id": { "type": "string" },
+          "where": { "type": "string", "description": "挂在哪个节点/事件/缝隙(对应 keyDetail.openings 的 id 或人话指代)。" },
+          "playstyleFaces": { "type": "array", "items": { "type": "string", "enum": ["roleplay", "explore", "combat", "strategy"] }, "description": "本接入点实际敞开的玩法面(非强制四类齐全)。" },
+          "bendsToward": { "type": "string", "description": "玩家在此能真改的向(可分辨信息、不预定结果)。" },
+          "appliesToCasting": { "type": "array", "items": { "type": "string" }, "description": "本接入点服务哪些 castingOptions id(空=对所有选角适用)。" }
+        }
+      }
+    },
+    "strongStart": {
+      "type": "array",
+      "description": "强开场:把玩家直接拖进场的开场景/钩子(**从 prepare 收回 build**·无剧透)。可 **per-option**(`appliesToCasting`)；默认单条适用全部选角。",
+      "items": {
+        "type": "object",
+        "required": ["id", "scene"],
+        "properties": {
+          "id": { "type": "string" },
+          "scene": { "type": "string", "description": "第一幕:玩家一上来面对的具体处境/事件。" },
+          "hook": { "type": "string", "description": "立即抓住玩家、把他们卷入的那一下。" },
+          "appliesToCasting": { "type": "array", "items": { "type": "string" }, "description": "本开场服务哪些 castingOptions id(空=全部)。" }
+        }
+      }
+    },
+    "expansionRules": {
+      "type": "array",
+      "description": "自适应扩展规则(**从 prepare 收回 build**·world 属性·run 执行·不需玩家答话):玩家靠近抽象处时如何细化成具体内容,受下层已定事实约束,新生成立即沉淀为既定。",
+      "items": {
+        "type": "object",
+        "required": ["trigger", "generate"],
+        "properties": {
+          "trigger": { "type": "string" }, "generate": { "type": "string" }, "constraints": { "type": "string" }
+        }
+      }
+    },
+    "lodRules": {
+      "type": "object",
+      "description": "详略层级规则(LOD·**从 prepare 收回 build**·run 执行):靠近放大渲染(从下层已定事实推导)、离开退回抽象但状态持久、继续推进。",
+      "properties": {
+        "promotion": { "type": "string" },
+        "demotion": { "type": "string" }
+      }
+    },
+    "sideThreads": {
+      "type": "array",
+      "description": "可选·有自身行动弧的副线/角色个人线(见 $defs/SideThread)。**轻档支线(碎片信息/可选目标=『埋藏信息』)走 keyDetail.leads 与 expansionSeeds、designPressures 次要目标承载，不必进这里**(leads 字段语义已含 Lazy GM 秘密+Alexandrian 线索)。 预算独立配额≈主弧 0.5–1×、单条短(1–3 beat)。",
+      "items": { "$ref": "#/$defs/SideThread" }
+    },
+    "surpriseDesign": {
+      "type": "array",
+      "description": "可选·惊讶引擎产物(`surprise.md`·**按 profile 路由**：mystery/某些 conflict 开，**生存恐怖/肯定型/纯游览/治愈关**)。挣来的惊讶(earned surprise)＝**先建立被预期的走向、再公平地偏离它、且偏离在回看时落到早埋的铺垫上**（出人意料 ∧ 揭晓后回看处处说得通）。**两条硬前提**：① **作者明确要这个反转(twist)**（意图确认·非 AI 偷塞·见 `intentConfirmed`；接『不夹带审美私货·扩展必确认』）；② **涌现兼容/不铁轨**——揭晓(reveal)由**玩家动作触发、非定时桥段**，多路可达；**玩家若一直没触发则真相保持隐藏、不强揭**（接结局开放·反量子巨魔）。one-shot 1 个干净逆转即可，长战役才铺多层铺垫网。本块与 `dramatic-irony`(戏剧反讽：玩家知情、PC 不知)相区别：惊讶是玩家也不知、揭晓才震。",
+      "items": {
+        "type": "object",
+        "required": ["hiddenTruth", "plants", "triggerCondition"],
+        "properties": {
+          "twistType": { "type": "string", "description": "反转的类型(按体验+规模取)：局势逆转×身份/真相识破(peripeteia×anagnorisis) / 留有合理推诿空间(plausible-deniability) / 弄假成真的失败(failure) / 障眼法(smoke-mirror·真相被假象盖住) / 引开注意(look-at-rabbit·让你盯着兔子、忽略真线索·Sanderson 四式之一)。" },
+          "surfaceRead": { "type": "string", "description": "玩家会信的表层解读(＝defaultTimeline 表面看上去的样子)；`hiddenTruth` 与之冲突＝障眼法(用假象盖住真相)。" },
+          "hiddenTruth": { "type": "string", "description": "底层真相——触发铺垫(plant)时底层真相覆盖表层假象，落差越大、揭晓越震(＝挣来的惊讶 earned surprise)。" },
+          "plants": {
+            "type": "array",
+            "minItems": 3,
+            "description": "埋的铺垫(**≥3·可独立发现·回看自洽**·把三线索律搬到反转上)。**只写内容、不绑发现地**(prepare 播种)；优先长在现有 leads/secrets/expansionSeeds 与派系 grimPortents 上(不臃肿)。",
+            "items": {
+              "type": "object",
+              "required": ["content"],
+              "properties": {
+                "content": { "type": "string", "description": "铺垫的内容(揭晓后回看『一直在场』的素材·反转是重新解释已有素材、而非引入新素材)。" },
+                "hangsOn": { "type": "string", "description": "长在哪股力量/leads/grimPortent 上(障眼法：某 grimPortent 表面 X 实为 Y)。" },
+                "technique": { "type": "string", "description": "让真铺垫不显形、防『暗示得太露』的手法：把真线索摆在假线索之前引开注意(sequence-diversion)/关键线索摆在明面却被淡化、看见却看不出其重要(secret-de-emphasis)/让角色自己当众念叨那个怪点、反因不被预期而没人在意(gorilla-in-phonebooth)…" }
+              }
+            }
+          },
+          "triggerCondition": { "type": "string", "description": "由**玩家动作**触发的状态翻转(**多路可达·非定时桥段**)；情境式不剧情式；玩家 never 触发则真相保持隐藏。" },
+          "revealSchedule": { "type": "string", "description": "**分期揭晓**(顺着玩家此刻已经相信的、一步步往下推、跨多拍·反『一次性全揭是最差的信息结构』·禁终局一锅端)。" },
+          "intentConfirmed": { "type": "boolean", "description": "作者明确要这个反转(twist)(**意图确认·玩家/作者同意·是结果属性·非 AI 偷塞、非过程日志**)。" }
+        }
+      }
+    },
+    "continuation": {
+      "type": "object",
+      "description": "**仅当 source=continue**：构建世界从上一战役的 *.camp 读出、并折进本剧本的『承接态』——演变后的世界、要带过来的 party、沿用的安全/难度、战役慢钟。**这样 *.camp 只被构建世界读；准备世界与运行世界都只经本 scenario 及其下游 *.world/*.run，绝不碰 *.camp。** 准备世界据此实例化初始世界、沿用 party 不重建卡。非续作时省略本块。",
+      "properties": {
+        "fromCampaign": { "type": "string", "description": "来源战役 campaignId(溯源)。" },
+        "carriedWorld": {
+          "type": "object",
+          "description": "演变后的世界承接态 = 正典基底(引用) + 跨剧本持久叠加(从 camp.worldState 折来)。准备世界据此作初始 worldModel 的起点(COW，不复制正典)。",
+          "properties": {
+            "basePins": {
+              "type": "array",
+              "items": { "type": "object", "required": ["package", "version"],
+                "properties": { "package": { "type": "string" }, "version": { "type": "string" } } }
+            },
+            "overlay": {
+              "type": "object",
+              "properties": {
+                "entities": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Entity" } },
+                "events": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Event" } },
+                "narratives": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Narrative" } },
+                "relations": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Relation" } },
+                "summaries": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CommunitySummary" } },
+                "clocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" } }
+              }
+            }
+          }
+        },
+        "carriedParty": {
+          "type": "array",
+          "description": "要带进本剧本的持续玩家角色(准备世界沿用、不重建卡，可让玩家做剧本间小调整)。",
+          "items": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "type": "string" }, "name": { "type": "string" },
+              "stats": { "type": "object" },
+              "leverage": { "type": "array", "items": { "type": "string" } },
+              "drives": { "type": "object" },
+              "growth": { "type": "object" },
+              "relationships": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "carriedStandingConfig": {
+          "type": "object",
+          "description": "沿用的安全/难度约定(准备世界快速确认即可)。",
+          "properties": {
+            "safety": { "type": "object", "properties": {
+              "lines": { "type": "array", "items": { "type": "string" } },
+              "veils": { "type": "array", "items": { "type": "string" } },
+              "stopSignal": { "type": "string" } } },
+            "difficulty": { "type": "object", "properties": {
+              "selected": { "type": "string" }, "runtimeAdjustable": { "type": "boolean" } } }
+          }
+        },
+        "carriedLongHorizon": {
+          "type": "object",
+          "description": "战役层慢钟/慢战线(跨剧本推进)。",
+          "properties": {
+            "slowClocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" } },
+            "fronts": { "type": "array", "items": { "type": "string" } },
+            "eraNotes": { "type": "string" }
+          }
+        },
+        "carriedRuleData": {
+          "type": "array",
+          "description": "可选·从 camp.ruleDataExtensions 承接的**「运行时额外规则数据」**(上一战役玩家自定/打造、**未晋升进规则包**者)——供 prepare/run 续用至被晋升。已晋升进规则包新版本的不在此(走 rulePackages 锁新版本)。",
+          "items": { "$ref": "world-model.schema.json#/$defs/ContentExtension" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "Feature": {
+      "type": "object",
+      "required": ["type"],
+      "description": "一股力量 / 一个区域 / 一条副线的『性质特征』——**可叠加共存**(同一对象挂多个 feature)，每个按 `type` 携带其自转规格 + 生成参数，驱动**不同的生成侧重/内容/深广度**(如 sandbox 区域→更深更广地生成内容与细节)。取代旧的单一 selfRunKit：自转不等于走向灾难(autonomy≠doom)，自转有多种形态。`type` 开放(可现场派生新型，同 axes)，已知 type 有已知 required 子结构(条件校验，守住『不许走过场』的硬契约)。",
+      "properties": {
+        "type": { "type": "string", "description": "feature 类型(开放)。常见：dramatic(冲突/威胁逼近)、sandbox(涌现/系统驱动)、rhythmic(节律/循环/cozy)。可派生新型(标 rationale)。决定自转形态与生成侧重。" },
+        "params": { "type": "object", "description": "驱动生成量/侧重的参数(自由对象)。如 sandbox:{breadth,ruleDepth}(高→步4 给该区域更大 node fan-out + 设定生成预算)、dramatic:{doomSeverity,tensionRole}、rhythmic:{cadenceTightness}。skill 据此分配生成深广度。" },
+        "rationale": { "type": "string", "description": "此对象为何具该性质(可信意图/世界依据；派生 type 尤需)。" },
+        "dramatic": {
+          "type": "object",
+          "required": ["impulse", "grimPortents", "doom"],
+          "description": "type=dramatic 的自转规格(=旧 selfRunKit：威胁逼近倒计时)。run 直接驱动；prep 情境不 prep 剧情,这些是『待击发的子弹』。",
+          "properties": {
+            "impulse": { "type": "string", "description": "本质冲动——这股力量天然想做什么(PbtA Danger 的一句『本质』)。" },
+            "grimPortents": { "type": "array", "items": { "type": "string" }, "description": "不被干预会一步步走的 2–4 步 bad→worse→much worse(PbtA grim portents)。" },
+            "doom": { "type": "string", "description": "portents 走完落地的结局(Impending Doom)。" },
+            "doomClock": { "type": "string", "description": "追踪 doom 进度的时钟(如 4/6/8 段；描述性非规定性)。" },
+            "involvedParties": { "type": "array", "items": { "type": "string" }, "description": "卷入此力量的人/派系(谁在其中、地位/忠诚如何)。" },
+            "heatLevel": { "type": "string", "description": "既有冲突的冷热(什么让它升温/降温)。" }
+          }
+        },
+        "sandbox": {
+          "type": "object",
+          "required": ["ruleSet", "perturbations"],
+          "description": "type=sandbox 的自转规格(涌现/系统驱动：实体×交互规则×初始扰动，戏从模拟里长出来、非朝 doom 走)。",
+          "properties": {
+            "ruleSet": { "type": "array", "items": { "type": "string" }, "description": "让该区域/系统自转的交互规则(供需/物候/势力消长/资源循环…)。" },
+            "perturbations": { "type": "array", "items": { "type": "string" }, "description": "初始扰动/张力源(系统从此演化、产生涌现)。" },
+            "emergentObjectives": { "type": "string", "description": "可选·玩家可涌现追求的目标空间(非作者预定的 throughline)。" }
+          }
+        },
+        "rhythmic": {
+          "type": "object",
+          "required": ["cadence"],
+          "description": "type=rhythmic 的自转规格(节律/循环·doom 的正向对偶：不朝灾难走、按节律演化与绽放)。cozy/纯游览/日常的自转语言。",
+          "properties": {
+            "cadence": { "type": "string", "description": "演化节律(季节/潮汐/客流/关系亲密度累积…)。" },
+            "flourish": { "type": "string", "description": "走顺了会绽放成什么(doom 的正向对偶)。" }
+          }
+        },
+        "simClock": {
+          "type": "object",
+          "description": "可选·给模拟用的『独立时钟』：这股力量按自己的节奏推进，**不和别的力量对齐**。让高潮的几股力量是否汇聚由模拟撞出来、不是被设计成同时收口(治『三力同步』)。详见 simulation-pillar。",
+          "properties": {
+            "rate": { "type": "string", "description": "推进快慢(描述性，如『约 0.8 拍/tick』或『慢/中/快』)。" },
+            "phaseOffset": { "type": "string", "description": "起步相位/早晚偏移(可由掷骰定，让它比别的力量早或晚进入摊牌)。" },
+            "committedBefore": { "type": "boolean", "description": "节奏是否在『知道高潮长什么样之前』就定下(true=没为凑汇聚而偷偷调速)。" }
+          }
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "dramatic" } }, "required": ["type"] }, "then": { "required": ["dramatic"] } },
+        { "if": { "properties": { "type": { "const": "sandbox" } }, "required": ["type"] }, "then": { "required": ["sandbox"] } },
+        { "if": { "properties": { "type": { "const": "rhythmic" } }, "required": ["type"] }, "then": { "required": ["rhythmic"] } }
+      ]
+    },
+    "Beat": {
+      "type": "object",
+      "description": "尺度无关的剧情原子单元(框定情境)。**scene 是跨量级分形单元**——『前台登记』与『在小城找邪教徒』都是 beat 却差几个量级，故 beat 由 agenda 与 scaleHint 界定、可递归，而非用固定时长/场景计数。",
+      "required": ["id", "agenda"],
+      "properties": {
+        "id": { "type": "string" },
+        "agenda": { "type": "string", "description": "本单元的『要点』——可以是三种之一：① 要回答的问题 / 要翻转的价值(冲突向)；② 吸引力(draw：靠什么让玩家想停留/继续看)；③ 纯质感/喘口气(texture：世界在做它自己、无价值转向)。**有要点(三种之一)就是合法 beat**——不再强求每个 beat 都有价值转向(那正是『密不透风』之一因)。`beatKind` 标是哪种。" },
+        "beatKind": { "type": "string", "enum": ["agenda", "draw", "texture"], "default": "agenda", "description": "本 beat 是哪种要点：agenda=价值转向/要回答的问题；draw=吸引力；texture=纯质感呼吸 beat。" },
+        "summary": { "type": "string" },
+        "scaleHint": { "type": "string", "enum": ["moment", "scene", "sequence", "arc", "campaign"], "description": "本 beat 在层级树中的分辨率(非时长)。" },
+        "resolution": { "type": "string", "description": "如何收束(达成 agenda 即可被切走)。" },
+        "tension": { "type": "number", "minimum": 0, "maximum": 1 },
+        "leadsTo": { "type": "array", "items": { "type": "string" }, "description": "通向的其它 beat id(非树状的横向连接)。" },
+        "expandable": { "type": "boolean", "description": "是否可向下递归展开成子 beat(节点含节点 / 五房间分形 / DOC 树)。" },
+        "carryingCapacity": { "type": "string", "description": "本单元能产出的『可感内容量』估计(非单元计数——参『10000碗燕麦粥』，按不重样的有意义选择/发现估)。" },
+        "crystallizeCharter": { "type": "string", "description": "『细化指引』＝**约束+种子**(关键事实/边界/必达点/已埋线索)，使后续具体化是从父层与本指引**推导出来、而非凭空发明(现编)**。**用途限定**：① build **生成期**的脚手架(标记某单元待本次 build 内细化、防生成时塌成梗概)；② **run 期**真·随玩家而定的**血肉/渲染叶层**(run 只渲染不发明)。**绝不用于把整段承重内容延后到『以后再 build』**——build 交付前所有承重段落须 concrete(见 scope.staging)。" },
+        "children": {
+          "type": "array",
+          "description": "递归子 beat(仅在需要、且 zoom in 到的 beat 才展开；其余留低分辨率给 run-world)。深度预算 maxDepth + childrenPerNode≈2–3；若声明 arc 级却拆不出 ≥3 个有独立 agenda 的子 beat，则抽象上移/倍增/替换、不硬塞注水(五房间『没有足够的腿』测试)。",
+          "items": { "$ref": "#/$defs/Beat" }
+        }
+      }
+    },
+    "SideThread": {
+      "type": "object",
+      "description": "支线/副线。**90% 支线用现有 leads/expansionSeeds/节点/派系次要目标承载(『埋藏信息』就是支线最轻档；leads 字段已含秘密+线索语义)；本对象只为「有自身行动弧的副线/角色个人线」那一档。** 恒可选、恒非阻塞；**必须长在世界某物上**(hangsOn)、不贴在世界之外；随世界自转推进。",
+      "required": ["id", "premise", "hangsOn"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string", "description": "后台用，不掀给玩家。" },
+        "tier": { "type": "string", "enum": ["lore", "objective", "personal", "subplot"], "description": "谱系档位：lore(碎片信息·最轻)/objective(可选目标)/personal(角色个人线)/subplot(完整副线)。" },
+        "premise": { "type": "string", "description": "一句话张力。" },
+        "optional": { "type": "boolean", "const": true, "description": "恒真——这是定义。" },
+        "blocking": { "type": "boolean", "const": false, "description": "恒假——绝不卡主线(非阻塞铁律)。side 不得是主弧 beat 的唯一线索来源。" },
+        "hangsOn": {
+          "type": "object",
+          "description": "长在什么上(反『贴在世界之外』)，至少给一个。",
+          "properties": {
+            "factionId": { "type": "string" }, "npcId": { "type": "string" },
+            "nodeId": { "type": "string" }, "pressureId": { "type": "string" }
+          }
+        },
+        "relationToArc": { "type": "string", "enum": ["parallel", "contrast", "foreshadow", "irony", "relief"], "description": "与主线关系(生成时按配额采样、强制多样、防填充)。" },
+        "hooks": { "type": "array", "items": { "type": "string" }, "description": "发现点(对应 keyDetail.leads 的内容，粗描述即可、不必 id——build 是粗骨架，发现图的硬校验在 prepare)。目标 ≥3(三线索冗余)、错过也不卡。" },
+        "selfAdvance": {
+          "type": "array",
+          "description": "可选：若为自转副线，挂性质特征集随世界推进($defs/Feature)。dramatic 型副线其 `doom` **必须『够阴险却不强制』、绝非世界末日**(否则支线就不再可选)。",
+          "items": { "$ref": "#/$defs/Feature" }
+        },
+        "payoff": { "type": "string", "description": "相称回报(反 filler 判据)。" },
+        "spotlightFor": { "type": "string", "description": "绑定到某玩家角色 id，做聚光灯分配(多人时每 PC 至少一条)。" }
+      }
+    }
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/bundle-manifest.schema.json",
+  "title": "BundleManifest",
+  "type": "object",
+  "description": "交付包(bundle)的**机器清单**——每道交接口(build→prepare / prepare→run)产出的自包含压缩包里都有一份 `manifest.json`。它让『交付完整性闸』(engine/bundle.py verify)能机械核对：依赖齐不齐、版本/校验和对不对、有没有混入绝不该带的文件(剧透稿/camp)、巨型分片全不全。**人话清单是同包里的 index.md(按统一导航格式 OKF 写·给人读)；本文件给机器读。** 配套见 docs/00 接口章与 build/prepare/run skill 的交付节。",
+  "required": ["bundleType", "schemaVersion", "scenarioId", "producedBy", "primary"],
+  "additionalProperties": false,
+  "properties": {
+    "bundleType": {
+      "type": "string",
+      "enum": ["scenario", "prepared", "background-package", "rule-package"],
+      "description": "包类型：scenario=build→prepare 的剧本交付包(scn[+分片]+随包拷进来的 bgpkg/规则引擎包)；prepared=prepare→run 的可玩交付包(**薄 session 桌面层 + 原样带上的 scenario(carriedScenario·世界本体) + 初始 run + 随包 bgpkg/规则引擎包**·prepare 重定位后不再产胖 world.json)；**background-package / rule-package = build 独立创作的『库』制品**(一个 standalone 背景包 / 规则引擎包·主交付物·被剧本锁版本引用·不交下游某段·见 rule-package-build.md / bgpkg.md)。"
+    },
+    "schemaVersion": { "type": "string", "description": "本 manifest 契约版本。" },
+    "okfVersion": { "type": "string", "description": "可选·声明同包 index.md 遵循的统一导航格式(OKF)版本(如 \"0.1\")。" },
+    "scenarioId": { "type": "string", "description": "所属剧本 id——压缩包按它命名、包内文件名都带上它作前缀，防多剧本混淆。**库制品(背景包/规则引擎包)复用本字段＝包 id。**" },
+    "producedBy": { "type": "string", "enum": ["build", "prepare"], "description": "哪个阶段产的这个包。" },
+    "handoffTo": { "type": "string", "enum": ["prepare", "run"], "description": "整包该交给哪个下游阶段(人只递这一个压缩包、不挑文件)。**库制品(background-package/rule-package)省略本字段**(不交某下游段·被剧本锁版本引用)。" },
+    "primary": {
+      "type": "object",
+      "required": ["role", "file"],
+      "additionalProperties": false,
+      "description": "包的主体内容(本阶段的主产物)。",
+      "properties": {
+        "role": { "type": "string", "enum": ["scenario", "session", "background-package", "rule-engine"], "description": "scenario 包=剧本对象(build 产)；prepared 包=session 桌面层(prepare 产·世界本体在 carriedScenario)；库制品=背景包/规则引擎包主体。" },
+        "file": { "type": "string", "description": "包内相对路径(如 <id>.scn.json / <id>.session.json)。" },
+        "sha256": { "type": "string", "description": "可选·内容校验和(防损坏/被改)。" }
+      }
+    },
+    "carriedScenario": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "description": "仅 prepared 包：**原样带上的源剧本(世界本体·不可变)**——prepare 不再产胖 world，世界靠 build 的 scenario 直接随包带给 run。",
+      "properties": {
+        "file": { "type": "string", "description": "包内相对路径(如 <id>.scn.json)。" },
+        "sha256": { "type": "string" }
+      }
+    },
+    "liveSave": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "description": "仅 prepared 包：初始活存档 *.run.json(交付的是初始态，开玩后它自行演变、不再回包)。",
+      "properties": {
+        "file": { "type": "string" },
+        "sha256": { "type": "string" }
+      }
+    },
+    "vendoredDependencies": {
+      "type": "array",
+      "description": "随包带上的只读依赖(拷贝进来、不靠外部引用)——主要是 scn 锁定版本的背景包。**把锁定版直接拷进包**(版本不可变、拷贝无歧义)，换取『交付即自包含、漏给不可能』。",
+      "items": {
+        "type": "object",
+        "required": ["role", "file"],
+        "additionalProperties": false,
+        "properties": {
+          "role": { "type": "string", "enum": ["background-package", "rule-engine"], "description": "依赖角色：背景包(bgpkg) / 规则引擎包(rule-engine·一个目录：Python 引擎+数据+rules.md+清单·**含可执行代码**)。" },
+          "package": { "type": "string", "description": "依赖 id(= bgpkg 的 meta.id / 规则引擎包清单的 meta.id，对应 scn.meta.backgroundPackages[]/rulePackages[] 的 package)。" },
+          "version": { "type": "string", "description": "锁定版本(= 依赖 meta.version)。" },
+          "file": { "type": "string", "description": "包内相对路径——背景包指 deps/<pkg>@<ver>.bgpkg.json；规则引擎包指其清单 deps/<pkg>@<ver>.ruleengine/<id>.ruleengine.json(整个目录随包带·其余文件见 members)。" },
+          "members": { "type": "array", "items": { "type": "string" }, "description": "可选·仅 rule-engine：该包目录里随包带上的其余文件(.py/数据/rules.md)的包内相对路径(完整性核对·防漏带引擎代码)。" },
+          "sha256": { "type": "string", "description": "可选·内容校验和(对 file 指向的文件)。" }
+        }
+      }
+    },
+    "shards": {
+      "type": "array",
+      "description": "仅巨型战役(mega-campaign)：剧本主体被分片成多文件供按需读取时，逐片登记。常规剧本省略本字段(单文件 primary 即全部)。这与 ③ 场景分片架构共用——本字段 + index.md 合起来就是分片索引。",
+      "items": {
+        "type": "object",
+        "required": ["segmentId", "file"],
+        "additionalProperties": false,
+        "properties": {
+          "segmentId": { "type": "string", "description": "对应 scope.staging 的段 id。" },
+          "file": { "type": "string", "description": "包内相对路径(如 shards/seg-1.json)。" },
+          "sha256": { "type": "string" }
+        }
+      }
+    },
+    "mustNotContain": {
+      "type": "array",
+      "description": "**排除清单**——匹配这些文件名通配模式的文件**绝不该在包里**，`verify` 据此拒绝(防多给)。默认含作者剧透稿与跨剧本结转态。",
+      "items": { "type": "string" },
+      "default": ["*.review.md", "*.camp.json"]
+    }
+  }
+}

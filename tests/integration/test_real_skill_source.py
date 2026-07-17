@@ -1,29 +1,21 @@
-"""Smoke tests against the real skill source.
+"""Smoke tests against the vendored engine and profile resources.
 
 These exist because fake validation bridges masked schema-name mismatches that
 can make a whole production line unusable.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
-
-import pytest
 
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 
-SKILL_SOURCE = Path(os.environ.get("TRPG_SKILL_SOURCE", "D:/Workspace/TRPG Discussion"))
-
-pytestmark = pytest.mark.skipif(
-    not (SKILL_SOURCE / "engine" / "validate.py").exists(),
-    reason="real skill source not available",
-)
+RESOURCE_ROOT = Path(__file__).resolve().parents[2] / "trpg_service"
 
 
 def _bridge(tmp_path: Path) -> StageJsonValidationBridge:
     return StageJsonValidationBridge(
-        ValidationBridge(SKILL_SOURCE),
+        ValidationBridge(),
         tmp_path,
     )
 
@@ -47,12 +39,13 @@ def _assert_schema_resolved(result: dict) -> None:
     assert not any(marker in combined.lower() for marker in missing_markers), result
 
 
-def test_build_world_source_skill_matches_candidate_set_contract():
-    skill = (SKILL_SOURCE / "skills" / "build-world" / "SKILL.md").read_text(
+def test_build_world_vendored_profile_matches_candidate_set_contract():
+    profile_root = RESOURCE_ROOT / "stage_sessions" / "profile_resources"
+    skill = (profile_root / "skills" / "build-world" / "SKILL.md").read_text(
         encoding="utf-8"
     )
     texture = (
-        SKILL_SOURCE
+        profile_root
         / "skills"
         / "build-world"
         / "references"
@@ -69,14 +62,14 @@ def test_build_world_source_skill_matches_candidate_set_contract():
     assert "明确选择基数" in texture
 
 
-def test_rule_engine_schema_resolves_against_real_source(tmp_path: Path):
+def test_rule_engine_schema_resolves_against_vendored_resources(tmp_path: Path):
     bridge = _bridge(tmp_path)
     result = bridge.validate_json_payload({"meta": {}}, schema="rule-engine")
 
     _assert_schema_resolved(result)
 
 
-def test_scenario_schema_resolves_against_real_source(tmp_path: Path):
+def test_scenario_schema_resolves_against_vendored_resources(tmp_path: Path):
     bridge = _bridge(tmp_path)
     result = bridge.validate_json_payload({"meta": {}}, schema="scenario")
 

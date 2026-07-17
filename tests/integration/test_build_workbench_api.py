@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -100,14 +101,37 @@ def make_source_root(root: Path) -> Path:
 
 
 def make_client(tmp_path: Path, *, public_base_url: str = "http://localhost:8000") -> TestClient:
-    source_root = make_source_root(tmp_path / "skill-source")
     app = create_app(
         settings=Settings(
-            trpg_skill_source=source_root,
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'workbench-api.db'}",
             public_base_url=public_base_url,
+            build_model_context_window_tokens=353_400,
+            build_model_request_token_cap=300_000,
+            build_model_max_output_tokens=12_000,
         )
+    )
+    app.state.validation_bridge = SimpleNamespace(
+        validate=lambda _path, schema=None: SimpleNamespace(
+            ok=True,
+            returncode=0,
+            stdout="",
+            stderr="",
+            command=(),
+        )
+    )
+    app.state.rule_package_verification_bridge = SimpleNamespace(
+        verify=lambda _path: {
+            "ok": True,
+            "errors": [],
+            "examples": [],
+            "contentExamples": [],
+            "summary": "verified",
+            "command": [],
+            "stdout": "",
+            "stderr": "",
+            "returncode": 0,
+        }
     )
     return TestClient(app)
 

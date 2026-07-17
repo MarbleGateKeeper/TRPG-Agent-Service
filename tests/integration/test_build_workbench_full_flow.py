@@ -23,6 +23,7 @@ from trpg_service.ai.providers.metrics import InstrumentedModelProvider, ModelPr
 from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
@@ -249,13 +250,13 @@ def test_stage_profile_references_are_indexed_not_inlined_in_messages(tmp_path):
     metrics = ModelProviderMetrics()
     app = create_app(
         settings=Settings(
-            trpg_skill_source=source_root,
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'profiles.db'}",
             fake_build_response="unused",
             model_response_cache_enabled=False,
         )
     )
+    app.state.stage_session_service.stage_profiles = StageProfileProvider(source_root)
     app.state.stage_session_service.provider = InstrumentedModelProvider(provider, metrics)
     client = TestClient(app)
     create_stage_session(client, workspace=ready_scenario_workspace())

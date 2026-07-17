@@ -44,7 +44,6 @@ def _app(tmp_path: Path, *, fake_build_response: str = ""):
             fake_build_response=fake_build_response,
             trpg_db_url=f"sqlite:///{tmp_path / 'platform-tables.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             public_base_url="http://localhost:8000/",
         )
     )

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/resolution.schema.json",
+  "title": "判定结果语法 / Resolution",
+  "description": "运行世界内部，结算的统一接口(总纲接口3)。任何判定方法都产出一个【分级结果】→ 编辑世界状态。方法可插拔、可叠加覆盖(默认能力骰池数成功；战斗/社交阶梯/追逐/设定专属可覆盖；低风险可无骰)，但本输出语法不可破。能力/杠杆/状态取自 scenario 的 statSchema(自由叙事轨)或所挂规则引擎包定的合法范围(重规则轨)，不在此硬编码。\n\n**两轨**：①**自由叙事轨**(没挂规则引擎包)——AI 按现状裁量(门槛/能力当场定·内联真随机)。②**重规则轨**(挂了规则引擎包)——AI 只读包 rules.md 决定『触发哪条』(填 request.ruleRef)，**门槛/数值/骰/效果由包自带的 Python 引擎机械算**、AI 不当场拍；每次判定留可审计的 result.ruleTrace；edits 来自包引擎的返回。这把『骰子诚实』扩成『规则诚实』(中央不跑规则·只验证·骰子在包里)。",
+  "type": "object",
+  "required": ["request", "result", "edits"],
+  "additionalProperties": false,
+  "properties": {
+    "request": { "$ref": "#/$defs/ResolutionRequest" },
+    "result": { "$ref": "#/$defs/ResolutionResult" },
+    "edits": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/WorldEdit" },
+      "description": "结果对世界状态的真实改写——这才是判定的意义(玩家在按有真实接线的按钮)。"
+    }
+  },
+  "$defs": {
+    "Tier": {
+      "type": "string",
+      "enum": ["失利", "险胜", "成功", "大胜"],
+      "description": "分级结果。失利=失败但事态向前(绝不无事发生)；险胜=成功带代价；成功=干净达成；大胜=达成且更多。"
+    },
+    "ResolutionRequest": {
+      "type": "object",
+      "description": "判定的输入(任意方法共用)。",
+      "required": ["actorId", "action", "method"],
+      "properties": {
+        "actorId": { "type": "string", "description": "发起者(玩家角色/NPC/派系——尺度无关)。" },
+        "action": { "type": "string", "description": "要做什么。" },
+        "method": { "type": "string", "description": "判定方法。推荐值(不锁枚举，可被剧本/处境覆盖)：pool(默认能力骰池) | tactical(战斗回合) | social-ladder(理解阶梯) | chase(时钟赛跑) | narrative(无骰直裁) | <设定专属>。" },
+        "capabilityKeys": { "type": "array", "items": { "type": "string" }, "description": "本次相关的能力维度键(取自 statSchema)。" },
+        "leverage": { "type": "array", "items": { "type": "string" }, "description": "调动的杠杆(每项通常+1骰或入专用方法)。" },
+        "difficultyT": { "type": "integer", "description": "门槛(所需成功数)：1平常/2困难/3艰巨/4近乎不可能。对抗判定则用 opposedBy。" },
+        "opposedBy": { "type": "string", "description": "对抗对象的 actorId(与 difficultyT 二选一)。" },
+        "contextMods": { "type": "integer", "description": "情境增减(地利/状态/警觉…)，正有利负不利。" },
+        "stakes": { "type": "string", "description": "失败有什么意义(无意义就别判定)。" },
+        "ruleRef": { "type": "string", "description": "**仅重规则轨**：本次动作触发所挂规则引擎包的哪条机制/入口。**AI 只填这个；门槛/数值/骰/效果由包自带的引擎算，AI 不当场拍那些数**(规则诚实)。自由叙事轨省略。" }
+      }
+    },
+    "ResolutionResult": {
+      "type": "object",
+      "description": "判定的输出(任意方法都收敛到此)。",
+      "required": ["method", "tier"],
+      "properties": {
+        "method": { "type": "string" },
+        "raw": {
+          "type": "object",
+          "description": "方法私有的原始过程(供展示与审计)。默认 pool 方法形如 {pool, dice:[...], successes, T, margin}，且必须来自真随机代码、禁篡改。"
+        },
+        "tier": { "$ref": "#/$defs/Tier" },
+        "magnitude": { "type": "integer", "description": "幅度(裕度/效果点)——决定 edits 的力度(如时钟推进格数)。" },
+        "narration": { "type": "string", "description": "结果的叙事呈现。" },
+        "ruleTrace": { "type": "object", "description": "**仅规则集轨·可审计的规则遵循轨迹**：用了哪条机制(ruleRef)、取了哪个值、掷了什么、按规则集效果表得到什么效果。run 自检据此查『判定遵循了规则集、AI 没私自改数』。是『规则诚实』的凭证(类比真随机骰子的『骰子诚实』)。" }
+      }
+    },
+    "WorldEdit": {
+      "type": "object",
+      "description": "判定结果对 world-model 的一次状态改写，在『世界一拍』④结算、⑤持久化。**两种形态(oneOf)**：①**自由叙事轨**用 {targetType,targetId,op}——op 是 AI 裁量的改写描述。②**重规则轨**用 {targetPath,mode,value,ruleEffectRef}——结构化，**直接就是包引擎返回的 edits 条目(无需手译成 targetType/op)**。两种不要混用。",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["clock", "faction", "character", "entity", "relation", "event"], "description": "**自由叙事轨**：改写的对象类型(对应 world-model 节点/边)。" },
+        "targetId": { "type": "string", "description": "**自由叙事轨**：改写对象 id。" },
+        "op": { "type": "string", "description": "**自由叙事轨**：改写操作(AI 裁量的描述)。如：clock +2 格；某状态条 -1；某关系态度转敌对；新增一条 event。" },
+        "targetPath": { "type": "string", "description": "**重规则轨**：要改写的状态路径(包引擎返回的 edits，如 actor.sanity / clocks.doom / actor.hp)。" },
+        "mode": { "type": "string", "description": "**规则集轨**：改写模式(set 置值 / add 增减 / 其它由规则集效果表定义)，由规则集机械给出、非 AI 现编。" },
+        "value": { "description": "**规则集轨**：改写的值(数/串/布尔/null；含骰式的已由 engine 真随机掷成具体数)。" },
+        "ruleEffectRef": { "type": "string", "description": "**仅重规则轨**：这条改写出自规则引擎包哪项机制能力的效果(ruleRef·让结算走包返回的 edits、不走 AI 自由字符串)。" },
+        "provenance": { "type": "string", "enum": ["canon", "established", "generated", "improvised-pending"], "description": "与 world-model 一致的来源层级。" }
+      },
+      "oneOf": [
+        { "required": ["targetType", "targetId", "op"] },
+        { "required": ["targetPath", "mode", "value"] }
+      ]
+    }
+  }
+}

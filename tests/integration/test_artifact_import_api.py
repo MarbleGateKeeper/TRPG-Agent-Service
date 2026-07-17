@@ -29,30 +29,14 @@ from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 
 
-def make_source_root(root: Path) -> Path:
-    (root / "skills" / "build-world").mkdir(parents=True)
-    (root / "skills" / "prepare-world").mkdir(parents=True)
-    (root / "skills" / "run-world").mkdir(parents=True)
-    (root / "schemas").mkdir()
-    (root / "engine").mkdir()
-    (root / "skills" / "build-world" / "SKILL.md").write_text("build", encoding="utf-8")
-    (root / "skills" / "prepare-world" / "SKILL.md").write_text("prepare", encoding="utf-8")
-    (root / "skills" / "run-world" / "SKILL.md").write_text("run", encoding="utf-8")
-    (root / "engine" / "validate.py").write_text("print('validate ok')", encoding="utf-8")
-    (root / "engine" / "bundle.py").write_text("print('bundle ok')", encoding="utf-8")
-    return root
-
-
 def make_client(
     tmp_path: Path,
     *,
     admin_api_token: str = "secret-admin",
     default_auth: bool = True,
 ) -> TestClient:
-    source_root = make_source_root(tmp_path / "skill-source")
     app = create_app(
         settings=Settings(
-            trpg_skill_source=source_root,
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             admin_api_token=admin_api_token,
@@ -557,13 +541,6 @@ def test_import_api_redacts_validation_report_paths(tmp_path):
     source = tmp_path / "incoming" / "path-echo.scn.json"
     source.parent.mkdir()
     source.write_text("{}", encoding="utf-8")
-    engine_root = Path(client.app.state.settings.trpg_skill_source) / "engine"
-    (engine_root / "validate.py").write_text(
-        "import sys\n"
-        "print('validate path:' + sys.argv[-1])\n"
-        "sys.exit(0)\n",
-        encoding="utf-8",
-    )
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
@@ -571,18 +548,14 @@ def test_import_api_redacts_validation_report_paths(tmp_path):
     assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
-def test_import_local_file_rejects_source_skill_paths(tmp_path):
+def test_import_local_file_has_no_external_skill_source_exclusion(tmp_path):
     client = make_client(tmp_path)
-    source_root = Path(client.app.state.settings.trpg_skill_source)
-    source = source_root / "demo.prepared-bundle.zip"
-    source.write_bytes(b"do not import from source root")
+    source = write_v2_prepared_session_package(tmp_path / "source-like" / "prepared")
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 400
-    payload = response.json()
-    assert payload["detail"] == "refusing to import source Skill path"
-    assert str(source) not in json.dumps(payload)
+    assert response.status_code == 200
+    assert response.json()["domainType"] == "prepared-session"
 
 
 def test_imported_prepared_package_can_be_selected_by_run(tmp_path):

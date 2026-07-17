@@ -7,7 +7,6 @@ from trpg_service.api.auth import require_admin_token, require_configured_admin_
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
 from trpg_service.engine_bridge.validate import ValidationBridge
-from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
 
@@ -78,19 +77,11 @@ def _safe_artifact_payload(artifact) -> dict:
 def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     settings = request.app.state.settings
     source_path = payload.source_path
-    source_loader = SkillSourceLoader(settings.trpg_skill_source)
-    try:
-        source_loader.assert_not_under_source(source_path)
-    except SkillSourceError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="refusing to import source Skill path",
-        ) from exc
     if not source_path.exists() or not source_path.is_file():
         raise HTTPException(status_code=404, detail="source file not found")
     registry = ArtifactRegistry(
         artifact_root=settings.trpg_artifact_root,
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        validation_bridge=ValidationBridge(),
     )
     with session_scope(request.app.state.engine) as session:
         try:

@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/campaign.schema.json",
+  "title": "战役结转态 + 完结汇总 / Campaign Carry-Over",
+  "description": "战役的**跨剧本结转层**=承载所有需要保留到下一个剧本的状态，同时是各剧本的**完结汇总**。实例扩展名 *.camp.json。战役=同一持续演变世界里的一连串剧本(游玩单位=剧本)。每个剧本**结团时更新它**：把该局 *.run 的有持久后果者蒸馏进来、追加 scenarioLog/chronicle/慢钟。**它是跨剧本的真相源(party·演变世界·剧本序列·慢钟·standingConfig·编年史)。** 用途：①**只由 build-world(continue) 读**——构建世界把 camp 的承接态(演变世界/party/慢钟/配置)折进新剧本 `*.scn.continuation`，再随 `*.scn`→`*.world`→`*.run` 流向下游；②人读编年史归档；③作者据它把既定**晋升进背景包(canon)**。**准备世界与运行世界都不读 *.camp**：prepare 只读 `*.scn`(含 continuation)、run 只读 `*.world`/`*.run`。worldState 用写时复制：不可变正典基底(引用) + 跨剧本持久叠加，改动只写叠加层、不复制庞大正典。世界无关：不含具体正典名。",
+  "type": "object",
+  "required": ["meta", "worldState", "party", "scenarioLog", "standingConfig"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["campaignId", "schemaVersion", "backgroundStack"],
+      "properties": {
+        "campaignId": { "type": "string" },
+        "schemaVersion": { "type": "string", "const": "0.1" },
+        "title": { "type": "string" },
+        "backgroundStack": {
+          "type": "array",
+          "description": "本战役建立其上的正典基底(背景包+版本，已锁定)。worldState 是它之上的写时复制叠加。",
+          "items": {
+            "type": "object",
+            "required": ["package", "version"],
+            "properties": { "package": { "type": "string" }, "version": { "type": "string" } }
+          }
+        },
+        "toneDial": { "type": "string", "enum": ["温和", "中性", "致命"] },
+        "dramaSimDial": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+
+    "worldState": {
+      "type": "object",
+      "description": "**跨剧本演变后的世界**(持久层) = 不可变正典基底(引用) + 跨剧本持久叠加。**正典不复制进来**。每个剧本结团时把该局 *.run 的有持久后果者蒸馏进本 overlay。续作时 prepare 据此把正典切片+本叠加折进新 *.world。晋升 = 把本 overlay 选定项升进背景包(canon)后从 overlay 移除。",
+      "required": ["basePins", "overlay"],
+      "properties": {
+        "basePins": {
+          "type": "array",
+          "description": "本状态所基于的正典基底版本快照(通常 = meta.backgroundStack)。锁版本保证可复现。",
+          "items": {
+            "type": "object",
+            "required": ["package", "version"],
+            "properties": { "package": { "type": "string" }, "version": { "type": "string" } }
+          }
+        },
+        "overlay": {
+          "type": "object",
+          "description": "**跨剧本持久**变更层(留存的 established/generated；非 canon)。复用 world-model 的节点/边定义。",
+          "properties": {
+            "entities": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Entity" } },
+            "events": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Event" } },
+            "narratives": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Narrative" } },
+            "relations": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Relation" } },
+            "summaries": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/CommunitySummary" } },
+            "clocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" } }
+          }
+        }
+      }
+    },
+
+    "party": {
+      "type": "array",
+      "description": "持续的玩家角色(跨剧本携带、成长、攒杠杆/关系)。**这是 PC 的跨剧本真相源**：首个剧本由准备世界建卡→入此；续作剧本时准备世界导入此 party、不再重建卡；每局结团把该局成长蒸馏回此。",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "stats"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "stats": { "type": "object", "description": "符合当前所用 statSchema。" },
+          "leverage": { "type": "array", "items": { "type": "string" } },
+          "drives": { "type": "object", "description": "目标/羁绊(随战役演变)。" },
+          "growth": { "type": "object", "description": "跨剧本累积的成长(主要是攒到的杠杆/关系/资格)。" },
+          "relationships": { "type": "array", "items": { "type": "string" }, "description": "与世界中实体的关系(随 play 演变)。" }
+        }
+      }
+    },
+
+    "scenarioLog": {
+      "type": "array",
+      "description": "本战役已玩/在玩/计划中的剧本有序记录——战役的 play 主线，兼各剧本的完结汇总。",
+      "items": {
+        "type": "object",
+        "required": ["scenarioId", "status"],
+        "properties": {
+          "scenarioId": { "type": "string", "description": "对剧本(*.scn)的引用。" },
+          "status": { "type": "string", "enum": ["played", "active", "planned"] },
+          "outcome": { "type": "string", "description": "收束结果(到达了哪种收向)。" },
+          "recap": { "type": "string", "description": "完结汇总：这一局玩家做了什么、世界如何被改写。" },
+          "gameTime": { "type": "string", "description": "发生的游戏内时间。" },
+          "runArchiveRef": { "type": "string", "description": "该局结尾归档 *.run 的引用(留作回顾)。" }
+        }
+      }
+    },
+
+    "longHorizon": {
+      "type": "object",
+      "description": "战役层的慢节奏结构(纪元演变、跨多剧本的大势压力)——按『剧本之间』的节拍推进(派系回合)，与剧本内场景钟是两个粒度。",
+      "properties": {
+        "slowClocks": { "type": "array", "items": { "$ref": "world-model.schema.json#/$defs/Clock" } },
+        "fronts": { "type": "array", "items": { "type": "string" }, "description": "长线战线/大势。" },
+        "eraNotes": { "type": "string", "description": "纪元/时代演变记。" }
+      }
+    },
+
+    "standingConfig": {
+      "type": "object",
+      "description": "全桌沿用的约定(跨剧本持续，不必每本重谈)。续作时 prepare 沿用、只快速确认。",
+      "required": ["safety"],
+      "properties": {
+        "safety": {
+          "type": "object",
+          "properties": {
+            "lines": { "type": "array", "items": { "type": "string" } },
+            "veils": { "type": "array", "items": { "type": "string" } },
+            "stopSignal": { "type": "string" }
+          }
+        },
+        "difficulty": {
+          "type": "object",
+          "properties": {
+            "selected": { "type": "string" },
+            "runtimeAdjustable": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "chronicle": {
+      "type": "array",
+      "description": "只追加、不改旧条目的战役级回顾(叙事记忆，供跨会话装配与长线一致)。结构化事实在 worldState.overlay.events 里；此处是高层人/AI 可读的回顾。",
+      "items": {
+        "type": "object",
+        "required": ["seq", "recap"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "title": { "type": "string" },
+          "recap": { "type": "string" },
+          "gameTime": { "type": "string" }
+        }
+      }
+    },
+
+    "achievements": {
+      "type": "array",
+      "description": "跨剧本累积的**传奇成就**(长线认可)：各局 *.run 结团时 `campWorthy=true` 的成就蒸馏来此、记到具体角色名下(Shapley 分摊确保功劳记对人、不张冠李戴)。是长线传奇=多个剧本里被反复筛出的同一角色母题(反复出现的主题)。够格者可进一步经 promotionLog 晋升正典。复用 run-state 的 Achievement 定义。",
+      "items": { "$ref": "run-state.schema.json#/$defs/Achievement" }
+    },
+
+    "ruleDataExtensions": {
+      "type": "array",
+      "description": "可选·**跨剧本结转的「运行时额外规则数据」**(各局玩家自定/打造、有持久价值者·结团从 run-state.contentExtensions 蒸馏来)。镜像 worldState.overlay——但装的是**内容定义**(自定种族/武器)而非虚构节点。下次 build 续场(唯一读者)读它：该进规则包的经 promotionLog 合并进规则包**新版本**(MINOR+1·包不可变)、其余折进 scn.continuation.carriedRuleData 续用。",
+      "items": { "$ref": "world-model.schema.json#/$defs/ContentExtension" }
+    },
+
+    "promotionLog": {
+      "type": "array",
+      "description": "晋升日志：哪些既定/运行时额外规则数据 升进了哪个包(背景包 or 规则引擎包)/版本/何时/谁批。追踪回流、控膨胀、保作者控制。**两类对称**：overlay 虚构既定 → 背景包；ruleDataExtensions 内容定义 → 规则引擎包。",
+      "items": {
+        "type": "object",
+        "required": ["promoted", "intoPackage", "versionBump"],
+        "properties": {
+          "promoted": { "type": "string", "description": "被晋升的东西：overlay 中的既定节点/事实(→背景包)，或 ruleDataExtensions 中某条内容定义的 id(→规则引擎包)。" },
+          "packageKind": { "type": "string", "enum": ["background", "rule-engine"], "description": "可选·升进哪类包。缺省按 intoPackage 判。" },
+          "intoPackage": { "type": "string", "description": "升进哪个包(背景包 or 规则引擎包)。" },
+          "versionBump": { "type": "string", "description": "目标包的新版本(通常 MINOR+1·包不可变→升版产新版本、不改旧的)。" },
+          "when": { "type": "string" },
+          "by": { "type": "string", "description": "批准者(作者)。" }
+        }
+      }
+    },
+
+    "gameClock": {
+      "type": "object",
+      "properties": {
+        "currentTime": { "type": "string", "description": "当前游戏内时间/日期。" },
+        "elapsedSpan": { "type": "string", "description": "战役已历的游戏内跨度。" }
+      }
+    }
+  }
+}

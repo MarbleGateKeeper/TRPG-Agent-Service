@@ -19,7 +19,6 @@ class OpenAIWebSearchConfig:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    trpg_skill_source: Path = Field(default=Path(r"D:\Workspace\TRPG Discussion"))
     trpg_artifact_root: Path = Field(
         default=Path(r"C:\Projects\TRPG-Service\data\artifacts")
     )

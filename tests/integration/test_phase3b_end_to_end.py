@@ -43,7 +43,6 @@ def _app(tmp_path: Path):
             model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{tmp_path / 'phase3b-e2e.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            trpg_skill_source=tmp_path / "skill",
             public_base_url="http://localhost:8000/",
         )
     )

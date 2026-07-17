@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/rule-engine.schema.json",
+  "title": "RuleEngine bundle manifest / 规则引擎包清单",
+  "description": "一个**规则引擎包**的清单。规则引擎跟着剧本包走 ＝〔可执行 **Python**（复杂规则拆多个 .py + 一个入口做索引/路由）+ 数据文件 + 语言描述 `rules.md`〕，build 阶段产出、run 阶段执行。\n\n**规则内容是 Python、本 schema 只描述包的『结构』(清单)、不描述规则内容**。中央 `engine/` 不跑规则、只验证——`engine/verify_bundle.py` 真把包的引擎跑一遍规则书例题(对照比对) + 结构检查。\n\n**薄约定**：入口模块(`entry`)暴露 `resolve(request, state)`(结算入口) 与 `run_examples()`(对照规则书例题的自检·返回 [{desc,passed,expected,got}])；接口长相由 `rulesDoc`(rules.md) 自述、中央不规定。\n\n实例扩展名 `*.ruleengine.json`，与 entry/.py/rules.md/数据 同处一个 `<id>.ruleengine/` 目录。**含可执行代码——验证/打包/运行都会执行它·只用信得过来源的包**(同 Foundry 模组/VTT 脚本『信任来源』)。",
+  "type": "object",
+  "required": ["meta", "entry", "rulesDoc"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["id", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "规则引擎包标识(如 coc7e / dnd5e-srd / my-tactics)。" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "语义版本 MAJOR.MINOR.PATCH。" },
+        "title": { "type": "string", "description": "人话名。" },
+        "deps": {
+          "type": "array",
+          "description": "依赖的其它规则引擎包(可在基础规则上叠加变体·锁版本)。",
+          "items": { "type": "object", "required": ["pack", "version"], "additionalProperties": false, "properties": { "pack": { "type": "string" }, "version": { "type": "string" } } }
+        }
+      }
+    },
+    "entry": { "type": "string", "description": "**入口模块文件名**(如 engine.py)——对外暴露 `resolve(request,state)` + `run_examples()`(中央薄约定)；复杂规则在它内部路由到子模块。" },
+    "modules": { "type": "array", "items": { "type": "string" }, "description": "子模块 .py 文件名(复杂规则按子系统拆·如 combat.py/magic.py·入口路由到它们·简单规则可空)。" },
+    "data": { "type": "array", "items": { "type": "string" }, "description": "数据文件(数值/表格/状态定义·引擎自己读·形状是本包的事)。" },
+    "rulesDoc": { "type": "string", "description": "语言描述文件名(如 rules.md)——接口怎么调/路由图/何时触发/通融边界/自检说明。run 的 AI-GM 读它就知道怎么调用本包引擎。" },
+    "vocab": { "type": "string", "description": "可选·**机制清单**文件名(如 vocab.json)——本包可被内容点名的能力闭合表(伤害类型/状态/效果键…·每包自己声明)。内容即数据见 `content-system.md`。" },
+    "contentSchema": { "type": "string", "description": "可选·**内容标准**文件名(如 content-schema.json)——每种内容类型的 形状+引用核对+预算/资格门(分层·数据为主)。" },
+    "content": { "type": "array", "items": { "type": "string" }, "description": "可选·**内容数据**文件(如 content/spells.json·按类型分文件)。每条内容＝点名 vocab 的能力+参数；verify_bundle 据 contentSchema+vocab 校验它们(形状+引用核对·补『实体引用了包里没有的能力』的洞)。" },
+    "localOverrides": {
+      "type": "array",
+      "description": "可选·**堆叠时本包对依赖(基)包某条规则/内容的『局部改写』**(对称 background-package.localOverrides)。补充包覆盖基包的某 content id / 某 kind 时**须显式登记**——改写要有意、可见、带理由，不是隐式覆盖。**verify_bundle 据此放行覆盖**(同 id 在依赖+自身都有但没登记 → 报 G5)。引擎组合＝纯包导入扩展(补充包 import 基包·扩/盖 ROUTES·见 rule-system.md 堆叠节)。",
+      "items": {
+        "type": "object",
+        "required": ["overrides", "newView", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "overrides": { "type": "string", "description": "被改写的下层既定(基包的 content id / kind / vocab 键)。" },
+          "newView": { "type": "string", "description": "本包改成什么(人话)。" },
+          "reason": { "type": "string", "description": "为什么改。" }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "description": "可选·**堆叠冲突登记表**(对称 background-package.conflicts)：两个无依赖关系的同级包对同一 content id/kind/引擎语义定义不一致时，登记冲突+裁决。机器只检得了『同 content id 覆盖依赖包』(走 localOverrides)；vocab 是闭合列表·并集永远安全·无冲突；引擎语义冲突(如加值合并规则)中央看不见·靠本字段人工登记 + rules.md 声明。两阶段裁决：先意义协商(选哪种语义)、再零和(保留哪条)。",
+      "items": {
+        "type": "object",
+        "required": ["with", "about", "resolution", "by"],
+        "additionalProperties": false,
+        "properties": {
+          "with": { "type": "string", "description": "与哪个包冲突。" },
+          "about": { "type": "string", "description": "冲突点(哪个 vocab 键/content id/kind)。" },
+          "resolution": { "type": "string", "description": "裁决结论。" },
+          "by": { "type": "string", "enum": ["dependency-precedence", "arbitration", "author"], "description": "依据：依赖优先(默认) / 同级等权仲裁 / 作者裁定。" }
+        }
+      }
+    }
+  }
+}

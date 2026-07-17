@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trpg.local/schemas/world-model.schema.json",
+  "title": "剧本世界数据模型 / Scenario World Model",
+  "description": "AI-GM 活世界的世界模型：一张知识图谱，节点=实体/事件/叙事(三类都是头等内容)，边=关系，外加多海拔社区摘要(把一组实体滚动成不同抽象层级的摘要·供分辨率分层装配)。骨架稳定 + 每剧本扩展。本 schema 现是**纯 $defs 定义库**(不单独产实例·无 *.world-model 文件)——其 $defs(Entity/CoreFact/Relation/Event/Narrative/CommunitySummary/Clock 等)被 scenario(localCanon/sea)、run-state(worldState)、campaign(carriedWorld)、background-package 跨文件 $ref 复用(总纲接口2)。",
+  "type": "object",
+  "$defs": {
+    "Provenance": {
+      "type": "string",
+      "enum": ["canon", "established", "generated", "improvised-pending"],
+      "description": "来源/正典层级：canon=作者正典不可变；established=已晋升既定；generated=构建/准备阶段生成；improvised-pending=运行时即兴、待作者审核晋升。"
+    },
+    "ContentExtension": {
+      "type": "object",
+      "description": "一条「运行时额外规则数据」——prepare/run 在规则引擎包标准内造的新内容定义(自定种族特性/打造的武器/升级)，**不写回不可变包**、存在 session/run/camp 侧(与 overlay 即兴事实平行的 run 层·同性质不同结构)。引擎读内容时把它和包的 content 一视同仁(实体/角色的 mechanics[].contentRef 可指向它·这就是『能被规则系统识别』)。须过该包 content-schema 里**声明了 runtimeExtensible** 的类型 + validate_content。被 session/run-state/campaign/scenario.continuation 跨文件 $ref。",
+      "required": ["type", "id", "def"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "description": "内容类型(对应规则引擎包 content-schema 的某类型·该类型须声明了 runtimeExtensible)。" },
+        "id": { "type": "string", "description": "这条运行时额外规则数据的 id——mechanics[].contentRef 可指向它(与包内容 id 同命名空间·不撞)。" },
+        "def": { "type": "object", "description": "完整内容定义(形状由该包 content-schema 定·过 validate_content)。中央不解析其内部·正确性靠包的标准。" },
+        "rulePackage": { "type": "string", "description": "可选·属哪个规则引擎包(多包时定位用哪套标准校验)。" },
+        "origin": { "type": "string", "description": "可选·来历(player-custom-race / crafted / leveled…)·供审计与晋升判断。" },
+        "stage": { "type": "string", "enum": ["prepare", "run"], "description": "可选·在哪个阶段造的。" }
+      }
+    },
+    "LOD": {
+      "type": "string",
+      "enum": ["background", "active", "focus"],
+      "description": "当前分辨率层级：背景(抽象)/近景(局域)/焦点(全保真)。随镜头移动升降，状态持久。"
+    },
+
+    "FactStatus": {
+      "type": "string",
+      "enum": ["confirmed", "draft", "pending-review"],
+      "description": "事实确认态(治正典失真)：confirmed=作者确认/正典；draft=AI 生成未确认；pending-review=材料没明说、待作者 Session Zero 确认。**只有 confirmed 的承重事实进强制注入层。**"
+    },
+    "CoreFact": {
+      "type": "object",
+      "description": "承重事实(三层之①)——拆成一条条原子、可单独寻址、几乎每拍都用得到的关键内容(性别/称谓/物种/生死/关键关系)。**下游每拍强制注入，渲染成人话短句、不喂裸 JSON**(逼模型读裸 JSON 会损推理、给了结构也不保证它遵守)。类型化/枚举只用于后台存储/校验/对账。治『把事实埋进散文袋导致丢失/读反』(如把男性角色误读成『她』)。",
+      "required": ["key", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "description": "事实键。角色关键项用受控词表：gender|pronoun|species|lifeStatus|title|age-bracket|key-relation…" },
+        "value": { "type": "string", "description": "事实值(类目项取枚举值，如 gender=male / lifeStatus=alive)。" },
+        "type": { "type": "string", "description": "enum|string|ref…仅供后台存储/校验/对账，注入时转人话。" },
+        "salience": { "type": "string", "enum": ["always", "retrieve", "archive"], "description": "always=每拍强制注入(承重默认)；retrieve=按需；archive=仅存档。" },
+        "evidence": { "type": "string", "description": "原始材料里的逐字原文片段(导出对账时拿它当事实基准，不参与会丢信息的摘要)。" },
+        "validFrom": { "type": "string", "description": "可选·时效起点(给会变事实：生死/在何处/关系，配 FactTrack 式时间线对账)。" },
+        "validUntil": { "type": "string", "description": "可选·时效终点。" },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "status": { "$ref": "#/$defs/FactStatus" },
+        "recruitable": { "type": "boolean", "description": "可选·这条事实能否被剧情征用(用作命题/线索/杠杆)。默认按来源推断(海产线生成→false；脊/正典→true)。**false 的事实不得用 salience=always**(海不进强制注入)。属『海』的凡常事实标 false，意义引擎不许把它拉去当剧情。" }
+      }
+    },
+    "TextureFact": {
+      "type": "object",
+      "description": "质感事实(三层之②)——体量大、跟具体查询相关、平时罕用的丰富细节。按关键词/检索 **按需取用**，不每拍注入。",
+      "required": ["content"],
+      "additionalProperties": false,
+      "properties": {
+        "keys": { "type": "array", "items": { "type": "string" }, "description": "触发检索的关键词。" },
+        "content": { "type": "string", "description": "质感内容(人话)。" },
+        "salience": { "type": "string", "enum": ["retrieve", "archive"] },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "status": { "$ref": "#/$defs/FactStatus" },
+        "recruitable": { "type": "boolean", "description": "可选·能否被剧情征用(同 CoreFact.recruitable)。属『海』的闲笔/质感标 false——意义引擎不许把它拉去当线索/象征。" }
+      }
+    },
+
+    "Entity": {
+      "type": "object",
+      "required": ["id", "type", "name", "provenance"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "规范主 id(同一实体只用这一个正式 id)。所有指代同一实体的别名都挂到它上面(见 aliases)。" },
+        "aliases": { "type": "array", "items": { "type": "string" }, "description": "指代同一实体的别名(『那男孩』/『队长』/代词…)归并到本主 id，防裂成多节点、省 token。" },
+        "type": {
+          "type": "string",
+          "description": "实体类型。骨架推荐值(非枚举锁定，可由剧本扩展)：place|character|faction|item|resource|concept。角色 character 是头等内容。"
+        },
+        "name": { "type": "string" },
+        "coreFacts": { "type": "array", "items": { "$ref": "#/$defs/CoreFact" }, "description": "承重事实(三层之①)——原子化、置顶、强制注入。**角色须经导出问诊单填齐关键项**：gender/pronoun/species/lifeStatus/title/关键关系；材料没明说的标 status=pending-review、不静默丢。" },
+        "textureFacts": { "type": "array", "items": { "$ref": "#/$defs/TextureFact" }, "description": "质感事实(三层之②)——按需检索的丰富细节。" },
+        "summary": { "type": "string", "description": "一句话/多海拔人话概述(三层之③·给叙事层取材质与高海拔检索)。**不当事实真源**——承重事实以 coreFacts 为准。" },
+        "lod": { "$ref": "#/$defs/LOD" },
+        "status": { "type": "string", "description": "如 active|dormant|destroyed|hidden；随事件改变、持久。" },
+        "attributes": { "type": "object", "description": "开放属性袋(非承重的杂项开放数据，引擎不限定键)。**承重事实别塞这里——放 coreFacts**(治『自由键值袋导致关键事实被读者漏看/读反』)。" },
+        "stats": { "type": "object", "description": "符合 statSchema 的数值(仅角色/派系等需要时)。" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "innateAbilities": { "type": "array", "items": { "type": "string" }, "description": "天生默认能力(自动通过、不必判定)。" },
+        "drives": {
+          "type": "object",
+          "description": "能动者(尤其 character/faction)的驱动——目标与羁绊，喂给 NPC 智能体与导演。",
+          "properties": {
+            "goals": { "type": "array", "items": { "type": "string" } },
+            "bonds": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "memoryRef": { "type": "string", "description": "焦点层角色的记忆流外置存储引用(给会记事、会反思的 NPC 智能体用)。" },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "audience": { "type": "array", "items": { "type": "string" }, "description": "可选·**per-座位可见性(run 期私密分发·L2/L3)**：能看到本条的玩家角色 id(pcId)集合。**缺省/空=全体可见**(默认·正典与公开事实)。run 期把私探到的线索/暗投/隐藏目标揭示等私密事实标 `audience:[某pcId]`，呈现层据此按座位隔离(雾=按 audience 过滤 overlay)；可见性是 run 关注点，canon/bgpkg 缺省全可见。" },
+        "expansionSeed": { "type": "string", "description": "标『此处可按需展开』+ 展开约束(供运行时把粗设定细化成具体内容，受下层约束)。" },
+        "recruitable": { "type": "boolean", "description": "可选·整个实体能否被剧情征用。属『海』的凡常实体默认 false(意义引擎扫不到、不许拉去当剧情)；脊/正典实体 true。" },
+        "contact": {
+          "type": "object",
+          "description": "可选·『接触弧』：玩家会怎么接触这个实体、随时间怎么变。**写的是『能怎么接触』的可能性，不写死『玩家此刻会怎样』(那是铁轨·交给 run)**。它统一并取代散落的『反转披露顺序/戏剧反讽/线索接触点/接入点』——那些都是它的特例。按玩家接触深度详略，不强制每个实体填满。",
+          "additionalProperties": false,
+          "properties": {
+            "stages": { "type": "array", "items": { "type": "string" }, "description": "玩家能接触它的几个阶段(写可能性·如陌生→相识→深交→…)。" },
+            "affordances": { "type": "array", "items": { "type": "string" }, "description": "玩家能拿它做什么(看/用/改变/结盟/摧毁/学到…，或『碰不到、只是路过』——零/边缘接触是合法的)。" },
+            "disclosure": { "type": "array", "items": { "type": "string" }, "description": "各阶段能看到的层次(表→里)。反转、戏剧反讽、线索都是它的特例。" },
+            "effect": { "type": "string", "description": "接触对玩家的影响类型(机制/情感/信息/关系)。" },
+            "reciprocity": { "type": "string", "description": "互相影响：玩家会在它身上留痕吗、它会变吗、它记得吗。" }
+          }
+        },
+        "mechanics": {
+          "type": "array",
+          "description": "可选·**这个实体的机械属性**(道具/技能/法术/怪的机制参数)——给道具/技能一等机械表示(治『道具只是自由属性袋』)。两种引用：**`ruleRef`** 命名所挂规则引擎包的某项**能力**(见包的 rules.md)、**`contentRef`** 按 id 引用包内某条**内容**(可复用模板·职业/法术/物品·见 content-system.md)；`params` 是这实体喂给它的机械数据。由**包自带的引擎自己解释**(中央不解析·正确性靠包的 verify 例题/内容校验覆盖)。**三层划分**：叙事属性在 coreFacts(虚构)、机械属性在这里(引用机制/内容)；**实体引用机制/内容、机制不反过来点名具体实体**(可复用性红线)。例：传奇剑 `[{ruleRef:'weapon.melee', params:{dice:'1d8', bonus:2}}]`；火法师 `[{contentRef:'class.pyromancer'},{contentRef:'spell.fireball'}]`；深潜者 `[{ruleRef:'san-check-encounter', params:{amount:'1/1d6'}}]`。",
+          "items": { "type": "object", "additionalProperties": false,
+            "anyOf": [ { "required": ["ruleRef"] }, { "required": ["contentRef"] } ],
+            "properties": {
+            "ruleRef": { "type": "string", "description": "规则引擎包里某项能力的名字(语义由包的 rules.md 自述·包的引擎据此解释)。与 contentRef 二选一或并用。" },
+            "contentRef": { "type": "string", "description": "可选·按 id 引用包内**内容**(如 class.wizard / spell.fireball·见 content-system.md)——内容是可复用模板、实体据此引用它。" },
+            "params": { "type": "object", "description": "这实体喂给该能力/内容的机械参数(骰式/数值/触发…·形状是该规则引擎包的事)。" }
+          } }
+        }
+      }
+    },
+
+    "Event": {
+      "type": "object",
+      "description": "事件是头等内容(与实体/叙事并列)。已发生(past)构成历史/编年史；预计(projected)构成默认时间线。事件 type 保持开放——不锁成固定的几类。",
+      "required": ["id", "seq", "when", "description", "provenance"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "seq": { "type": "integer", "description": "逻辑时间序。" },
+        "when": { "type": "string", "enum": ["past", "projected"], "description": "past=已发生(历史，可用『先定结果、再回填可信因果』的方式生成)；projected=默认时间线上的近未来。" },
+        "type": { "type": "string", "description": "开放标签(冲突/迁徙/交易/背叛/灾变…)，不锁枚举。" },
+        "description": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" }, "description": "涉及的实体 id。" },
+        "causes": { "type": "array", "items": { "type": "string" }, "description": "因(其它 event id)——因果链。" },
+        "effects": { "type": "array", "items": { "type": "string" }, "description": "果：对实体/时钟/关系的状态改变(可为描述或结构化 delta)。" },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "audience": { "type": "array", "items": { "type": "string" }, "description": "可选·per-座位可见性(同 Entity.audience·缺省/空=全体可见)。私密事件(只有某些座位目睹/获知)标 `audience:[pcId…]`。" }
+      }
+    },
+
+    "Narrative": {
+      "type": "object",
+      "description": "叙事是头等内容：叠在实体/事件之上的故事结构。",
+      "required": ["id", "kind", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["arc", "beat", "pressure", "intervention_point", "ending_condition"], "description": "arc=戏剧弧；beat=节拍；pressure=嵌入世界、会自转的设计压力；intervention_point=玩家介入点；ending_condition=收束条件。" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "tensionPosition": { "type": "number", "minimum": 0, "maximum": 1, "description": "在张力曲线上的位置(arc/beat 用)。" },
+        "embodiedBy": { "type": "array", "items": { "type": "string" }, "description": "承载此叙事的世界元素(实体/事件/关系 id)——故事由世界里的力量体现，而非贴在世界之外。" },
+        "beats": { "type": "array", "items": { "type": "string" }, "description": "arc 的节拍(有向图：node=beat narrative id)。" },
+        "clockRef": { "type": "string", "description": "pressure 关联的时钟 id。" },
+        "playstyleHooks": { "type": "array", "items": { "type": "string", "enum": ["roleplay", "explore", "combat", "strategy"] }, "description": "intervention_point 对各玩法敞开的面(保证多解法/四类玩家有抓手)。" },
+        "bendsToward": { "type": "string", "description": "intervention_point：玩家在此能改变什么向(反量子巨魔：选择须有可分辨信息、不预定结果)。" },
+        "conditions": { "type": "string", "description": "ending_condition：高潮如何触发 / 此收向成立的条件。" },
+        "ipoclNote": { "type": "string", "description": "pressure/beat 的设计须同时满足『因果连贯』与『角色意图可信』(这两条双满足的判据有个方法名叫 IPOCL)——此处记其意图依据。" },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "audience": { "type": "array", "items": { "type": "string" }, "description": "可选·per-座位可见性(同 Entity.audience·缺省/空=全体可见)。私密叙事(如只揭示给某座位的隐藏真相/个人线)标 `audience:[pcId…]`。" }
+      }
+    },
+
+    "Relation": {
+      "type": "object",
+      "description": "知识图谱的边。",
+      "required": ["id", "type", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "description": "开放关系类型：member_of|allied_with|hostile_to|located_in|owns|controls|knows|causes|related_to… 不锁枚举。" },
+        "from": { "type": "string", "description": "源节点 id(实体/事件/叙事)。" },
+        "to": { "type": "string", "description": "目标节点 id。" },
+        "attributes": { "type": "object", "description": "如强度/态度/时效。" },
+        "provenance": { "$ref": "#/$defs/Provenance" },
+        "audience": { "type": "array", "items": { "type": "string" }, "description": "可选·per-座位可见性(同 Entity.audience·缺省/空=全体可见)。私密关系(如只有某座位知道的秘密结盟/敌对)标 `audience:[pcId…]`。" }
+      }
+    },
+
+    "CommunitySummary": {
+      "type": "object",
+      "description": "多海拔社区摘要：把一组实体(一个派系/区域/社区)滚动成一段摘要。altitude 越高越抽象。它是『按需装配上下文』和『背景/近景层模拟』的实际单位。",
+      "required": ["id", "altitude", "covers", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "altitude": { "type": "integer", "minimum": 0, "description": "0=最细(近实体)，数字越大越抽象/越高层。" },
+        "covers": { "type": "array", "items": { "type": "string" }, "description": "被概括的实体/子社区 id。" },
+        "summary": { "type": "string" },
+        "refreshedAtSeq": { "type": "integer", "description": "上次刷新时的世界拍序号(状态持久、按需重算)。" }
+      }
+    },
+
+    "Clock": {
+      "type": "object",
+      "description": "推进某进程/威胁的时钟；判定结果按裕度推进它(见 resolution schema)。",
+      "required": ["id", "name", "segments", "filled"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["danger", "racing", "linked", "countdown", "tug-of-war"], "description": "时钟类型：danger=威胁逼近；racing=与对手赛跑；linked=需前置时钟先满；countdown=纯倒计时；tug-of-war=拉锯(双向)。" },
+        "segments": { "type": "integer", "minimum": 1, "description": "段数随复杂度：~4 复杂 / 6 更难 / 8 艰巨。" },
+        "filled": { "type": "integer", "minimum": 0 },
+        "advanceCondition": { "type": "string" },
+        "onFill": { "type": "string", "description": "填满后果。" },
+        "linkedTo": { "type": "array", "items": { "type": "string" }, "description": "复杂威胁拆成层叠/复合时钟：本钟依赖/联动的其它 Clock id。" },
+        "linkedPressure": { "type": "string", "description": "关联的 pressure narrative id。" }
+      }
+    }
+  }
+}

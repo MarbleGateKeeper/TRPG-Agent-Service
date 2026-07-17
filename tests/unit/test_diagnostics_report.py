@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from trpg_service.config import Settings
 from trpg_service.diagnostics import (
@@ -66,7 +65,6 @@ def test_napcat_runtime_diagnostics_counts_status_without_raw_text(tmp_path):
 
 def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path):
     settings = Settings(
-        trpg_skill_source=Path(r"D:\Workspace\TRPG Discussion"),
         trpg_artifact_root=tmp_path / "artifacts",
         trpg_db_url="sqlite:///data/trpg-service.db",
         model_provider="openai-compatible",
@@ -121,12 +119,7 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path
         report["checks"]["storage"]
     )
     assert "sqlite:///data/trpg-service.db" not in str(report["checks"]["storage"])
-    assert "D:\\Workspace\\TRPG Discussion" not in json.dumps(
-        report,
-        ensure_ascii=False,
-    )
-    assert "path" not in report["checks"]["skillSource"]
-    assert report["checks"]["skillSource"]["configured"] is True
+    assert "skillSource" not in report["checks"]
 
 
 def test_diagnostics_report_marks_configured_admin_token_as_ok(tmp_path):

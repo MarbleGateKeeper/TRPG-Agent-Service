@@ -46,7 +46,6 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{root_path / 'smoke.db'}",
             trpg_artifact_root=root_path / "artifacts",
-            trpg_skill_source=root_path / "skill-source",
             napcat_access_token="test-token",
             public_base_url="http://localhost:8000/",
         )

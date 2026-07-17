@@ -1794,7 +1794,6 @@ def test_create_app_wires_card_assist_service(tmp_path):
     app = create_app(
         Settings(
             _env_file=None,
-            trpg_skill_source=tmp_path / "skill-source",
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'card-assist-main.db'}",
             model_provider="fake",

@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+_VENDORED_PROFILE_ROOT = Path(__file__).resolve().parent / "profile_resources"
+
 STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "build-world": (
         "onboarding.md",
@@ -57,8 +59,10 @@ class StageProfile:
 class StageProfileProvider:
     skill_source_root: Path
 
-    def __init__(self, skill_source_root: str | Path):
-        self.skill_source_root = Path(skill_source_root).resolve()
+    def __init__(self, skill_source_root: str | Path | None = None):
+        self.skill_source_root = Path(
+            skill_source_root if skill_source_root is not None else _VENDORED_PROFILE_ROOT
+        ).resolve()
         self._cache: dict[str, StageProfile] = {}
         self._reference_index_cache: dict[str, list[dict]] = {}
         self._reference_content_cache: dict[tuple[str, str], str] = {}
