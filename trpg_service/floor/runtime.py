@@ -247,6 +247,7 @@ class FloorRuntime:
     run_budget: RuntimeContextBudget | None = None
     run_tokenizer: Tokenizer | None = None
     run_turn_context_resolver: RunTurnContextResolver | None = None
+    memory_recaller: Callable | None = None
     run_state_store: RunStateStore | None = None
     stage_session_service: StageSessionService | None = None
     public_base_url: str = "http://localhost:8000"
@@ -1847,6 +1848,7 @@ class FloorRuntime:
             run_budget=self.run_budget,
             run_tokenizer=self._run_turn_tokenizer(),
             runtime_context_resolver=self.run_turn_context_resolver,
+            memory_recaller=self.memory_recaller,
             artifact_path_resolver=self.artifact_path_resolver,
             seats=self.seats,
             run_controls=self.run_controls,

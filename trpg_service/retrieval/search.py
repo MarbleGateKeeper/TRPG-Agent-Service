@@ -62,6 +62,22 @@ class MemorySearchService:
         self.engine = engine
         self.last_query_sql = ""
 
+    def index_available(self) -> bool:
+        try:
+            with self.engine.connect() as connection:
+                definition = connection.exec_driver_sql(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    ("memory_entries_fts",),
+                ).scalar_one_or_none()
+                if definition is None or "fts5" not in definition.casefold():
+                    return False
+                connection.exec_driver_sql(
+                    "SELECT count(*) FROM memory_entries_fts"
+                ).scalar_one()
+                return True
+        except (DatabaseError, OperationalError):
+            return False
+
     def search_author(
         self,
         account_id: str,

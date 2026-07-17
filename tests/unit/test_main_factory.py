@@ -38,6 +38,11 @@ def test_create_app_wires_operator_build_model_profile(tmp_path):
 
     assert isinstance(app.state.card_service.validator, CardMechanicsValidator)
     assert app.state.play_table_audit_store.engine is app.state.engine
+    assert app.state.run_memory_recall_service.engine is app.state.engine
+    assert (
+        app.state.floor_runtime.memory_recaller.__self__
+        is app.state.run_memory_recall_service
+    )
 
 
 def test_provider_context_window_traverses_wrappers_and_uses_explicit_value():

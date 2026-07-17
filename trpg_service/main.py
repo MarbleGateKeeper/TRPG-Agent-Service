@@ -58,6 +58,7 @@ from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
 from trpg_service.records import RecordsService
+from trpg_service.runners.memory_tools import RunMemoryRecallService
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.runners.tokenizer import ProviderTokenizer
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -447,6 +448,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         build_model_profile=build_model_profile,
     )
     app.state.build_workbench_session_service = BuildWorkbenchSessionService(app.state.engine)
+    app.state.run_memory_recall_service = RunMemoryRecallService(
+        app.state.engine,
+        settings.trpg_artifact_root,
+    )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,
         outbox=app.state.outbox,
@@ -463,6 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             merged_safety_view=app.state.table_service.merged_safety_view,
             tokenizer=ProviderTokenizer(model_provider),
         ),
+        memory_recaller=app.state.run_memory_recall_service.recall,
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
         public_base_url=settings.public_base_url,

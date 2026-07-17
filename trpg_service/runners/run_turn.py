@@ -13,6 +13,7 @@ from trpg_service.artifact_packages.contracts import (
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.memory_tools import run_memory_model_tool_specs
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
@@ -149,6 +150,7 @@ class RunTurnRunner:
         tokenizer: Tokenizer | None = None,
         budget: RuntimeContextBudget | None = None,
         runtime_context_resolver: RunTurnContextResolver | None = None,
+        memory_recaller: Callable[[str, dict, RuntimeContextBudget], dict] | None = None,
     ):
         self.provider = provider
         self.material_reader = material_reader
@@ -160,6 +162,7 @@ class RunTurnRunner:
         self.runtime_context_resolver = runtime_context_resolver or RuntimeContextResolver(
             tokenizer=self.tokenizer
         )
+        self.memory_recaller = memory_recaller
 
     async def run_turn(
         self,
@@ -227,6 +230,8 @@ class RunTurnRunner:
                     run_id=run_id,
                     budgeted_context=budgeted_context,
                 ),
+                tools=run_memory_model_tool_specs(),
+                tool_choice="auto",
                 max_output_tokens=budget.max_output_tokens,
             )
         )
@@ -268,8 +273,43 @@ class RunTurnRunner:
                 {**request, "state": _rule_call_state_view(current_run_state)},
             )
         )
+
+        def memory_resolver(request: dict) -> dict:
+            if self.memory_recaller is None:
+                return {
+                    "requestId": request.get("id"),
+                    "tool": request.get("tool"),
+                    "status": "unavailable",
+                    "ok": False,
+                    "query": request.get("query"),
+                    "hits": [],
+                    "truncated": False,
+                    "reason": "memory_index_unavailable",
+                    "hint": (
+                        "Memory recall is unavailable; continue from the resident summaries."
+                    ),
+                }
+            try:
+                return self.memory_recaller(run_id, request, budget)
+            except Exception:
+                return {
+                    "requestId": request.get("id"),
+                    "tool": request.get("tool"),
+                    "status": "unavailable",
+                    "ok": False,
+                    "query": request.get("query"),
+                    "hits": [],
+                    "truncated": False,
+                    "reason": "memory_index_unavailable",
+                    "hint": (
+                        "Memory recall is unavailable; continue from the resident summaries."
+                    ),
+                }
         for tool_round in range(1, budgeted_context.diagnostics.budget.max_tool_rounds + 1):
-            if not has_tool_requests(response.text):
+            if not has_tool_requests(
+                response.text,
+                model_tool_calls=response.tool_calls,
+            ):
                 break
             new_tool_results = run_tool_requests(
                 response.text,
@@ -277,6 +317,8 @@ class RunTurnRunner:
                 web_searcher=self.web_searcher,
                 rule_resolver=rule_resolver,
                 numeric_resolver=numeric_resolver,
+                memory_recaller=memory_resolver,
+                model_tool_calls=response.tool_calls,
             )
             if not new_tool_results:
                 break
@@ -302,6 +344,8 @@ class RunTurnRunner:
                         budgeted_context=budgeted_context,
                         material_tool_round=tool_round,
                     ),
+                    tools=run_memory_model_tool_specs(),
+                    tool_choice="auto",
                     max_output_tokens=budget.max_output_tokens,
                 )
             )
@@ -341,6 +385,7 @@ class RunTurnRunner:
                 runtime_context_diagnostics,
                 prompt_token_totals=prompt_token_totals,
                 repair_pass_count=repair_pass_count,
+                tool_results=tool_results,
             )
             return self._with_runtime_context_diagnostics(
                 self._with_rule_invariant_context(
@@ -399,6 +444,7 @@ class RunTurnRunner:
             runtime_context_diagnostics,
             prompt_token_totals=prompt_token_totals,
             repair_pass_count=repair_pass_count,
+            tool_results=tool_results,
         )
         return self._with_runtime_context_diagnostics(
             self._with_rule_invariant_context(
@@ -775,9 +821,41 @@ def _extend_runtime_context_diagnostics(
     *,
     prompt_token_totals: list[dict],
     repair_pass_count: int,
+    tool_results: list[dict],
 ) -> None:
     diagnostics["prompt_token_totals"] = list(prompt_token_totals)
     diagnostics["repair_pass_count"] = repair_pass_count
+    recall_audit = _memory_recall_audit(tool_results)
+    if recall_audit:
+        diagnostics["memory_recall"] = recall_audit
+
+
+def _memory_recall_audit(tool_results: list[dict]) -> list[dict]:
+    audits = []
+    for result in tool_results:
+        if not isinstance(result, dict) or result.get("tool") not in {
+            "recall_table_memory",
+            "recall_series_memory",
+        }:
+            continue
+        query = result.get("query")
+        if not isinstance(query, str) or not query.strip():
+            continue
+        hit_ids = [
+            hit.get("id")
+            for hit in result.get("hits", [])
+            if isinstance(hit, dict)
+            and isinstance(hit.get("id"), str)
+            and hit.get("id")
+        ]
+        audits.append(
+            {
+                "tool": result["tool"],
+                "query": query.strip(),
+                "hitIds": hit_ids,
+            }
+        )
+    return audits
 
 
 def _load_prepared_contexts(

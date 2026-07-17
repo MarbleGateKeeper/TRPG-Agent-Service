@@ -44,6 +44,7 @@ class RunSettlementController:
         run_controls: dict[str, RunControlState],
         on_run_controls_change: Callable[[str], None] | None = None,
         persisted_seat_user_map: dict[str, str] | None = None,
+        memory_recaller=None,
     ) -> list[dict]:
         if trigger.group_id is None:
             return []
@@ -67,6 +68,7 @@ class RunSettlementController:
                     run_controls=run_controls,
                     on_run_controls_change=on_run_controls_change,
                     persisted_seat_user_map=persisted_seat_user_map,
+                    memory_recaller=memory_recaller,
                 )
         except RunAlreadyLockedError:
             return []
@@ -91,6 +93,7 @@ class RunSettlementController:
         run_controls: dict[str, RunControlState],
         on_run_controls_change: Callable[[str], None] | None = None,
         persisted_seat_user_map: dict[str, str] | None = None,
+        memory_recaller=None,
     ) -> list[dict]:
         batch = batcher.settle(context.run_id, trigger="go")
         turn_messages = [
@@ -119,6 +122,7 @@ class RunSettlementController:
                 tokenizer=run_tokenizer,
                 budget=run_budget,
                 runtime_context_resolver=runtime_context_resolver,
+                memory_recaller=memory_recaller,
             ).run_turn_output(
                 run_id=context.run_id,
                 input_artifact_ids=context.input_artifact_ids,

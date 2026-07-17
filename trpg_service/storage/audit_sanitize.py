@@ -595,6 +595,9 @@ def _safe_runtime_context_diagnostics(value) -> dict:
     repair_pass_count = _non_negative_int(value.get("repair_pass_count"))
     if repair_pass_count is not None:
         result["repair_pass_count"] = repair_pass_count
+    memory_recall = _safe_memory_recall_audit(value.get("memory_recall"))
+    if memory_recall:
+        result["memory_recall"] = memory_recall
     filtered = {
         key: item
         for key, item in result.items()
@@ -603,6 +606,32 @@ def _safe_runtime_context_diagnostics(value) -> dict:
     if repair_pass_count is not None:
         filtered["repair_pass_count"] = repair_pass_count
     return filtered
+
+
+def _safe_memory_recall_audit(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    audits = []
+    for item in value[:8]:
+        if not isinstance(item, dict):
+            continue
+        tool = item.get("tool")
+        if tool not in {"recall_table_memory", "recall_series_memory"}:
+            continue
+        query = item.get("query")
+        if not isinstance(query, str) or not query.strip():
+            continue
+        query = " ".join(query.split())[:500]
+        if _looks_like_local_path(query):
+            query = "[redacted-path-query]"
+        audits.append(
+            {
+                "tool": tool,
+                "query": query,
+                "hitIds": _safe_string_list(item.get("hitIds"))[:20],
+            }
+        )
+    return audits
 
 
 def _safe_prompt_token_totals(value) -> list[dict]:

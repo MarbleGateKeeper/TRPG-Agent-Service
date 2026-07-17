@@ -1,11 +1,28 @@
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+
+from trpg_service.ai.providers.base import ModelToolCall
 
 _FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*(?P<body>.*?)```", re.DOTALL | re.IGNORECASE)
 
 
-def parse_tool_requests(text: str) -> list[dict]:
+def parse_tool_requests(
+    text: str,
+    *,
+    model_tool_calls: Sequence[ModelToolCall] = (),
+) -> list[dict]:
+    if model_tool_calls:
+        requests = [
+            {
+                **call.arguments,
+                "id": call.id,
+                "tool": call.name,
+            }
+            for call in model_tool_calls
+            if call.parse_error is None and isinstance(call.arguments, dict)
+        ]
+        return _validated_tool_requests(requests)
     try:
         parsed = json.loads(strip_json_fence(text))
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -15,6 +32,10 @@ def parse_tool_requests(text: str) -> list[dict]:
     requests = parsed.get("toolRequests")
     if not isinstance(requests, list):
         return []
+    return _validated_tool_requests(requests)
+
+
+def _validated_tool_requests(requests) -> list[dict]:
     tool_requests = []
     for request in requests:
         if not isinstance(request, dict):
@@ -42,14 +63,22 @@ def parse_tool_requests(text: str) -> list[dict]:
                 "editPath"
             ].strip():
                 continue
+        elif tool in {"recall_table_memory", "recall_series_memory"}:
+            query = request.get("query")
+            if not isinstance(query, str) or not query.strip() or len(query.strip()) > 500:
+                continue
         else:
             continue
         tool_requests.append(dict(request))
     return tool_requests[:3]
 
 
-def has_tool_requests(text: str) -> bool:
-    return bool(parse_tool_requests(text))
+def has_tool_requests(
+    text: str,
+    *,
+    model_tool_calls: Sequence[ModelToolCall] = (),
+) -> bool:
+    return bool(parse_tool_requests(text, model_tool_calls=model_tool_calls))
 
 
 def run_tool_requests(
@@ -58,9 +87,14 @@ def run_tool_requests(
     web_searcher: Callable[[dict], dict] | None = None,
     rule_resolver: Callable[[dict], dict] | None = None,
     numeric_resolver: Callable[[dict], dict] | None = None,
+    memory_recaller: Callable[[dict], dict] | None = None,
+    model_tool_calls: Sequence[ModelToolCall] = (),
 ) -> list[dict]:
     results = []
-    for tool_request in parse_tool_requests(text):
+    for tool_request in parse_tool_requests(
+        text,
+        model_tool_calls=model_tool_calls,
+    ):
         if tool_request.get("tool") == "read_material" and material_reader is not None:
             results.append(material_reader(tool_request))
         elif tool_request.get("tool") == "search_web" and web_searcher is not None:
@@ -72,6 +106,11 @@ def run_tool_requests(
             and numeric_resolver is not None
         ):
             results.append(numeric_resolver(tool_request))
+        elif (
+            tool_request.get("tool") in {"recall_table_memory", "recall_series_memory"}
+            and memory_recaller is not None
+        ):
+            results.append(memory_recaller(tool_request))
     return results
 
 
