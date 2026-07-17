@@ -304,29 +304,6 @@ def test_phase8a_two_table_recall_author_search_and_negative_canaries(
     assert by_request_id["series_private_negative"]["hits"] == []
     assert OLD_TABLE_EVENT in by_request_id["table_old_event"]["hits"][0]["snippet"]
 
-    author_search = setup["author_client"].get(
-        f"/platform/api/author/series/{setup['series'].id}/memory-search",
-        params={"query": AUTHOR_VERSION_FACT},
-    )
-    assert author_search.status_code == 200
-    assert [hit["versionRef"] for hit in author_search.json()["hits"]] == [
-        first_table.scenario_version_id
-    ]
-    assert author_search.json()["hits"][0]["entityRef"]["scenarioId"] == (
-        setup["scenario"].id
-    )
-    assert setup["outsider_client"].get(
-        f"/platform/api/author/series/{setup['series'].id}/memory-search",
-        params={"query": AUTHOR_VERSION_FACT},
-    ).status_code == 404
     assert setup["outsider_client"].get(
         f"/platform/api/tables/{first_table.id}/record"
     ).status_code == 404
-
-    for canary in (SAFETY_CANARY, RULE_CANARY):
-        response = setup["author_client"].get(
-            f"/platform/api/author/series/{setup['series'].id}/memory-search",
-            params={"query": canary},
-        )
-        assert response.status_code == 200
-        assert response.json()["hits"] == []

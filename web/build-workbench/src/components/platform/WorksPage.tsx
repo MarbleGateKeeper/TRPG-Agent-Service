@@ -1,10 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Archive, ArrowDown, Check, Download, ExternalLink, FileUp, Library, Plus, Rocket, Search, Trash2 } from "lucide-react";
+import { Archive, ArrowDown, Check, Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
 
 import {
   platformAuthor,
-  type AuthorMemoryHit,
-  type AuthorMemorySearchResult,
   type AuthorWorks,
   type EntityVersion,
   type EvolutionProposal,
@@ -20,26 +18,6 @@ import { workbenchCopy } from "../../copy";
 type WorksPageProps = {
   onLoggedOut: () => void;
 };
-
-function memoryEntityId(hit: AuthorMemoryHit, key: string): string | null {
-  const value = hit.entityRef[key];
-  return typeof value === "string" && value ? value : null;
-}
-
-function memoryTargetHref(hit: AuthorMemoryHit, fallbackSeriesId: string): string {
-  const tableId = hit.source.tableId
-    || memoryEntityId(hit, "tableId")
-    || memoryEntityId(hit, "sourceTableId");
-  if (tableId) {
-    return `/platform/tables/${encodeURIComponent(tableId)}/record`;
-  }
-  const scenarioId = memoryEntityId(hit, "scenarioId");
-  if (scenarioId) {
-    return `/platform/author/scenarios/${encodeURIComponent(scenarioId)}/records`;
-  }
-  const seriesId = hit.source.seriesId || fallbackSeriesId;
-  return `/platform/series/${encodeURIComponent(seriesId)}`;
-}
 
 type GrantManagerProps = {
   subjectKind: SubjectKind;
@@ -158,11 +136,6 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importInputKey, setImportInputKey] = useState(0);
   const [imported, setImported] = useState(false);
-  const [memorySeriesId, setMemorySeriesId] = useState("");
-  const [memoryQuery, setMemoryQuery] = useState("");
-  const [memoryResult, setMemoryResult] = useState<AuthorMemorySearchResult | null>(null);
-  const [memorySearching, setMemorySearching] = useState(false);
-  const [memorySearchError, setMemorySearchError] = useState<string | null>(null);
 
   function sessionLost(cause: unknown): boolean {
     return cause instanceof PlatformAuthError && cause.status === 401;
@@ -195,11 +168,6 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
       ]);
       setData(nextWorks);
       setProposals(nextProposals);
-      setMemorySeriesId((current) => (
-        nextWorks.series.some((series) => series.id === current)
-          ? current
-          : nextWorks.series[0]?.id ?? ""
-      ));
       setError(null);
     } catch (cause) {
       if (sessionLost(cause)) {
@@ -282,36 +250,6 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     });
   }
 
-  function selectMemorySeries(seriesId: string) {
-    setMemorySeriesId(seriesId);
-    setMemoryResult(null);
-    setMemorySearchError(null);
-  }
-
-  async function searchMemory(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const normalizedQuery = memoryQuery.trim();
-    if (!memorySeriesId || !normalizedQuery || memorySearching) {
-      return;
-    }
-    setMemorySearching(true);
-    setMemoryResult(null);
-    setMemorySearchError(null);
-    try {
-      const result = await platformAuthor.memorySearch(memorySeriesId, normalizedQuery);
-      setMemoryResult(result);
-      setMemorySearchError(result.degraded ? copy.memorySearchFailed : null);
-    } catch (cause) {
-      if (sessionLost(cause)) {
-        onLoggedOut();
-        return;
-      }
-      setMemorySearchError(copy.memorySearchFailed);
-    } finally {
-      setMemorySearching(false);
-    }
-  }
-
   function target(productType: ProductType, entityId: string): WorkbenchTarget {
     return { productType, entityId };
   }
@@ -367,79 +305,6 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
         </button>
         {imported ? <p className="platform-success" role="status">{copy.importSuccess}</p> : null}
       </form>
-      <section className="platform-memory-search" aria-labelledby="author-memory-search-title">
-        <header>
-          <span className="platform-icon" aria-hidden="true"><Search size={20} /></span>
-          <div>
-            <h2 id="author-memory-search-title">{copy.memoryTitle}</h2>
-            <p>{copy.memoryBody}</p>
-          </div>
-        </header>
-        <form aria-busy={memorySearching} onSubmit={searchMemory}>
-          <label className="platform-field">
-            <span>{copy.memorySeriesLabel}</span>
-            <select
-              disabled={memorySearching || data.series.length === 0}
-              onChange={(event) => selectMemorySeries(event.target.value)}
-              value={memorySeriesId}
-            >
-              {data.series.map((series) => (
-                <option key={series.id} value={series.id}>{series.name}</option>
-              ))}
-            </select>
-          </label>
-          <label className="platform-field platform-field-grow">
-            <span>{copy.memoryQueryLabel}</span>
-            <input
-              maxLength={500}
-              onChange={(event) => setMemoryQuery(event.target.value)}
-              placeholder={copy.memoryQueryPlaceholder}
-              type="search"
-              value={memoryQuery}
-            />
-          </label>
-          <button
-            className="platform-primary-button"
-            disabled={memorySearching || !memorySeriesId || !memoryQuery.trim()}
-            type="submit"
-          >
-            <Search aria-hidden="true" size={16} />
-            {memorySearching ? copy.memorySearching : copy.memorySearchAction}
-          </button>
-        </form>
-        <div aria-live="polite" className="platform-memory-results">
-          {memorySearching ? <p>{copy.memorySearching}</p> : null}
-          {!memorySearching && memorySearchError ? (
-            <p className="platform-error" role="alert">{memorySearchError}</p>
-          ) : null}
-          {!memorySearching && !memorySearchError && memoryResult?.hits.length === 0 ? (
-            <p>{copy.memoryEmpty}</p>
-          ) : null}
-          {!memorySearching && !memorySearchError && memoryResult === null ? (
-            <p>{copy.memoryHint}</p>
-          ) : null}
-          {!memorySearching && !memorySearchError && memoryResult?.hits.length ? (
-            <div className="platform-memory-result-list">
-              {memoryResult.hits.map((hit) => (
-                <article key={hit.id}>
-                  <header>
-                    <span className="platform-status-badge">{copy.memoryKind(hit.kind)}</span>
-                    {hit.versionRef ? <small>{copy.memoryVersion(hit.versionRef)}</small> : null}
-                  </header>
-                  <p>{hit.snippet}</p>
-                  <a className="platform-secondary-button" href={memoryTargetHref(hit, memoryResult.seriesId)}>
-                    <ExternalLink aria-hidden="true" size={15} />
-                    {copy.memoryOpenSource}
-                  </a>
-                </article>
-              ))}
-            </div>
-          ) : null}
-          {!memorySearching && !memorySearchError && memoryResult?.truncated ? (
-            <p className="platform-notice">{copy.memoryTruncated}</p>
-          ) : null}
-        </div>
-      </section>
       <section className="platform-proposal-section" aria-labelledby="evolution-proposals-title">
         <header>
           <h2 id="evolution-proposals-title">{copy.proposalsTitle}</h2>

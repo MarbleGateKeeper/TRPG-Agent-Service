@@ -65,27 +65,6 @@ export type AuthorWorks = {
   scenarios: ScenarioWork[];
 };
 
-export type AuthorMemoryHit = {
-  id: string;
-  kind: string;
-  snippet: string;
-  source: {
-    seriesId: string | null;
-    tableId: string | null;
-    seatId: string | null;
-  };
-  versionRef: string | null;
-  entityRef: Record<string, unknown>;
-};
-
-export type AuthorMemorySearchResult = {
-  seriesId: string;
-  query: string;
-  hits: AuthorMemoryHit[];
-  truncated: boolean;
-  degraded: boolean;
-};
-
 export type CanonNode = {
   id: string;
   parentId: string | null;
@@ -170,17 +149,6 @@ function jsonRequest<T>(path: string, method: "POST" | "DELETE", payload?: unkno
 
 export async function works(): Promise<AuthorWorks> {
   return request<AuthorWorks>("/platform/api/author/works");
-}
-
-export async function memorySearch(
-  seriesId: string,
-  query: string,
-  limit = 20,
-): Promise<AuthorMemorySearchResult> {
-  const search = new URLSearchParams({ query, limit: String(limit) });
-  return request<AuthorMemorySearchResult>(
-    `/platform/api/author/series/${encodeURIComponent(seriesId)}/memory-search?${search.toString()}`,
-  );
 }
 
 export async function setPublishLevel(
@@ -322,7 +290,6 @@ export async function archiveEvolutionProposal(proposalId: string): Promise<void
 
 export const platformAuthor = {
   works,
-  memorySearch,
   setPublishLevel,
   grantSubject,
   revokeSubject,
