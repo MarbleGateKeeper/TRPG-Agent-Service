@@ -11,6 +11,7 @@ from trpg_service.ai.providers.base import (
     ModelResponse,
     ModelToolCall,
 )
+from trpg_service.stage_sessions.author_memory_tools import StageAuthorMemoryTools
 
 BASE_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 SERIES_FACT = "PHASE8A_REVEALED_SERIES_FACT"
@@ -303,6 +304,41 @@ def test_phase8a_two_table_recall_author_search_and_negative_canaries(
     assert SERIES_FACT in by_request_id["series_fact"]["hits"][0]["snippet"]
     assert by_request_id["series_private_negative"]["hits"] == []
     assert OLD_TABLE_EVENT in by_request_id["table_old_event"]["hits"][0]["snippet"]
+
+    author_recall = StageAuthorMemoryTools(
+        engine=app.state.engine,
+        artifact_root=app.state.settings.trpg_artifact_root,
+    )
+    author_workspace = {
+        "_runtimeContext": {"userId": setup["author"].qq_user_id}
+    }
+    author_hits = author_recall.recall_author_memory(
+        {"query": AUTHOR_VERSION_FACT},
+        author_workspace,
+    )
+    assert author_hits["ok"] is True
+    assert [hit["versionRef"] for hit in author_hits["hits"]] == [
+        first_table.scenario_version_id
+    ]
+    assert author_hits["hits"][0]["entityRef"]["scenarioId"] == setup["scenario"].id
+    not_owned = author_recall.recall_author_memory(
+        {"query": AUTHOR_VERSION_FACT, "seriesId": "ser_not_owned"},
+        author_workspace,
+    )
+    assert not_owned["ok"] is False and not_owned["code"] == "series_not_found"
+    outsider_recall = author_recall.recall_author_memory(
+        {"query": AUTHOR_VERSION_FACT},
+        {"_runtimeContext": {"userId": setup["outsider"].qq_user_id}},
+    )
+    assert outsider_recall["ok"] is True
+    assert outsider_recall["hits"] == []
+    for canary in (SAFETY_CANARY, RULE_CANARY):
+        blocked = author_recall.recall_author_memory(
+            {"query": canary},
+            author_workspace,
+        )
+        assert blocked["ok"] is True
+        assert blocked["hits"] == []
 
     assert setup["outsider_client"].get(
         f"/platform/api/tables/{first_table.id}/record"

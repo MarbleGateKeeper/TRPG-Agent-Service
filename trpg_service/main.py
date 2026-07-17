@@ -61,6 +61,7 @@ from trpg_service.records import RecordsService
 from trpg_service.runners.memory_tools import RunMemoryRecallService
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.runners.tokenizer import ProviderTokenizer
+from trpg_service.stage_sessions.author_memory_tools import StageAuthorMemoryTools
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
@@ -425,6 +426,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rule_package_verification_bridge=app.state.rule_package_verification_bridge,
         ),
         StageBuildLedgerTools(),
+        StageAuthorMemoryTools(
+            engine=app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        ),
         stage_material_tools,
         napcat_material_tools,
         RunStageTools(

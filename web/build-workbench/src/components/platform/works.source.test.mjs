@@ -8,6 +8,12 @@ const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8"
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
+test("works surfaces keep no author-facing memory search region", () => {
+  for (const source of [worksSource, apiSource, copySource]) {
+    assert.doesNotMatch(source, /memory-search|memorySearch|memoryQuery/);
+  }
+});
+
 test("WorksPage exposes works, versions, grants, import, export, and workbench entry", () => {
   assert.match(worksSource, /platformAuthor\.works/);
   assert.match(worksSource, /contentPackages/);

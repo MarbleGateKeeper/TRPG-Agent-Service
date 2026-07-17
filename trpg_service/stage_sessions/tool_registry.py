@@ -16,6 +16,14 @@ DEFAULT_INPUT_SCHEMA = {
 
 def _default_tool_descriptions() -> dict[str, str]:
     return {
+        "recall_author_memory": (
+            "Recall published memory from this author's own series - settings, "
+            "canon, settlements, and card experience - so new writing stays "
+            "consistent with established facts. Optional seriesId narrows the "
+            "search to one owned series; hits carry version and entity "
+            "references. Use before inventing a series fact that may already "
+            "exist."
+        ),
         "update_workspace_summary": (
             "Save a compact long-context summary with source event ids after "
             "important decisions, research conclusions, or table agreements."
@@ -319,6 +327,7 @@ STAGE_SPECIFIC_TOOLS = {
             "import_bundle_as_draft",
             "list_patch_proposals",
             "map_patch_proposal",
+            "recall_author_memory",
             "read_draft_section",
             "save_draft_section",
             "save_background_package_draft",
@@ -361,7 +370,7 @@ def build_workbench_handlers_for_context_phase(
         name: handler
         for name, handler in handlers.items()
         if name.startswith(("read_", "list_", "validate_"))
-        or name in {"inspect_artifact", "search_web"}
+        or name in {"inspect_artifact", "search_web", "recall_author_memory"}
     }
 
 
@@ -398,6 +407,14 @@ def default_stage_allowlists() -> dict[str, frozenset[str]]:
 
 
 DEFAULT_INPUT_SCHEMAS = {
+    "recall_author_memory": object_schema(
+        {
+            "query": {"type": "string", "minLength": 1, "maxLength": 500},
+            "seriesId": {"type": "string"},
+        },
+        required=["query"],
+        additional_properties=False,
+    ),
     "save_scenario_draft": object_schema(
         {
             "scenario": {"type": "object"},
