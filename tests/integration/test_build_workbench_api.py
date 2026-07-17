@@ -1897,6 +1897,49 @@ def test_task_status_keeps_running_when_completion_races_event_snapshot(
     assert task["status"] == "running"
 
 
+def test_conversation_active_task_keeps_running_when_completion_races_snapshot(
+    tmp_path,
+    monkeypatch,
+):
+    from trpg_service.api import build_workbench as build_workbench_api
+
+    client = owner_cookie_client(tmp_path)
+    root_turn_id = "conversation_snapshot_race"
+    with session_scope(client.app.state.engine) as session:
+        append_stage_session_event(
+            session,
+            "stg_workbench_api",
+            "workbench-task-accepted",
+            {"rootTurnId": root_turn_id, "text": "Continue the scenario."},
+        )
+
+    future = Future()
+    build_workbench_api._active_tasks["stg_workbench_api"] = (
+        build_workbench_api._ActiveTask(
+            root_turn_id=root_turn_id,
+            task=future,
+            pause_requested=threading.Event(),
+        )
+    )
+    original_list = build_workbench_api.list_stage_session_events
+
+    def complete_after_event_snapshot(session, stage_session_id):
+        events = original_list(session, stage_session_id)
+        future.set_result(None)
+        return events
+
+    monkeypatch.setattr(
+        build_workbench_api,
+        "list_stage_session_events",
+        complete_after_event_snapshot,
+    )
+
+    conversation = client.get("/build-workbench/api/conversation").json()
+
+    assert conversation["activeTask"]["rootTurnId"] == root_turn_id
+    assert conversation["activeTask"]["status"] == "running"
+
+
 def test_message_endpoint_rejects_removed_selected_patch_proposal_id(
     tmp_path,
     monkeypatch,

@@ -2263,6 +2263,11 @@ def conversation(
 ) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
+    # 活跃态必须在事件快照之前采样(与 get_task 同款撕裂修复):
+    # 任务在"读事件→查 done()"窗口内完成时,陈旧事件会投影出假 interrupted。
+    active = _active_tasks.get(context.stage_session_id)
+    has_active_task = active is not None and not active.task.done()
+    pause_requested = bool(active and active.pause_requested.is_set())
     with session_scope(request.app.state.engine) as session:
         events = _event_views(list_stage_session_events(session, context.stage_session_id))
     entries = project_conversation(events)
@@ -2273,14 +2278,13 @@ def conversation(
             end,
         )
     start = max(0, end - limit)
-    active = _active_tasks.get(context.stage_session_id)
     active_task = None
-    if active is not None and not active.task.done():
+    if has_active_task and active is not None:
         active_task = project_task(
             events,
             active.root_turn_id,
             has_active_task=True,
-            pause_requested=active.pause_requested.is_set(),
+            pause_requested=pause_requested,
         )
     if active_task is None:
         interrupted_root_turn_id = _latest_unfinished_root_turn_id(events)
