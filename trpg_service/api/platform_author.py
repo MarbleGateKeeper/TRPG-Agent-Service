@@ -60,6 +60,14 @@ class PublishContentPackageVersionRequest(BaseModel):
     preserve_previous: bool = Field(default=False, alias="preservePrevious")
 
 
+class UpdateContentPackageVersionParametersRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    migration_notes: str | None = Field(default=None, alias="migrationNotes")
+    major_upgrade: bool = Field(default=False, alias="majorUpgrade")
+    preserve_previous: bool = Field(default=False, alias="preservePrevious")
+
+
 class CreateScenarioRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -83,6 +91,11 @@ class PublishScenarioVersionRequest(BaseModel):
     migration_notes: str | None = Field(default=None, alias="migrationNotes")
     major_upgrade: bool = Field(default=False, alias="majorUpgrade")
     preserve_previous: bool = Field(default=False, alias="preservePrevious")
+
+
+class UpdateScenarioVersionParametersRequest(UpdateContentPackageVersionParametersRequest):
+    min_players: int | None = Field(default=None, alias="minPlayers")
+    max_players: int | None = Field(default=None, alias="maxPlayers")
 
 
 class PublishLevelRequest(BaseModel):
@@ -314,7 +327,7 @@ def _raise_library_http_error(error: LibraryError) -> None:
         raise HTTPException(status_code=403, detail=error.reason) from error
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail=error.reason) from error
-    if error.reason == "canon_node_has_children":
+    if error.reason in {"canon_node_has_children", "version_params_locked"}:
         raise HTTPException(status_code=409, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error
 
@@ -400,6 +413,26 @@ def publish_content_package_version(
     raise HTTPException(status_code=400, detail="version_content_required")
 
 
+@router.patch("/content-packages/{package_id}/versions/{version_id}")
+def update_content_package_version_parameters(
+    package_id: str,
+    version_id: str,
+    payload: UpdateContentPackageVersionParametersRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.update_content_package_version_parameters(
+            account.id,
+            package_id,
+            version_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _content_package_version_payload(record)
+
+
 @router.post("/scenarios", status_code=status.HTTP_201_CREATED)
 def create_scenario(
     payload: CreateScenarioRequest,
@@ -441,6 +474,26 @@ def publish_scenario_version(
     except LibraryError as error:
         _raise_library_http_error(error)
     raise HTTPException(status_code=400, detail="version_content_required")
+
+
+@router.patch("/scenarios/{scenario_id}/versions/{version_id}")
+def update_scenario_version_parameters(
+    scenario_id: str,
+    version_id: str,
+    payload: UpdateScenarioVersionParametersRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        record = request.app.state.library_service.update_scenario_version_parameters(
+            account.id,
+            scenario_id,
+            version_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except LibraryError as error:
+        _raise_library_http_error(error)
+    return _scenario_version_payload(request, record)
 
 
 @router.post("/{subject_kind}/{subject_id}/publish-level")

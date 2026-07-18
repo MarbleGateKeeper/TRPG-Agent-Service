@@ -131,6 +131,29 @@ class LibraryService:
             preserve_previous=preserve_previous,
         )
 
+    def update_content_package_version_parameters(
+        self,
+        owner_account_id: str,
+        package_id: str,
+        version_id: str,
+        values: dict,
+    ) -> ContentPackageVersionRecord:
+        self._require_creator(owner_account_id)
+        self._owned_content_package(owner_account_id, package_id)
+        try:
+            record = self.content_packages.update_version_parameters(
+                package_id,
+                version_id,
+                values,
+            )
+        except ValueError as error:
+            if str(error) == "version_params_locked":
+                raise LibraryError("version_params_locked") from error
+            raise
+        if record is None:
+            raise LibraryError("not_found")
+        return record
+
     def create_scenario(
         self,
         owner_account_id: str,
@@ -189,6 +212,36 @@ class LibraryService:
             major_upgrade=major_upgrade,
             preserve_previous=preserve_previous,
         )
+
+    def update_scenario_version_parameters(
+        self,
+        owner_account_id: str,
+        scenario_id: str,
+        version_id: str,
+        values: dict,
+    ) -> ScenarioVersionRecord:
+        self._require_creator(owner_account_id)
+        self._owned_scenario(owner_account_id, scenario_id)
+        current = self.scenarios.get_version(version_id)
+        if current is None or current.scenario_id != scenario_id:
+            raise LibraryError("not_found")
+        self._validate_player_count(
+            values.get("min_players", current.min_players),
+            values.get("max_players", current.max_players),
+        )
+        try:
+            record = self.scenarios.update_version_parameters(
+                scenario_id,
+                version_id,
+                values,
+            )
+        except ValueError as error:
+            if str(error) == "version_params_locked":
+                raise LibraryError("version_params_locked") from error
+            raise
+        if record is None:
+            raise LibraryError("not_found")
+        return record
 
     def validate_content_package_publish(
         self,

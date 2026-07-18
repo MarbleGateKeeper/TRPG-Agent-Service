@@ -15,7 +15,7 @@ from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_
 from trpg_service.stage_sessions.workspace_state import build_workbench
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.models import ArtifactRecord, ContentPackageVersionRecord
 
 
 def build_workbench_readiness(
@@ -114,14 +114,16 @@ def _dependency_pin_readiness(
         if artifact_id in seen_artifact_ids:
             continue
         seen_artifact_ids.add(artifact_id)
-        resolved.append(
-            {
-                "package": candidate["package"],
-                "version": candidate["version"],
-                "artifactId": artifact_id,
-                "productType": candidate["productType"],
-            }
-        )
+        resolved_dependency = {
+            "package": candidate["package"],
+            "version": candidate["version"],
+            "artifactId": artifact_id,
+            "productType": candidate["productType"],
+        }
+        version_id = _text(candidate.get("versionId"))
+        if version_id is not None:
+            resolved_dependency["versionId"] = version_id
+        resolved.append(resolved_dependency)
     return {"resolvedDependencies": resolved, "blockers": blockers}
 
 
@@ -170,6 +172,21 @@ def _dependency_candidates(
     if engine is None:
         return candidates
     with session_scope(engine) as session:
+        if seen:
+            version_ids_by_artifact = {
+                artifact_id: version_id
+                for version_id, artifact_id in session.execute(
+                    select(
+                        ContentPackageVersionRecord.id,
+                        ContentPackageVersionRecord.artifact_id,
+                    ).where(ContentPackageVersionRecord.artifact_id.in_(seen))
+                )
+                if artifact_id is not None
+            }
+            for candidate in candidates:
+                version_id = version_ids_by_artifact.get(candidate["artifactId"])
+                if version_id is not None and candidate.get("versionId") is None:
+                    candidate["versionId"] = version_id
         artifacts = session.scalars(
             select(ArtifactRecord).where(
                 ArtifactRecord.kind == "artifact-package",
@@ -185,6 +202,13 @@ def _dependency_candidates(
             artifact_id = candidate["artifactId"]
             if artifact_id in seen:
                 continue
+            version_id = session.scalar(
+                select(ContentPackageVersionRecord.id).where(
+                    ContentPackageVersionRecord.artifact_id == artifact_id
+                )
+            )
+            if version_id is not None:
+                candidate["versionId"] = version_id
             seen.add(artifact_id)
             candidates.append(candidate)
     return candidates
@@ -259,12 +283,22 @@ def _candidate_from_mapping(record: dict, workspace: dict) -> dict | None:
     version = _text(record.get("version")) or _text(manifest.get("version"))
     if package is None or version is None:
         return None
-    return {
+    candidate = {
         "artifactId": artifact_id,
         "productType": product_type,
         "package": package,
         "version": version,
     }
+    draft_id = _text(record.get("draftId"))
+    if draft_id is not None:
+        for draft in workspace.get("draftVersions") or []:
+            if not isinstance(draft, dict) or draft.get("id") != draft_id:
+                continue
+            version_id = _text(draft.get("entityVersionId"))
+            if version_id is not None:
+                candidate["versionId"] = version_id
+            break
+    return candidate
 
 
 def _candidate_from_artifact(artifact: ArtifactRecord, artifact_root) -> dict | None:

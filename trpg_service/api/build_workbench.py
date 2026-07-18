@@ -2529,6 +2529,7 @@ async def seal(request: Request):
             workspace=context.workspace,
             draft_id=draft_id,
             scenario_fallback_id=scenario_fallback_id,
+            resolved_dependencies=readiness_payload.get("resolvedDependencies"),
             now=request.app.state.platform_clock(),
         )
         row_native = {

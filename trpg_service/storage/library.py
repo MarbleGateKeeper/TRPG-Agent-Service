@@ -4,6 +4,7 @@ from secrets import choice
 from string import ascii_uppercase, digits
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -13,6 +14,7 @@ from trpg_service.storage.models import (
     CanonNodeRecord,
     ContentPackageRecord,
     ContentPackageVersionRecord,
+    PlayTableRecord,
     PublishGrantRecord,
     ScenarioRecord,
     ScenarioVersionRecord,
@@ -28,6 +30,22 @@ def _detach(session, record):
 
 def _new_share_code() -> str:
     return "".join(choice(ascii_uppercase + digits) for _ in range(6))
+
+
+def _content_package_version_is_pinned(session, version_id: str) -> bool:
+    pinned_stacks = session.execute(
+        select(
+            ScenarioVersionRecord.rule_stack,
+            ScenarioVersionRecord.background_stack,
+        ).join(
+            PlayTableRecord,
+            PlayTableRecord.scenario_version_id == ScenarioVersionRecord.id,
+        )
+    )
+    return any(
+        version_id in (rule_stack or []) or version_id in (background_stack or [])
+        for rule_stack, background_stack in pinned_stacks
+    )
 
 
 @dataclass(frozen=True)
@@ -375,6 +393,38 @@ class ContentPackageStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ContentPackageVersionRecord, version_id))
 
+    def version_for_artifact(
+        self,
+        artifact_id: str,
+    ) -> ContentPackageVersionRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(ContentPackageVersionRecord)
+                .where(ContentPackageVersionRecord.artifact_id == artifact_id)
+                .limit(1)
+            )
+            return _detach(session, record)
+
+    def update_version_parameters(
+        self,
+        package_id: str,
+        version_id: str,
+        values: dict,
+    ) -> ContentPackageVersionRecord | None:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            record = session.get(ContentPackageVersionRecord, version_id)
+            if record is None or record.package_id != package_id:
+                return None
+            if _content_package_version_is_pinned(session, version_id):
+                raise ValueError("version_params_locked")
+            for field in ("migration_notes", "major_upgrade", "preserve_previous"):
+                if field in values:
+                    setattr(record, field, values[field])
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
     def versions_by_id(
         self,
         version_ids: list[str],
@@ -570,6 +620,36 @@ class ScenarioStore:
     def get_version(self, version_id: str) -> ScenarioVersionRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ScenarioVersionRecord, version_id))
+
+    def update_version_parameters(
+        self,
+        scenario_id: str,
+        version_id: str,
+        values: dict,
+    ) -> ScenarioVersionRecord | None:
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            record = session.get(ScenarioVersionRecord, version_id)
+            if record is None or record.scenario_id != scenario_id:
+                return None
+            if session.scalar(
+                select(PlayTableRecord.id)
+                .where(PlayTableRecord.scenario_version_id == version_id)
+                .limit(1)
+            ) is not None:
+                raise ValueError("version_params_locked")
+            for field in (
+                "migration_notes",
+                "min_players",
+                "max_players",
+                "major_upgrade",
+                "preserve_previous",
+            ):
+                if field in values:
+                    setattr(record, field, values[field])
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
 
     def versions_by_id(
         self,

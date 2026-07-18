@@ -239,6 +239,172 @@ def test_author_version_endpoints_reject_releases_without_content(tmp_path):
     assert app.state.scenario_store.versions_for(scenario["id"]) == []
 
 
+def test_author_can_repeatedly_patch_unpinned_version_parameters_and_read_them_back(
+    tmp_path,
+):
+    app = _app(tmp_path)
+    password = _provision(app, "32502")
+    client = TestClient(app)
+    _login(client, "32502", password)
+
+    package = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Revision Rules"},
+    ).json()
+    package_version = publish_content_package_fixture(app, package["id"], now=NOW)
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Revision Scenario"},
+    ).json()
+    scenario_version = publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        rule_stack=[package_version.id],
+    )
+
+    package_update = client.patch(
+        f"/platform/api/author/content-packages/{package['id']}/versions/{package_version.id}",
+        json={
+            "migrationNotes": "Characters keep their old resolve score.",
+            "majorUpgrade": True,
+            "preservePrevious": True,
+        },
+    )
+    scenario_update = client.patch(
+        f"/platform/api/author/scenarios/{scenario['id']}/versions/{scenario_version.id}",
+        json={
+            "migrationNotes": "Use the revised lantern procedure.",
+            "minPlayers": 2,
+            "maxPlayers": 5,
+            "majorUpgrade": True,
+            "preservePrevious": False,
+        },
+    )
+    scenario_second_update = client.patch(
+        f"/platform/api/author/scenarios/{scenario['id']}/versions/{scenario_version.id}",
+        json={"maxPlayers": 6, "majorUpgrade": False},
+    )
+
+    assert package_update.status_code == 200
+    assert package_update.json() == {
+        "id": package_version.id,
+        "packageId": package["id"],
+        "version": 1,
+        "artifactId": None,
+        "migrationNotes": "Characters keep their old resolve score.",
+        "majorUpgrade": True,
+        "preservePrevious": True,
+    }
+    assert scenario_update.status_code == 200
+    assert scenario_second_update.status_code == 200
+    assert scenario_second_update.json()["migrationNotes"] == "Use the revised lantern procedure."
+    assert scenario_second_update.json()["minPlayers"] == 2
+    assert scenario_second_update.json()["maxPlayers"] == 6
+    assert scenario_second_update.json()["majorUpgrade"] is False
+
+    works = client.get("/platform/api/author/works").json()
+    [stored_package] = works["contentPackages"]
+    [stored_scenario] = works["scenarios"]
+    assert stored_package["versions"][0]["migrationNotes"] == (
+        "Characters keep their old resolve score."
+    )
+    assert stored_scenario["versions"][0]["migrationNotes"] == (
+        "Use the revised lantern procedure."
+    )
+    assert stored_scenario["versions"][0]["minPlayers"] == 2
+    assert stored_scenario["versions"][0]["maxPlayers"] == 6
+
+
+def test_version_parameter_patch_requires_owner_creator_and_locks_after_table_pin(
+    tmp_path,
+):
+    app = _app(tmp_path)
+    password = _provision(app, "32503")
+    client = TestClient(app)
+    _login(client, "32503", password)
+    account = app.state.account_store.get_by_qq_user_id("32503")
+
+    rule = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Pinned Rules"},
+    ).json()
+    background = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "background", "name": "Pinned Background"},
+    ).json()
+    unreferenced = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Unreferenced Rules"},
+    ).json()
+    rule_version = publish_content_package_fixture(app, rule["id"], now=NOW)
+    background_version = publish_content_package_fixture(app, background["id"], now=NOW)
+    unreferenced_version = publish_content_package_fixture(app, unreferenced["id"], now=NOW)
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Pinned Scenario"},
+    ).json()
+    scenario_version = publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        rule_stack=[rule_version.id],
+        background_stack=[background_version.id],
+    )
+    app.state.play_table_store.create(
+        group_id="pin-lock-group",
+        scenario_version_id=scenario_version.id,
+        canon_node_id=None,
+        host_account_id=account.id,
+        host_plays=True,
+        deadline_at=NOW + timedelta(days=7),
+        hard_deadline_at=NOW + timedelta(days=14),
+        now=NOW,
+    )
+
+    locked_responses = [
+        client.patch(
+            f"/platform/api/author/scenarios/{scenario['id']}/versions/{scenario_version.id}",
+            json={"migrationNotes": "Too late."},
+        ),
+        client.patch(
+            f"/platform/api/author/content-packages/{rule['id']}/versions/{rule_version.id}",
+            json={"migrationNotes": "Too late."},
+        ),
+        client.patch(
+            f"/platform/api/author/content-packages/{background['id']}/versions/{background_version.id}",
+            json={"migrationNotes": "Too late."},
+        ),
+    ]
+    for response in locked_responses:
+        assert response.status_code == 409
+        assert response.json() == {"detail": "version_params_locked"}
+
+    unrelated_update = client.patch(
+        f"/platform/api/author/content-packages/{unreferenced['id']}/versions/{unreferenced_version.id}",
+        json={"migrationNotes": "Still editable."},
+    )
+    assert unrelated_update.status_code == 200
+
+    app.state.account_store.set_flags(account.id, can_create=False, now=NOW)
+    capability_blocked = client.patch(
+        f"/platform/api/author/content-packages/{unreferenced['id']}/versions/{unreferenced_version.id}",
+        json={"migrationNotes": "Capability revoked."},
+    )
+    assert capability_blocked.status_code == 403
+    assert capability_blocked.json() == {"detail": "creator_capability_required"}
+
+    other_password = _provision(app, "32504")
+    other_client = TestClient(app)
+    _login(other_client, "32504", other_password)
+    hidden = other_client.patch(
+        f"/platform/api/author/content-packages/{unreferenced['id']}/versions/{unreferenced_version.id}",
+        json={"migrationNotes": "Not mine."},
+    )
+    assert hidden.status_code == 404
+    assert hidden.json() == {"detail": "not_found"}
+
+
 def test_author_api_hides_other_authors_entities_on_every_write_surface(tmp_path):
     app = _app(tmp_path)
     author_password = _provision(app, "33001")

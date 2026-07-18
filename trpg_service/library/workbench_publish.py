@@ -39,6 +39,7 @@ class WorkbenchSealMaterializer:
         workspace: dict,
         draft_id: str | None,
         scenario_fallback_id: str | None = None,
+        resolved_dependencies: Sequence[Mapping[str, Any]] | None = None,
         now: datetime,
     ) -> SealMaterialization:
         account = self.accounts.get_by_qq_user_id(owner_user_id)
@@ -67,6 +68,7 @@ class WorkbenchSealMaterializer:
             account.id,
             product_type,
             entity_id,
+            resolved_dependencies=resolved_dependencies,
             now=now,
         )
         documents = _documents(
@@ -123,14 +125,18 @@ class WorkbenchSealMaterializer:
         product_type: str,
         entity_id: str,
         *,
+        resolved_dependencies: Sequence[Mapping[str, Any]] | None,
         now: datetime,
     ) -> str:
         if product_type == "scenario":
+            rule_stack, background_stack = self._dependency_stacks(
+                resolved_dependencies or ()
+            )
             return self.library.publish_scenario_version(
                 owner_account_id,
                 entity_id,
-                rule_stack=[],
-                background_stack=[],
+                rule_stack=rule_stack,
+                background_stack=background_stack,
                 min_players=None,
                 max_players=None,
                 artifact_id=None,
@@ -144,6 +150,43 @@ class WorkbenchSealMaterializer:
             migration_notes=None,
             now=now,
         ).id
+
+    def _dependency_stacks(
+        self,
+        resolved_dependencies: Sequence[Mapping[str, Any]],
+    ) -> tuple[list[str], list[str]]:
+        stacks = {
+            "rule-package": [],
+            "background-package": [],
+        }
+        for dependency in resolved_dependencies:
+            product_type = dependency.get("productType")
+            if product_type not in stacks:
+                continue
+            version_id = _text(dependency.get("versionId"))
+            if version_id is None:
+                artifact_id = _text(dependency.get("artifactId"))
+                version = (
+                    self.library.content_packages.version_for_artifact(artifact_id)
+                    if artifact_id is not None
+                    else None
+                )
+                version_id = version.id if version is not None else None
+            version = (
+                self.library.content_packages.get_version(version_id)
+                if version_id is not None
+                else None
+            )
+            package = (
+                self.library.content_packages.get(version.package_id)
+                if version is not None
+                else None
+            )
+            expected_kind = "rule" if product_type == "rule-package" else "background"
+            if version is None or package is None or package.kind != expected_kind:
+                raise ValueError("resolved_dependency_version_invalid")
+            stacks[product_type].append(version.id)
+        return stacks["rule-package"], stacks["background-package"]
 
 
 def _draft(workspace: dict, product_type: str, draft_id: str | None) -> dict | None:

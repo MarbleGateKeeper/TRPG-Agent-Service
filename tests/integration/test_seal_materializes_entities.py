@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import publish_content_package_fixture
 from tests.support.packages import write_v2_scenario_package
+from trpg_service.build_workbench.readiness import _dependency_pin_readiness
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -249,12 +251,131 @@ def test_seal_keeps_legacy_artifact_and_materializes_row_native_version(
         assert stored_draft["entityId"] == entity.id
         assert stored_draft["entityVersionId"] == version.id
     if product_type == "scenario":
+        assert version.rule_stack == []
+        assert version.background_stack == []
         truth = next(
             item
             for item in app.state.content_entry_store.entries_for_version(version.id)
             if item.binding.document_key == "truth"
         )
         assert truth.binding.audience == ["reveal-on-settlement"]
+
+
+def test_sealed_scenario_materializes_resolved_dependency_version_stacks(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    qq_user_id = "74014"
+    client, stage_session_id = _platform_client(app, qq_user_id)
+    account = app.state.account_store.get_by_qq_user_id(qq_user_id)
+    rule = app.state.library_service.create_content_package(
+        account.id,
+        name="Lantern Rules",
+        kind="rule",
+        overlay=False,
+        series_id=None,
+        now=NOW,
+    )
+    background = app.state.library_service.create_content_package(
+        account.id,
+        name="Snow Frontier",
+        kind="background",
+        overlay=False,
+        series_id=None,
+        now=NOW,
+    )
+    rule_version = publish_content_package_fixture(app, rule.id, now=NOW)
+    background_version = publish_content_package_fixture(app, background.id, now=NOW)
+    draft_id = _install_draft(
+        app,
+        stage_session_id,
+        "scenario",
+        {
+            "meta": {
+                "title": "Pinned Crossing",
+                "rulePackages": [{"package": "pkg.lantern", "version": "0.4.0"}],
+                "backgroundPackages": [
+                    {"package": "pkg.snow-frontier", "version": "1.2.0"}
+                ],
+            }
+        },
+    )
+    with session_scope(app.state.engine) as session:
+        record = session.get(StageSessionRecord, stage_session_id)
+        workspace = deepcopy(record.workspace)
+        workspace["draftVersions"].extend(
+            [
+                {
+                    "id": "draft_rule_pin",
+                    "draftType": "rule-package",
+                    "version": 1,
+                    "content": {"meta": {"id": "pkg.lantern", "version": "0.4.0"}},
+                    "entityVersionId": rule_version.id,
+                },
+                {
+                    "id": "draft_background_pin",
+                    "draftType": "background-package",
+                    "version": 1,
+                    "content": {
+                        "meta": {"id": "pkg.snow-frontier", "version": "1.2.0"}
+                    },
+                    "entityVersionId": background_version.id,
+                },
+            ]
+        )
+        workspace.setdefault("buildWorkbench", {})["artifacts"] = [
+            {
+                "artifactId": "art_rule_pin",
+                "kind": "artifact-package",
+                "productType": "rule-package",
+                "package": "pkg.lantern",
+                "version": "0.4.0",
+                "draftId": "draft_rule_pin",
+            },
+            {
+                "artifactId": "art_background_pin",
+                "kind": "artifact-package",
+                "productType": "background-package",
+                "package": "pkg.snow-frontier",
+                "version": "1.2.0",
+                "draftId": "draft_background_pin",
+            },
+        ]
+        record.workspace = workspace
+
+    _patch_seal_dependencies(monkeypatch)
+
+    def readiness_with_dependency_versions(workspace, product_type, **kwargs):
+        dependency_state = _dependency_pin_readiness(
+            workspace,
+            product_type,
+            engine=kwargs.get("engine"),
+            artifact_root=kwargs.get("artifact_root"),
+        )
+        return {
+            "ready": not dependency_state["blockers"],
+            "blockers": dependency_state["blockers"],
+            "warnings": [],
+            "resolvedDependencies": dependency_state["resolvedDependencies"],
+        }
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._workbench_readiness",
+        readiness_with_dependency_versions,
+    )
+
+    sealed = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": draft_id},
+    )
+
+    assert sealed.status_code == 200
+    assert sealed.json()["rowNative"]["status"] == "materialized"
+    [scenario] = app.state.library_service.list_works(account.id).scenarios
+    scenario_version = app.state.scenario_store.latest_version(scenario.id)
+    assert scenario_version.rule_stack == [rule_version.id]
+    assert scenario_version.background_stack == [background_version.id]
 
 
 def test_sealed_scenario_derives_group_player_safe_supply_for_card_assist(
