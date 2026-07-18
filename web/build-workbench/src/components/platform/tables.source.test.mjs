@@ -215,3 +215,18 @@ test("preparation transparency shows bounded public readiness and deadline progr
   assert.match(stylesSource, /\.platform-preparation-progress/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);
 });
+
+test("web table opening stays inside hosted tables and uses the shared API surface", () => {
+  assert.match(apiSource, /export function openOptions\(/);
+  assert.match(apiSource, /export function openTable\(/);
+  assert.match(tablesSource, /platformTables\.openOptions\(\)/);
+  assert.match(tablesSource, /platformTables\.openTable\(/);
+  assert.match(tablesSource, /<form[^>]*onSubmit=\{submitOpenTable\}/);
+  assert.match(tablesSource, /copy\.openTableTitle/);
+  assert.match(copySource, /openTableTitle:/);
+  assert.match(copySource, /openGroupLabel:/);
+  assert.match(copySource, /openScenarioLabel:/);
+  assert.match(copySource, /openTableAction:/);
+  assert.doesNotMatch(appSource, /\/platform\/tables\/open/);
+  assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});

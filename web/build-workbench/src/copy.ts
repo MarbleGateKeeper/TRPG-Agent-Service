@@ -367,6 +367,13 @@ export const workbenchCopy = {
       actionFailed: "操作没有成功，请检查输入后重试。",
       invitationsTitle: "我的邀请",
       hostedTitle: "我发起的桌",
+      openTableTitle: "发起新桌",
+      openGroupLabel: "目标群",
+      openScenarioLabel: "剧本",
+      openScenarioOption: (name: string, version: number) => `${name} · 最新版本 ${version}`,
+      openTableAction: "发起开桌",
+      noOpenGroups: "没有可用于开桌的已验证群。",
+      noOpenScenarios: "这个群当前没有可开的剧本。",
       noInvitations: "当前没有桌邀请。",
       noHosted: "当前没有你发起的桌。",
       tableStatusLabel: (status: string) =>
@@ -548,6 +555,9 @@ export const workbenchCopy = {
       fitnessIssuesTitle: "卡面设定问题",
       overrideFitness: "主持人放行",
       errors: {
+        groupMembershipUnproven: "无法证明你参与过这个群，请先在群内使用桌功能。",
+        groupNotWhitelisted: "目标群当前不在服务白名单中。",
+        scenarioNotOpenable: "这个剧本当前不可在目标群开桌。",
         cardVersionMismatch: "角色卡规则版本不匹配；升卡向导将在下一期提供。",
         inviteNotAccepted: "请先接受邀请，再选择或创建角色卡。",
         groupConflict: "本群已有进行中的桌。",

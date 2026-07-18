@@ -204,6 +204,209 @@ def _setup(
     }
 
 
+def test_web_open_options_require_historical_group_membership_and_scope_targeted_works(
+    tmp_path,
+):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    host = setup["host"]
+    scenario = setup["scenario"]
+    app.state.group_whitelist_store.add("81002")
+    app.state.table_service.open_table(
+        host.id,
+        "81002",
+        scenario.share_code,
+        now=NOW,
+    )
+    app.state.library_service.set_publish_level(
+        setup["author"].id,
+        "scenario",
+        scenario.id,
+        "targeted",
+        now=NOW,
+    )
+    app.state.library_service.grant_subject(
+        setup["author"].id,
+        "scenario",
+        scenario.id,
+        grantee_type="group",
+        grantee_id="81001",
+        now=NOW,
+    )
+
+    host_options = setup["host_client"].get("/platform/api/tables/open-options")
+    assert host_options.status_code == 200
+    host_groups = {item["groupId"]: item["scenarios"] for item in host_options.json()["groups"]}
+    assert set(host_groups) == {"81001", "81002"}
+    assert [item["id"] for item in host_groups["81001"]] == [scenario.id]
+    assert host_groups["81002"] == []
+    assert set(host_groups["81001"][0]) == {
+        "id",
+        "shareCode",
+        "name",
+        "summary",
+        "latestVersion",
+        "minPlayers",
+        "maxPlayers",
+    }
+
+    player_options = setup["player_client"].get("/platform/api/tables/open-options")
+    assert player_options.status_code == 200
+    assert [item["groupId"] for item in player_options.json()["groups"]] == ["81001"]
+    assert [
+        item["id"] for item in player_options.json()["groups"][0]["scenarios"]
+    ] == [scenario.id]
+
+    outsider_options = setup["outsider_client"].get("/platform/api/tables/open-options")
+    assert outsider_options.status_code == 200
+    assert outsider_options.json() == {"groups": []}
+    denied = setup["outsider_client"].post(
+        "/platform/api/tables/open",
+        json={"groupId": "81001", "shareCode": scenario.share_code},
+    )
+    assert denied.status_code == 403
+    assert denied.json() == {"detail": "group_membership_unproven"}
+
+
+def test_web_open_table_pins_latest_and_matches_existing_table_surfaces(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    scenario = setup["scenario"]
+    latest = app.state.library_service.publish_scenario_version(
+        setup["author"].id,
+        scenario.id,
+        rule_stack=[setup["rule_v1"].id],
+        background_stack=[],
+        min_players=1,
+        max_players=5,
+        artifact_id=None,
+        migration_notes="Latest web-open version",
+        now=NOW + timedelta(minutes=2),
+    )
+
+    opened = setup["host_client"].post(
+        "/platform/api/tables/open",
+        json={"groupId": "81001", "shareCode": scenario.share_code},
+    )
+    assert opened.status_code == 200
+    opened_payload = opened.json()
+    assert opened_payload["scenarioVersionId"] == latest.id
+    assert opened_payload["scenarioVersion"]["version"] == 2
+    assert opened_payload["status"] == "preparing"
+
+    mine = setup["host_client"].get("/platform/api/tables/mine").json()
+    qq_table_payload = next(
+        item for item in mine["hostedTables"] if item["id"] == setup["table"].id
+    )
+    assert set(opened_payload) == set(qq_table_payload)
+
+    web_preparation = setup["host_client"].get(
+        f"/platform/api/tables/{opened_payload['id']}/preparation"
+    )
+    qq_preparation = setup["host_client"].get(
+        f"/platform/api/tables/{setup['table'].id}/preparation"
+    )
+    assert web_preparation.status_code == qq_preparation.status_code == 200
+    assert set(web_preparation.json()) == set(qq_preparation.json())
+    assert set(web_preparation.json()["seat"]) == set(qq_preparation.json()["seat"])
+
+    web_console = setup["host_client"].get(
+        f"/platform/api/tables/{opened_payload['id']}/console"
+    )
+    qq_console = setup["host_client"].get(
+        f"/platform/api/tables/{setup['table'].id}/console"
+    )
+    assert web_console.status_code == qq_console.status_code == 200
+    assert set(web_console.json()) == set(qq_console.json())
+
+
+def test_web_opened_table_shares_group_activation_conflict(tmp_path):
+    setup = _setup(tmp_path, min_players=1)
+    app = setup["app"]
+    host = setup["host"]
+    app.state.table_service.respond(
+        setup["player"].id,
+        setup["table"].id,
+        accept=False,
+        now=NOW,
+    )
+    first_card = app.state.card_service.create_card(
+        host.id,
+        series_id=setup["series"].id,
+        name="First Host",
+        sheet={"name": "First Host"},
+        rule_version_ref=setup["rule_v1"].id,
+        now=NOW,
+    )
+    app.state.card_service.assign_card(
+        host.id,
+        setup["table"].id,
+        first_card.id,
+        now=NOW,
+    )
+    app.state.card_service.set_ready(host.id, setup["table"].id, True, now=NOW)
+    assert (
+        setup["host_client"].post(f"/platform/api/tables/{setup['table'].id}/start").status_code
+        == 200
+    )
+
+    opened = setup["host_client"].post(
+        "/platform/api/tables/open",
+        json={"groupId": "81001", "shareCode": setup["scenario"].share_code},
+    )
+    assert opened.status_code == 200
+    table_id = opened.json()["id"]
+    created = setup["host_client"].post(
+        f"/platform/api/tables/{table_id}/cards",
+        json={
+            "name": "Second Host",
+            "sheet": {"name": "Second Host"},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
+    assert (
+        setup["host_client"].post(
+            f"/platform/api/tables/{table_id}/ready",
+            json={"ready": True},
+        ).status_code
+        == 200
+    )
+    conflict = setup["host_client"].post(f"/platform/api/tables/{table_id}/start")
+    assert conflict.status_code == 409
+    assert conflict.json() == {"detail": "group_active_table_conflict"}
+
+
+def test_web_open_table_delegates_whitelist_and_visibility_errors(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    scenario = setup["scenario"]
+    payload = {"groupId": "81001", "shareCode": scenario.share_code}
+
+    app.state.group_whitelist_store.remove("81001")
+    whitelist_error = setup["host_client"].post(
+        "/platform/api/tables/open",
+        json=payload,
+    )
+    assert whitelist_error.status_code == 400
+    assert whitelist_error.json() == {"detail": "group_not_whitelisted"}
+
+    app.state.group_whitelist_store.add("81001")
+    app.state.library_service.set_publish_level(
+        setup["author"].id,
+        "scenario",
+        scenario.id,
+        "targeted",
+        now=NOW,
+    )
+    visibility_error = setup["host_client"].post(
+        "/platform/api/tables/open",
+        json=payload,
+    )
+    assert visibility_error.status_code == 400
+    assert visibility_error.json() == {"detail": "scenario_not_openable"}
+
+
 def test_structured_settlement_endpoint_reveals_refs_without_safety_source(tmp_path):
     setup = _setup(tmp_path)
     app = setup["app"]

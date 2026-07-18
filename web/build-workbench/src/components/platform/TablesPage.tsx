@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { BookOpen, Check, Clock3, DoorOpen, GitFork, PenLine, Save, Send, Sparkles, UserRoundCheck, UserRoundPlus, UsersRound, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { BookOpen, Check, Clock3, DoorOpen, GitFork, PenLine, Plus, Save, Send, Sparkles, UserRoundCheck, UserRoundPlus, UsersRound, X } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 
 import {
   platformTables,
   type CastingOption,
   type MineTables,
+  type OpenTableOptions,
   type CardAssistMessage,
   type CardNode,
   type TableLobby,
@@ -54,7 +55,11 @@ export function orderNodesAsForest(nodes: CardNode[]): Array<{ node: CardNode; d
 
 export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const copy = workbenchCopy.platform.tables;
+  const navigate = useNavigate();
   const [mine, setMine] = useState<MineTables | null>(null);
+  const [openOptions, setOpenOptions] = useState<OpenTableOptions | null>(null);
+  const [openGroupId, setOpenGroupId] = useState("");
+  const [openShareCode, setOpenShareCode] = useState("");
   const [preparation, setPreparation] = useState<TablePreparation | null>(null);
   const [tableLobby, setTableLobby] = useState<TableLobby | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,6 +94,8 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const migrationRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
   const pregenOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const selectedOpenGroup = openOptions?.groups.find((group) => group.groupId === openGroupId);
+  const openScenarioAvailable = selectedOpenGroup?.scenarios.some((scenario) => scenario.shareCode === openShareCode) ?? false;
   adaptationContextKeyRef.current = adaptationContextKey;
 
   function sessionLost(cause: unknown): boolean {
@@ -97,6 +104,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
 
   function failureCopy(cause: unknown): string {
     if (cause instanceof PlatformAuthError) {
+      if (cause.message === "group_membership_unproven") return copy.errors.groupMembershipUnproven;
+      if (cause.message === "group_not_whitelisted") return copy.errors.groupNotWhitelisted;
+      if (cause.message === "scenario_not_openable" || cause.message === "scenario_unpublished" || cause.message === "no_openable_node") return copy.errors.scenarioNotOpenable;
       if (cause.message === "card_version_mismatch") {
         return copy.errors.cardVersionMismatch;
       }
@@ -145,15 +155,27 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             throw cause;
           })
         : Promise.resolve(null);
-      const [nextMine, nextPreparation, nextLobby] = await Promise.all([
+      const openOptionsRequest = tableId
+        ? Promise.resolve(null)
+        : platformTables.openOptions();
+      const [nextMine, nextPreparation, nextLobby, nextOpenOptions] = await Promise.all([
         platformTables.mine(),
         preparationRequest,
         lobbyRequest,
+        openOptionsRequest,
       ]);
       if (requestId !== loadRequestRef.current) return;
       setMine(nextMine);
       setPreparation(nextPreparation);
       setTableLobby(nextLobby);
+      setOpenOptions(nextOpenOptions);
+      if (nextOpenOptions) {
+        setOpenGroupId((current) => (
+          nextOpenOptions.groups.some((group) => group.groupId === current)
+            ? current
+            : nextOpenOptions.groups[0]?.groupId ?? ""
+        ));
+      }
       setFitnessIssues(nextPreparation?.seat.fitnessBlocked ? nextPreparation.seat.fitnessIssues ?? [] : []);
       setSelectedCard(nextPreparation?.seat.cardId ?? nextPreparation?.usableCards[0]?.id ?? "");
       setSelectedNode(nextPreparation?.workingCopy?.sourceNodeId ?? nextPreparation?.usableNodes[0]?.id ?? "");
@@ -204,6 +226,14 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    setOpenShareCode((current) => (
+      selectedOpenGroup?.scenarios.some((scenario) => scenario.shareCode === current)
+        ? current
+        : selectedOpenGroup?.scenarios[0]?.shareCode ?? ""
+    ));
+  }, [openOptions, openGroupId]);
 
   useEffect(() => {
     migrationRequestRef.current += 1;
@@ -264,6 +294,25 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     }))) {
       setCardName("");
       setCardSheet("{}");
+    }
+  }
+
+  async function submitOpenTable(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !openGroupId || !openScenarioAvailable) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const table = await platformTables.openTable(openGroupId, openShareCode);
+      navigate(`/platform/tables/${encodeURIComponent(table.id)}`);
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError(failureCopy(cause));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -643,7 +692,31 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       {error ? <p className="platform-error" role="alert">{error}</p> : null}
       <div className="platform-table-grid">
         <section className="platform-table-card"><h2>{copy.invitationsTitle}</h2>{mine?.invitations.length ? mine.invitations.map((table) => <Link key={table.id} to={`/platform/tables/${encodeURIComponent(table.id)}`}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</Link>) : <p>{copy.noInvitations}</p>}</section>
-        <section className="platform-table-card"><h2>{copy.hostedTitle}</h2>{mine?.hostedTables.length ? mine.hostedTables.map((table) => <Link key={table.id} to={`/platform/tables/${encodeURIComponent(table.id)}`}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</Link>) : <p>{copy.noHosted}</p>}</section>
+        <section className="platform-table-card">
+          <h2>{copy.hostedTitle}</h2>
+          <form className="platform-form platform-open-table-form" onSubmit={submitOpenTable}>
+            <h3>{copy.openTableTitle}</h3>
+            {openOptions?.groups.length ? (
+              <>
+                <label className="platform-field">
+                  <span>{copy.openGroupLabel}</span>
+                  <select disabled={busy} onChange={(event) => setOpenGroupId(event.target.value)} value={openGroupId}>
+                    {openOptions.groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.groupId}</option>)}
+                  </select>
+                </label>
+                <label className="platform-field">
+                  <span>{copy.openScenarioLabel}</span>
+                  <select disabled={busy || !selectedOpenGroup?.scenarios.length} onChange={(event) => setOpenShareCode(event.target.value)} value={openShareCode}>
+                    {selectedOpenGroup?.scenarios.map((scenario) => <option key={scenario.id} value={scenario.shareCode}>{copy.openScenarioOption(scenario.name, scenario.latestVersion)}</option>)}
+                  </select>
+                </label>
+                {!selectedOpenGroup?.scenarios.length ? <p>{copy.noOpenScenarios}</p> : null}
+                <button className="platform-primary-button" disabled={busy || !openScenarioAvailable} type="submit"><Plus aria-hidden="true" size={16} />{copy.openTableAction}</button>
+              </>
+            ) : <p>{copy.noOpenGroups}</p>}
+          </form>
+          {mine?.hostedTables.length ? mine.hostedTables.map((table) => <Link key={table.id} to={`/platform/tables/${encodeURIComponent(table.id)}`}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</Link>) : <p>{copy.noHosted}</p>}
+        </section>
       </div>
     </section>
   );

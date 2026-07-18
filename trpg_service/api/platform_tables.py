@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.api.platform_auth import platform_now, require_platform_account
 from trpg_service.library.content import player_safe_content_entries
+from trpg_service.library.visibility import viewer_context
 from trpg_service.storage.models import (
     AccountRecord,
     CardSnapshotRecord,
@@ -162,6 +163,13 @@ class InviteRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     qq_user_id: str = Field(alias="qqUserId", min_length=1, max_length=64, pattern=r"^\d+$")
+
+
+class OpenTableRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    group_id: str = Field(alias="groupId", min_length=1, max_length=64)
+    share_code: str = Field(alias="shareCode", min_length=1, max_length=64)
 
 
 class DecideRequest(BaseModel):
@@ -798,6 +806,74 @@ def _lobby_table(request: Request, table_id: str, account_id: str):
     if seat is None or seat.invite_status not in {"invited", "accepted"}:
         raise HTTPException(status_code=404, detail="not_found")
     return table
+
+
+def _historical_group_ids(request: Request, account_id: str) -> set[str]:
+    table_service = request.app.state.table_service
+    group_ids = {
+        table.group_id for table in table_service.tables.list_by_host(account_id)
+    }
+    for seat in table_service.seats.list_by_player(account_id):
+        table = table_service.tables.get(seat.table_id)
+        if table is not None:
+            group_ids.add(table.group_id)
+    return group_ids
+
+
+@router.get("/open-options")
+def open_options(request: Request, account: PlatformAccount):
+    table_service = request.app.state.table_service
+    historical_group_ids = _historical_group_ids(request, account.id)
+    groups = []
+    for group in table_service.groups.list_all():
+        if group.group_id not in historical_group_ids:
+            continue
+        scenarios = []
+        context = viewer_context(account, {group.group_id})
+        for scenario in sorted(
+            table_service.library.list_visible_scenarios(context),
+            key=lambda item: (item.name, item.id),
+        ):
+            version = table_service.library.scenarios.latest_version(scenario.id)
+            if version is None:
+                continue
+            try:
+                table_service._default_canon_node(scenario)
+            except TableError:
+                continue
+            scenarios.append(
+                {
+                    "id": scenario.id,
+                    "shareCode": scenario.share_code,
+                    "name": scenario.name,
+                    "summary": scenario.summary,
+                    "latestVersion": version.version,
+                    "minPlayers": version.min_players,
+                    "maxPlayers": version.max_players,
+                }
+            )
+        groups.append({"groupId": group.group_id, "scenarios": scenarios})
+    return {"groups": groups}
+
+
+@router.post("/open")
+def open_table(
+    payload: OpenTableRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    if payload.group_id not in _historical_group_ids(request, account.id):
+        raise HTTPException(status_code=403, detail="group_membership_unproven")
+    try:
+        table = request.app.state.table_service.open_table(
+            account.id,
+            payload.group_id,
+            payload.share_code,
+            now=platform_now(request),
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return _table_payload(request, table)
 
 
 @router.get("/mine")

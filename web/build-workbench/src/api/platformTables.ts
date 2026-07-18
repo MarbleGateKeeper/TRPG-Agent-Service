@@ -113,6 +113,23 @@ export type MineTables = {
   hostedTables: TableSummary[];
 };
 
+export type OpenTableScenario = {
+  id: string;
+  shareCode: string;
+  name: string;
+  summary: string | null;
+  latestVersion: number;
+  minPlayers: number | null;
+  maxPlayers: number | null;
+};
+
+export type OpenTableOptions = {
+  groups: Array<{
+    groupId: string;
+    scenarios: OpenTableScenario[];
+  }>;
+};
+
 export type PublicSeatSummary = {
   displayName: string;
   inviteStatus: InviteStatus;
@@ -325,6 +342,14 @@ export function mine(): Promise<MineTables> {
   return request<MineTables>("/platform/api/tables/mine");
 }
 
+export function openOptions(): Promise<OpenTableOptions> {
+  return request<OpenTableOptions>("/platform/api/tables/open-options");
+}
+
+export function openTable(groupId: string, shareCode: string): Promise<TableSummary> {
+  return post<TableSummary>("/platform/api/tables/open", { groupId, shareCode });
+}
+
 export function preparation(tableId: string): Promise<TablePreparation> {
   return request<TablePreparation>(`/platform/api/tables/${encodeURIComponent(tableId)}/preparation`);
 }
@@ -512,6 +537,8 @@ export function revokeAchievement(
 
 export const platformTables = {
   mine,
+  openOptions,
+  openTable,
   preparation,
   lobby,
   usableNodes,

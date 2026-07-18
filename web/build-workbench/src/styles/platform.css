@@ -327,6 +327,18 @@
   margin: 0;
   overflow-wrap: anywhere
 }
+.platform-open-table-form {
+  border-block: var(--line-w) solid var(--line);
+  padding-block: var(--sp-3)
+}
+.platform-open-table-form h3 {
+  margin: 0;
+  font-family: var(--font-doc);
+  font-size: var(--fs-ui)
+}
+.platform-open-table-form button {
+  justify-self: start
+}
 .platform-lobby-entries {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
@@ -427,12 +439,13 @@
   border-top: var(--line-w) solid var(--line);
   padding-top: var(--sp-2)
 }
-.platform-public-seat-list strong,
-.platform-public-seat-list span {
+.platform-public-seat-list strong {
   min-width: 0;
   overflow-wrap: anywhere
 }
 .platform-public-seat-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--ink-soft);
   font-size: var(--fs-caption);
   text-align: end
