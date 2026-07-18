@@ -809,7 +809,10 @@ def _safe_pregen_characters(scenario: dict) -> dict[str, dict]:
             ]
             if safe_facts:
                 sheet["coreFacts"] = safe_facts
-        projected[reference] = {"name": entity["name"], "sheet": sheet}
+        projected[reference] = {
+            "name": entity["name"],
+            "sheet": _strip_secret_objectives(sheet),
+        }
     return projected
 
 

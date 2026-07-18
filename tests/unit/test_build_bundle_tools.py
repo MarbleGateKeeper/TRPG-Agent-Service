@@ -4462,7 +4462,10 @@ def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
                         }
                     ],
                     "stats": {"resolve": 4},
-                    "attributes": {"home": "North Gate"},
+                    "attributes": {
+                        "home": "North Gate",
+                        "secretObjective": "NEVER_PROJECT_ENTITY_SECRET",
+                    },
                     "textureFacts": [{"content": "NEVER_PROJECT_TEXTURE"}],
                     "audience": ["pc.courier"],
                     "provenance": "canon",
@@ -4496,5 +4499,6 @@ def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
         "NEVER_PROJECT_NESTED_SECRET",
         "NEVER_PROJECT_SOURCE_EVIDENCE",
         "NEVER_PROJECT_TEXTURE",
+        "NEVER_PROJECT_ENTITY_SECRET",
     ):
         assert forbidden not in serialized

@@ -2628,7 +2628,15 @@ def test_table_lobby_uses_membership_and_player_safe_content_for_targeted_scenar
     )
 
     safe_entries = (
-        ("lobby", "brief", {"text": "LOBBY_SAFE_CANARY"}, ["group"]),
+        (
+            "lobby",
+            "brief",
+            {
+                "text": "LOBBY_SAFE_CANARY",
+                "briefing": {"secretObjective": "LOBBY_NESTED_FORBIDDEN_CANARY"},
+            },
+            ["group"],
+        ),
         ("player-setup", "rules", {"text": "SETUP_SAFE_CANARY"}, ["owner"]),
         ("notes", "public", {"text": "PUBLIC_SAFE_CANARY"}, ["public"]),
     )
@@ -2698,6 +2706,7 @@ def test_table_lobby_uses_membership_and_player_safe_content_for_targeted_scenar
         "SEAT_FORBIDDEN_CANARY",
         "AUDIT_FORBIDDEN_CANARY",
         "REVEAL_FORBIDDEN_CANARY",
+        "LOBBY_NESTED_FORBIDDEN_CANARY",
     ):
         assert canary not in serialized
     player_seat = app.state.play_table_seat_store.get_by_player(

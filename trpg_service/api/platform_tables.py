@@ -418,7 +418,7 @@ def _strip_secret_objectives(value: Any) -> Any:
 
 def _player_safe_entry_payload(bound) -> dict:
     payload = _bound_entry_payload(bound)
-    if bound.binding.document == "player-setup":
+    if bound.binding.document in {"lobby", "player-setup"}:
         payload = _strip_secret_objectives(payload)
     return {
         "document": bound.binding.document,
