@@ -502,6 +502,151 @@
 }
 .platform-assist-history p { display: grid; gap: var(--sp-1); margin: 0; border-bottom: var(--line-w) solid var(--line); padding-bottom: var(--sp-2)
 }
+.platform-card-workbench-shell {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  overflow: hidden
+}
+.platform-card-workbench-shell > header {
+  display: flex;
+  min-width: 0;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4) 0
+}
+.platform-card-workbench-shell > header > div {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1)
+}
+.platform-card-workbench-shell > header h2,
+.platform-card-workbench-shell > header p {
+  margin: 0;
+  overflow-wrap: anywhere
+}
+.platform-card-workbench-shell > header h2 {
+  font-family: var(--font-doc);
+  font-size: var(--fs-panel)
+}
+.platform-card-workbench-shell > header p {
+  color: var(--ink-soft)
+}
+.platform-card-workbench {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  border-top: var(--line-w) solid var(--line)
+}
+.platform-card-workbench-pane {
+  min-width: 0;
+  background: var(--paper-raised)
+}
+.platform-card-workbench-pane + .platform-card-workbench-pane {
+  border-left: var(--line-w) solid var(--line)
+}
+.platform-card-workbench-pane-content {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--sp-4);
+  padding: var(--sp-4)
+}
+.platform-card-workbench-pane-content > header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2)
+}
+.platform-card-workbench-pane-content h2,
+.platform-card-workbench-pane-content h3,
+.platform-card-workbench-pane-content p {
+  margin: 0;
+  overflow-wrap: anywhere
+}
+.platform-card-workbench-pane-content h2 {
+  font-size: var(--fs-panel)
+}
+.platform-card-workbench-pane-content h3 {
+  font-size: var(--fs-ui)
+}
+.platform-card-workbench-tabs {
+  display: none
+}
+.platform-card-assist-draft,
+.platform-card-node-picker,
+.platform-card-readiness-status,
+.platform-card-adaptation,
+.platform-card-onboarding,
+.platform-card-sheet-editor,
+.platform-card-structured-fields {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3)
+}
+.platform-card-assist-draft,
+.platform-card-readiness-status,
+.platform-card-adaptation,
+.platform-card-provenance-readonly {
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3)
+}
+.platform-card-onboarding > section {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3);
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3)
+}
+.platform-segmented-control {
+  display: inline-grid;
+  width: fit-content;
+  max-width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-s);
+  overflow: hidden
+}
+.platform-segmented-control button {
+  display: inline-flex;
+  min-height: var(--control-h);
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  border: 0;
+  border-right: var(--line-w) solid var(--line-strong);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+  cursor: pointer;
+  padding: var(--sp-2) var(--sp-3)
+}
+.platform-segmented-control button:last-child {
+  border-right: 0
+}
+.platform-segmented-control button.is-active {
+  background: var(--paper-inset);
+  color: var(--ink)
+}
+.platform-segmented-control button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6
+}
+.platform-card-structured-fields input[type="checkbox"] {
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: var(--vermilion)
+}
+.platform-card-provenance-readonly {
+  min-width: 0
+}
+.platform-card-workbench-tools {
+  align-items: start
+}
 .platform-table-list small { display: block; color: var(--ink-soft); font-size: var(--fs-caption)
 }
 .platform-card-library-card-meta { display: grid; min-width: 0; max-width: 100%; overflow-wrap: anywhere

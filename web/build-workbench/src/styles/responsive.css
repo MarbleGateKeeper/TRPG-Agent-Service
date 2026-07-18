@@ -56,6 +56,62 @@
     }
 }
 @media (max-width: 900px) {
+    .platform-card-workbench-shell > header {
+    align-items: stretch;
+    flex-direction: column
+    }
+    .platform-card-workbench {
+    display: block
+    }
+    .platform-card-workbench-pane {
+    display: none
+    }
+    .platform-card-workbench-mobile-assistant .platform-card-workbench-assistant {
+    display: block
+    }
+    .platform-card-workbench-mobile-sheet .platform-card-workbench-sheet {
+    display: block
+    }
+    .platform-card-workbench-pane + .platform-card-workbench-pane {
+    border-left: 0
+    }
+    .platform-card-workbench-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-top: var(--line-w) solid var(--line)
+    }
+    .platform-card-workbench-tabs button {
+    display: inline-flex;
+    min-width: 0;
+    min-height: var(--control-h);
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    border: 0;
+    border-right: var(--line-w) solid var(--line);
+    background: var(--paper-raised);
+    color: var(--ink-soft);
+    cursor: pointer;
+    padding: var(--sp-2)
+    }
+    .platform-card-workbench-tabs button:last-child {
+    border-right: 0
+    }
+    .platform-card-workbench-tabs button.is-active {
+    background: var(--paper-inset);
+    color: var(--ink)
+    }
+    .platform-card-workbench-tabs button span {
+    display: inline-flex;
+    min-width: 1.25rem;
+    min-height: 1.25rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--vermilion);
+    color: var(--paper-raised);
+    font-size: var(--fs-note)
+    }
     .home-card-grid {
     grid-template-columns: 1fr
     }

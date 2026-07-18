@@ -16,6 +16,8 @@ import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 import ConfirmDialog from "../foundation/ConfirmDialog";
 import DetailView from "../foundation/DetailView";
+import SplitPaneShell from "../foundation/SplitPaneShell";
+import CardSheetEditor from "./CardSheetEditor";
 import { lobbyReadingEntries } from "./lobbyReadingModel";
 import { preparationCountdown } from "./preparationCountdownModel";
 import TableConsolePage from "./TableConsolePage";
@@ -86,6 +88,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [crossPackageTarget, setCrossPackageTarget] = useState(false);
   const [workingDraftDirty, setWorkingDraftDirty] = useState(false);
   const [safetyDirty, setSafetyDirty] = useState(false);
+  const [cardWorkbenchPane, setCardWorkbenchPane] = useState<"assistant" | "sheet">("assistant");
   const adaptationContextKey = [
     tableId ?? "",
     preparation?.workingCopy?.sourceNodeId ?? "",
@@ -438,6 +441,16 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const isHostedTable = Boolean(
     tableId && mine?.hostedTables.some((item) => item.id === tableId),
   );
+  let workingDraftPreview: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(workingDraft);
+    if (parsed && !Array.isArray(parsed) && typeof parsed === "object") {
+      workingDraftPreview = parsed as Record<string, unknown>;
+    }
+  } catch {
+    workingDraftPreview = null;
+  }
+  const workingRevision = preparation?.workingCopy?.revision;
   const activePublicSeats = preparation?.publicSeats.filter((seat) => seat.inviteStatus === "invited" || seat.inviteStatus === "accepted") ?? [];
   const readyPublicSeats = activePublicSeats.filter((seat) => seat.inviteStatus === "accepted" && seat.ready).length;
   const countdown = preparation ? preparationCountdown(preparation.deadlineAt, now) : null;
@@ -565,49 +578,99 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             </div>
           </article>
         ) : null}
-        {preparation.seat.inviteStatus === "accepted" ? (
-          <div className="platform-table-grid">
-            <article className="platform-table-card">
-              <h2>{copy.cardTreeTitle}</h2>
-              <p>{copy.cardTreeBody}</p>
-              <ul className="platform-node-tree">
-                {orderNodesAsForest(preparation.usableNodes).map(({ node, depth }) => <li key={node.id} style={{ paddingInlineStart: `${depth * 1.25}rem` }}>
-                  <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
-                    <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
-                    {node.versionSpectrum ? <span className="platform-version-spectrum">
-                      <strong>{copy.scenarioVersionLabel(node.versionSpectrum.scenarioVersion.version)}</strong>
-                      {node.versionSpectrum.ruleStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
-                      {node.versionSpectrum.backgroundStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
-                    </span> : <span>{copy.versionSpectrumUnavailable}</span>}
-                    {node.needsAdaptation ? <em>{copy.needsAdaptation}</em> : null}
-                    {node.parentId ? <small>{copy.derivedNode}</small> : null}
-                  </button>
-                </li>)}
-              </ul>
-              <button className="platform-primary-button" disabled={busy || !selectedNode} onClick={() => void enterNode()} type="button"><DoorOpen aria-hidden="true" size={16} />{copy.enterWithNode}</button>
-            </article>
-            <article className="platform-table-card platform-form">
-              <h2>{copy.workingCopyTitle}</h2>
-              {preparation.workingCopy ? <>
-                <p>{copy.workingCopyContext(preparation.workingCopy.sourceNodeId, preparation.workingCopy.revision)}</p>
-                <label className="platform-field"><span>{copy.cardSheet}</span><textarea aria-label={copy.cardSheet} disabled={busy} onChange={(event) => { setWorkingDraft(event.target.value); setWorkingDraftDirty(true); }} rows={12} value={workingDraft} /></label>
-                <button className="platform-primary-button" disabled={busy} onClick={() => void saveWorkingCopy()} type="button"><Save aria-hidden="true" size={16} />{copy.saveWorkingCopy}</button>
-              </> : <p>{copy.chooseNodeFirst}</p>}
-            </article>
-            <article className="platform-table-card platform-form">
-              <h2>{copy.adaptationTitle}</h2>
-              <label className="platform-field"><span>{copy.targetVersion}</span><select disabled={busy || !preparation.workingCopy} onChange={(event) => void loadMigration(event.target.value)} value={targetVersionId}><option value="">{copy.chooseTargetVersion}</option>{preparation.table.ruleStackPackages.map((entry) => <option key={entry.id} value={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</option>)}</select></label>
-              {crossPackageTarget ? <p className="platform-error" role="alert">{copy.crossPackageTarget}</p> : null}
-              {migrationSteps.length ? <ol className="platform-migration-list">{migrationSteps.map((step) => <li key={step.version}>{`${copy.versionLabel(step.version)} · ${step.migrationNotes || copy.noMigrationNotes}`}</li>)}</ol> : null}
-              <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId || !preparation.workingCopy || crossPackageTarget} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || !preparation.workingCopy || crossPackageTarget} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
-              <p>{copy.adaptationBusyGuard}</p>
-            </article>
-            <article className="platform-table-card platform-form">
-              <h2>{copy.cardAssistTitle}</h2>
-              <div className="platform-assist-history">{assistMessages.map((message) => <p key={message.id} data-role={message.role}><strong>{message.role === "user" ? copy.youLabel : copy.assistantLabel}</strong>{message.text}</p>)}</div>
-              <form onSubmit={sendAssist}><label className="platform-field"><span>{copy.cardAssistInput}</span><textarea disabled={busy} onChange={(event) => setAssistInput(event.target.value)} rows={3} value={assistInput} /></label><button className="platform-secondary-button" disabled={busy || !assistInput.trim()} type="submit"><Send aria-hidden="true" size={16} />{copy.sendCardAssist}</button></form>
-              {assistDraft ? <label className="platform-field"><span>{copy.assistDraft}</span><textarea disabled={busy} onChange={(event) => { setWorkingDraft(event.target.value); setWorkingDraftDirty(true); }} rows={8} value={workingDraft} /></label> : null}
-            </article>
+        {preparation.seat.inviteStatus === "accepted" ? <>
+          <article className="platform-card-workbench-shell">
+            <header>
+              <div><h2>{copy.cardWorkbenchTitle}</h2><p>{copy.cardWorkbenchBody}</p></div>
+              {preparation.workingCopy ? <span className="platform-status-badge">{copy.workingRevisionLabel(preparation.workingCopy.revision)}</span> : null}
+            </header>
+            <SplitPaneShell
+              activePane={cardWorkbenchPane}
+              onPaneChange={setCardWorkbenchPane}
+              mainClassName="platform-card-workbench"
+              mobilePaneClassPrefix="platform-card-workbench-mobile-"
+              tabsClassName="platform-card-workbench-tabs"
+              tabsLabel={copy.cardWorkbenchTabsLabel}
+              panes={[
+                {
+                  id: "assistant",
+                  label: copy.cardWorkbenchAssistantPane,
+                  ariaLabel: copy.cardWorkbenchAssistantAria,
+                  className: "platform-card-workbench-pane platform-card-workbench-assistant",
+                  count: assistMessages.filter((message) => message.role === "user").length,
+                  content: <div className="platform-card-workbench-pane-content">
+                    <header><h2>{copy.cardAssistTitle}</h2><span>{copy.cardAssistRounds(assistMessages.filter((message) => message.role === "user").length)}</span></header>
+                    <div className="platform-assist-history">{assistMessages.map((message) => <p key={message.id} data-role={message.role}><strong>{message.role === "user" ? copy.youLabel : copy.assistantLabel}</strong>{message.text}</p>)}</div>
+                    <form className="platform-form" onSubmit={sendAssist}><label className="platform-field"><span>{copy.cardAssistInput}</span><textarea disabled={busy} onChange={(event) => setAssistInput(event.target.value)} rows={4} value={assistInput} /></label><button className="platform-primary-button" disabled={busy || !assistInput.trim()} type="submit"><Send aria-hidden="true" size={16} />{copy.sendCardAssist}</button></form>
+                    {assistDraft && workingDraftPreview ? <section className="platform-card-assist-draft"><h3>{copy.assistDraft}</h3><DetailView label={copy.assistDraft} value={workingDraftPreview} /></section> : null}
+                  </div>,
+                },
+                {
+                  id: "sheet",
+                  label: copy.cardWorkbenchSheetPane,
+                  ariaLabel: copy.cardWorkbenchSheetAria,
+                  className: "platform-card-workbench-pane platform-card-workbench-sheet",
+                  content: <div className="platform-card-workbench-pane-content">
+                    <header><h2>{copy.workingCopyTitle}</h2><span className="platform-status-badge">{preparation.seat.ready ? copy.readinessReady : copy.readinessPending}</span></header>
+                    <section className="platform-card-node-picker">
+                      <h3>{copy.cardTreeTitle}</h3>
+                      <p>{copy.cardTreeBody}</p>
+                      <ul className="platform-node-tree">
+                        {orderNodesAsForest(preparation.usableNodes).map(({ node, depth }) => <li key={node.id} style={{ paddingInlineStart: `${depth * 1.25}rem` }}>
+                          <button className={selectedNode === node.id ? "platform-node-button platform-node-selected" : "platform-node-button"} disabled={busy} onClick={() => setSelectedNode(node.id)} type="button">
+                            <strong>{node.cardName || copy.unknownCard}</strong><span>{copy.nodeMetadataLabel(node.kind, node.isLeaf)}</span>
+                            {node.versionSpectrum ? <span className="platform-version-spectrum">
+                              <strong>{copy.scenarioVersionLabel(node.versionSpectrum.scenarioVersion.version)}</strong>
+                              {node.versionSpectrum.ruleStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
+                              {node.versionSpectrum.backgroundStack.map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
+                            </span> : <span>{copy.versionSpectrumUnavailable}</span>}
+                            {node.needsAdaptation ? <em>{copy.needsAdaptation}</em> : null}
+                            {node.parentId ? <small>{copy.derivedNode}</small> : null}
+                          </button>
+                        </li>)}
+                      </ul>
+                      <button className="platform-secondary-button" disabled={busy || !selectedNode} onClick={() => void enterNode()} type="button"><DoorOpen aria-hidden="true" size={16} />{copy.enterWithNode}</button>
+                    </section>
+                    {preparation.workingCopy ? <>
+                      <section className="platform-card-readiness-status">
+                        <h3>{copy.readinessStatusTitle}</h3>
+                        <p>{preparation.seat.fitnessBlocked ? copy.fitnessBlocked : preparation.seat.ready ? copy.fitnessPassed : copy.fitnessPending}</p>
+                        {fitnessIssues.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
+                      </section>
+                      <CardSheetEditor disabled={busy} value={workingDraft} onChange={(value) => { setWorkingDraft(value); setWorkingDraftDirty(true); }} />
+                      <div className="platform-actions">
+                        <button className="platform-secondary-button" disabled={busy || !workingDraftDirty || !workingDraftPreview} onClick={() => void saveWorkingCopy()} type="button"><Save aria-hidden="true" size={16} />{copy.saveWorkingCopy}</button>
+                        <button className="platform-primary-button" disabled={busy || !preparation.seat.cardId} onClick={() => void run(() => platformTables.setReady(tableId, !preparation.seat.ready))} type="button"><UserRoundCheck aria-hidden="true" size={16} />{preparation.seat.ready ? copy.withdrawReady : copy.ready}</button>
+                        {isHostedTable && preparation.seat.fitnessBlocked && workingRevision !== undefined ? <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.overrideFitness(tableId, preparation.seat.id, workingRevision))} type="button">{copy.overrideFitness}</button> : null}
+                      </div>
+                      <section className="platform-card-adaptation">
+                        <h3>{copy.adaptationTitle}</h3>
+                        <label className="platform-field"><span>{copy.targetVersion}</span><select disabled={busy} onChange={(event) => void loadMigration(event.target.value)} value={targetVersionId}><option value="">{copy.chooseTargetVersion}</option>{preparation.table.ruleStackPackages.map((entry) => <option key={entry.id} value={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</option>)}</select></label>
+                        {crossPackageTarget ? <p className="platform-error" role="alert">{copy.crossPackageTarget}</p> : null}
+                        {migrationSteps.length ? <ol className="platform-migration-list">{migrationSteps.map((step) => <li key={step.version}>{`${copy.versionLabel(step.version)} · ${step.migrationNotes || copy.noMigrationNotes}`}</li>)}</ol> : null}
+                        <div className="platform-actions"><button className="platform-secondary-button" disabled={busy || !targetVersionId || crossPackageTarget} onClick={() => void proposeAdaptation()} type="button"><Sparkles aria-hidden="true" size={16} />{copy.proposeAdaptation}</button><button className="platform-primary-button" disabled={busy || !targetVersionId || crossPackageTarget} onClick={() => void confirmAdaptation()} type="button">{copy.confirmAdaptation}</button></div>
+                        <p>{copy.adaptationBusyGuard}</p>
+                      </section>
+                    </> : <div className="platform-card-onboarding">
+                      <p>{copy.chooseNodeFirst}</p>
+                      <form className="platform-form" onSubmit={submitCard}>
+                        <h3>{copy.createCard}</h3>
+                        <label className="platform-field"><span>{copy.cardName}</span><input disabled={busy} onChange={(event) => setCardName(event.target.value)} required value={cardName} /></label>
+                        <label className="platform-field"><span>{copy.cardSheet}</span><textarea disabled={busy} onChange={(event) => setCardSheet(event.target.value)} required rows={8} value={cardSheet} /></label>
+                        <button className="platform-primary-button" disabled={busy} type="submit">{copy.createCardAction}</button>
+                      </form>
+                      <section>
+                        <h3>{copy.assignCard}</h3>
+                        <label className="platform-field"><span>{copy.existingCard}</span><select disabled={busy || !preparation.usableCards.length} onChange={(event) => setSelectedCard(event.target.value)} value={selectedCard}>{preparation.usableCards.map((card) => <option key={card.id} value={card.id}>{card.name}</option>)}</select></label>
+                        <button className="platform-secondary-button" disabled={busy || !selectedCard} onClick={() => void run(() => platformTables.assignCard(tableId, selectedCard))} type="button">{copy.assignCardAction}</button>
+                      </section>
+                    </div>}
+                  </div>,
+                },
+              ]}
+            />
+          </article>
+          <div className="platform-table-grid platform-card-workbench-tools">
             <article className="platform-table-card platform-form">
               <h2>{copy.safetyTitle}</h2>
               <p>{copy.safetyPrivacy}</p>
@@ -621,28 +684,8 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               <label className="platform-field"><span>{copy.cardSheet}</span><textarea disabled={busy || !preparation.seat.cardId} onChange={(event) => setForkSheet(event.target.value)} rows={6} value={forkSheet} /></label>
               <button className="platform-secondary-button" disabled={busy || !preparation.seat.cardId} type="submit"><GitFork aria-hidden="true" size={16} />{copy.forkAction}</button>
             </form>
-            <form className="platform-table-card platform-form" onSubmit={submitCard}>
-              <h2>{copy.createCard}</h2>
-              <label className="platform-field"><span>{copy.cardName}</span><input disabled={busy} onChange={(event) => setCardName(event.target.value)} required value={cardName} /></label>
-              <label className="platform-field"><span>{copy.cardSheet}</span><textarea disabled={busy} onChange={(event) => setCardSheet(event.target.value)} required rows={8} value={cardSheet} /></label>
-              <button className="platform-primary-button" disabled={busy} type="submit">{copy.createCardAction}</button>
-            </form>
-            <article className="platform-table-card">
-              <h2>{copy.assignCard}</h2>
-              <label className="platform-field">
-                <span>{copy.existingCard}</span>
-                <select disabled={busy || !preparation.usableCards.length} onChange={(event) => setSelectedCard(event.target.value)} value={selectedCard}>
-                  {preparation.usableCards.map((card) => <option key={card.id} value={card.id}>{card.name}</option>)}
-                </select>
-              </label>
-              <button className="platform-secondary-button" disabled={busy || !selectedCard} onClick={() => void run(() => platformTables.assignCard(tableId, selectedCard))} type="button">{copy.assignCardAction}</button>
-              <button className="platform-primary-button" disabled={busy || !preparation.seat.cardId} onClick={() => void run(() => platformTables.setReady(tableId, !preparation.seat.ready))} type="button">
-                <UserRoundCheck aria-hidden="true" size={16} />
-                {preparation.seat.ready ? copy.withdrawReady : copy.ready}
-              </button>
-            </article>
           </div>
-        ) : null}
+        </> : null}
         {preparation.seat.inviteStatus === "declined" ? (
           <article className="platform-table-card">
             <h2>{copy.declinedNotice}</h2>

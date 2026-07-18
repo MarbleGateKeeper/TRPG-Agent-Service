@@ -9,6 +9,7 @@ const platformDirectory = new URL(".", import.meta.url);
 const platformPath = fileURLToPath(platformDirectory);
 const source = (name) => readFileSync(new URL(name, platformDirectory), "utf8");
 const tablesSource = source("TablesPage.tsx");
+const cardSheetEditorSource = source("CardSheetEditor.tsx");
 const consoleSource = source("TableConsolePage.tsx");
 const worksSource = source("WorksPage.tsx");
 const authorApiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
@@ -133,11 +134,23 @@ test("preparation auxiliary reads preserve session and error boundaries", () => 
   }
 });
 
-test("assistant draft editor controls the working-copy draft it updates", () => {
-  assert.match(
-    tablesSource,
-    /copy\.assistDraft[\s\S]*onChange=\{\(event\) => \{ setWorkingDraft\(event\.target\.value\); setWorkingDraftDirty\(true\); \}\}[\s\S]*value=\{workingDraft\}/,
-  );
+test("assistant draft is read-only while one sheet editor owns working-copy changes", () => {
+  assert.match(tablesSource, /copy\.assistDraft[\s\S]*<DetailView[^>]*value=\{workingDraftPreview\}/);
+  assert.equal((tablesSource.match(/<CardSheetEditor/g) ?? []).length, 1);
+  assert.doesNotMatch(tablesSource, /copy\.assistDraft[\s\S]*<textarea[^>]*value=\{workingDraft\}/);
+});
+
+test("card preparation is consolidated into a responsive two-pane workbench", () => {
+  assert.match(tablesSource, /import SplitPaneShell/);
+  assert.match(tablesSource, /import CardSheetEditor/);
+  assert.match(tablesSource, /<SplitPaneShell/);
+  assert.match(tablesSource, /mobilePaneClassPrefix="platform-card-workbench-mobile-"/);
+  assert.match(tablesSource, /platformTables\.updateWorkingCopy\(tableId,[\s\S]*workingCopy\.revision/);
+  assert.match(tablesSource, /const workingRevision = preparation\?\.workingCopy\?\.revision/);
+  assert.match(tablesSource, /platformTables\.overrideFitness\(tableId, preparation\.seat\.id, workingRevision\)/);
+  assert.match(cardSheetEditorSource, /trpgProvenance/);
+  assert.equal((tablesSource.match(/copy\.cardAssistTitle/g) ?? []).length, 1);
+  assert.equal((tablesSource.match(/copy\.workingCopyTitle/g) ?? []).length, 1);
 });
 
 test("assistant drafts hydrate the working-copy editor used for adaptation", () => {
