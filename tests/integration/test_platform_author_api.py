@@ -3,6 +3,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import (
+    publish_content_package_fixture,
+    publish_scenario_fixture,
+)
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -42,7 +46,7 @@ def _login(client: TestClient, qq_user_id: str, password: str) -> None:
     assert response.status_code == 200
 
 
-def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
+def test_author_api_full_entity_and_works_flow_with_internal_version_seed(tmp_path):
     app = _app(tmp_path)
     password = _provision(app, "31001")
     client = TestClient(app)
@@ -84,33 +88,31 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     rule_id = rule.json()["id"]
     background_id = background.json()["id"]
 
-    rule_v1 = client.post(
-        f"/platform/api/author/content-packages/{rule_id}/versions",
-        json={"migrationNotes": "Initial release."},
+    rule_v1 = publish_content_package_fixture(
+        app,
+        rule_id,
+        now=NOW,
+        migration_notes="Initial release.",
     )
-    rule_v2 = client.post(
-        f"/platform/api/author/content-packages/{rule_id}/versions",
-        json={
-            "migrationNotes": "Resolve replaces luck.",
-            "majorUpgrade": True,
-            "preservePrevious": True,
-        },
+    rule_v2 = publish_content_package_fixture(
+        app,
+        rule_id,
+        now=NOW,
+        migration_notes="Resolve replaces luck.",
+        major_upgrade=True,
+        preserve_previous=True,
     )
-    background_v1 = client.post(
-        f"/platform/api/author/content-packages/{background_id}/versions",
-        json={},
+    background_v1 = publish_content_package_fixture(
+        app,
+        background_id,
+        now=NOW,
     )
-    assert (rule_v1.status_code, rule_v2.status_code, background_v1.status_code) == (
-        201,
-        201,
-        201,
-    )
-    assert (rule_v1.json()["version"], rule_v2.json()["version"]) == (1, 2)
-    assert rule_v2.json()["migrationNotes"] == "Resolve replaces luck."
-    assert rule_v1.json()["majorUpgrade"] is False
-    assert rule_v1.json()["preservePrevious"] is False
-    assert rule_v2.json()["majorUpgrade"] is True
-    assert rule_v2.json()["preservePrevious"] is True
+    assert (rule_v1.version, rule_v2.version) == (1, 2)
+    assert rule_v2.migration_notes == "Resolve replaces luck."
+    assert rule_v1.major_upgrade is False
+    assert rule_v1.preserve_previous is False
+    assert rule_v2.major_upgrade is True
+    assert rule_v2.preserve_previous is True
 
     scenario_response = client.post(
         "/platform/api/author/scenarios",
@@ -123,31 +125,30 @@ def test_author_api_full_entity_version_publish_and_works_flow(tmp_path):
     assert scenario_response.status_code == 201
     scenario = scenario_response.json()
 
-    scenario_version = client.post(
-        f"/platform/api/author/scenarios/{scenario['id']}/versions",
-        json={
-            "ruleStack": [rule_v2.json()["id"]],
-            "backgroundStack": [background_v1.json()["id"]],
-            "minPlayers": 2,
-            "maxPlayers": 5,
-            "migrationNotes": "Opening release.",
-            "majorUpgrade": True,
-            "preservePrevious": False,
-        },
+    scenario_version = publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        rule_stack=[rule_v2.id],
+        background_stack=[background_v1.id],
+        min_players=2,
+        max_players=5,
+        migration_notes="Opening release.",
+        major_upgrade=True,
+        preserve_previous=False,
     )
-    assert scenario_version.status_code == 201
-    assert scenario_version.json()["ruleStack"] == [rule_v2.json()["id"]]
-    assert scenario_version.json()["backgroundStack"] == [background_v1.json()["id"]]
-    assert scenario_version.json()["minPlayers"] == 2
-    assert scenario_version.json()["maxPlayers"] == 5
-    assert scenario_version.json()["majorUpgrade"] is True
-    assert scenario_version.json()["preservePrevious"] is False
+    assert scenario_version.rule_stack == [rule_v2.id]
+    assert scenario_version.background_stack == [background_v1.id]
+    assert scenario_version.min_players == 2
+    assert scenario_version.max_players == 5
+    assert scenario_version.major_upgrade is True
+    assert scenario_version.preserve_previous is False
 
     invalid_stack = client.post(
         f"/platform/api/author/scenarios/{scenario['id']}/versions",
         json={
             "ruleStack": ["cpv_missing"],
-            "backgroundStack": [background_v1.json()["id"]],
+            "backgroundStack": [background_v1.id],
         },
     )
     assert invalid_stack.status_code == 400
@@ -206,6 +207,38 @@ def test_author_api_requires_login_and_creator_capability(tmp_path):
     assert blocked.json() == {"detail": "creator_capability_required"}
 
 
+def test_author_version_endpoints_reject_releases_without_content(tmp_path):
+    app = _app(tmp_path)
+    password = _provision(app, "32501")
+    client = TestClient(app)
+    _login(client, "32501", password)
+
+    package = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Empty Rules"},
+    ).json()
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Empty Scenario"},
+    ).json()
+
+    package_response = client.post(
+        f"/platform/api/author/content-packages/{package['id']}/versions",
+        json={},
+    )
+    scenario_response = client.post(
+        f"/platform/api/author/scenarios/{scenario['id']}/versions",
+        json={"ruleStack": [], "backgroundStack": []},
+    )
+
+    assert package_response.status_code == 400
+    assert package_response.json() == {"detail": "version_content_required"}
+    assert scenario_response.status_code == 400
+    assert scenario_response.json() == {"detail": "version_content_required"}
+    assert app.state.content_package_store.versions_for(package["id"]) == []
+    assert app.state.scenario_store.versions_for(scenario["id"]) == []
+
+
 def test_author_api_hides_other_authors_entities_on_every_write_surface(tmp_path):
     app = _app(tmp_path)
     author_password = _provision(app, "33001")
@@ -221,10 +254,11 @@ def test_author_api_hides_other_authors_entities_on_every_write_surface(tmp_path
         "/platform/api/author/content-packages",
         json={"kind": "rule", "name": "Owned Rules", "seriesId": series["id"]},
     ).json()
-    package_version = author_client.post(
-        f"/platform/api/author/content-packages/{package['id']}/versions",
-        json={},
-    ).json()
+    package_version = publish_content_package_fixture(
+        app,
+        package["id"],
+        now=NOW,
+    )
     scenario = author_client.post(
         "/platform/api/author/scenarios",
         json={"name": "Owned Scenario", "seriesId": series["id"]},
@@ -247,7 +281,7 @@ def test_author_api_hides_other_authors_entities_on_every_write_surface(tmp_path
         ),
         other_client.post(
             f"/platform/api/author/scenarios/{scenario['id']}/versions",
-            json={"ruleStack": [package_version["id"]], "backgroundStack": []},
+            json={"ruleStack": [package_version.id], "backgroundStack": []},
         ),
         other_client.post(
             f"/platform/api/author/scenarios/{scenario['id']}/publish-level",

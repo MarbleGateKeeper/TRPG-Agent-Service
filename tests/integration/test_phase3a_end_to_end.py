@@ -7,10 +7,9 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import publish_scenario_fixture
 from trpg_service.config import Settings
-from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
-from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.tables.scheduler import TableDeadlineScheduler
 from trpg_service.tables.service import TableError
 
@@ -94,20 +93,13 @@ def _publish_scenario(
     )
     assert created.status_code == 201
     scenario = created.json()
-    published = client.post(
-        f"/platform/api/author/scenarios/{scenario['id']}/versions",
-        json={
-            "ruleStack": [],
-            "backgroundStack": [],
-            "minPlayers": 2,
-            "maxPlayers": 4,
-        },
-    )
-    assert published.status_code == 201
-    ContentEntryService(ContentEntryStore(client.app.state.engine)).persist_document(
-        published.json()["id"],
-        "scenario",
-        {
+    publish_scenario_fixture(
+        client.app,
+        scenario["id"],
+        now=client.app.state.platform_clock(),
+        min_players=2,
+        max_players=4,
+        content={
             "meta": {"scenarioId": scenario["id"], "title": name},
             "scenes": [{"id": "scene.entry", "title": "Opening"}],
         },

@@ -392,18 +392,12 @@ def publish_content_package_version(
     if payload.artifact_id is not None:
         raise HTTPException(status_code=400, detail="artifact_id_import_only")
     try:
-        record = request.app.state.library_service.publish_content_package_version(
-            account.id,
-            package_id,
-            artifact_id=payload.artifact_id,
-            migration_notes=payload.migration_notes,
-            major_upgrade=payload.major_upgrade,
-            preserve_previous=payload.preserve_previous,
-            now=platform_now(request),
+        request.app.state.library_service.validate_content_package_publish(
+            account.id, package_id
         )
     except LibraryError as error:
         _raise_library_http_error(error)
-    return _content_package_version_payload(record)
+    raise HTTPException(status_code=400, detail="version_content_required")
 
 
 @router.post("/scenarios", status_code=status.HTTP_201_CREATED)
@@ -436,22 +430,17 @@ def publish_scenario_version(
     if payload.artifact_id is not None:
         raise HTTPException(status_code=400, detail="artifact_id_import_only")
     try:
-        record = request.app.state.library_service.publish_scenario_version(
+        request.app.state.library_service.validate_scenario_publish(
             account.id,
             scenario_id,
             rule_stack=payload.rule_stack,
             background_stack=payload.background_stack,
             min_players=payload.min_players,
             max_players=payload.max_players,
-            artifact_id=payload.artifact_id,
-            migration_notes=payload.migration_notes,
-            major_upgrade=payload.major_upgrade,
-            preserve_previous=payload.preserve_previous,
-            now=platform_now(request),
         )
     except LibraryError as error:
         _raise_library_http_error(error)
-    return _scenario_version_payload(request, record)
+    raise HTTPException(status_code=400, detail="version_content_required")
 
 
 @router.post("/{subject_kind}/{subject_id}/publish-level")

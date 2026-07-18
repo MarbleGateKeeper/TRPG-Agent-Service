@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from tests.support.library_versions import publish_scenario_fixture
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.accounts.service import AccountServiceError
 from trpg_service.config import Settings
@@ -126,10 +127,7 @@ def test_public_scenario_in_private_series_hides_canon_nodes(tmp_path):
         "/platform/api/author/scenarios",
         json={"name": "Public Episode", "seriesId": series["id"]},
     ).json()
-    author.post(
-        f"/platform/api/author/scenarios/{scenario['id']}/versions",
-        json={"ruleStack": [], "backgroundStack": []},
-    )
+    publish_scenario_fixture(app, scenario["id"], now=NOW)
     node = author.post(
         f"/platform/api/author/series/{series['id']}/canon-nodes",
         json={"title": "Secret Root"},

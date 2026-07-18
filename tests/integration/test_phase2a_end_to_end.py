@@ -3,6 +3,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import (
+    publish_content_package_fixture,
+    publish_scenario_fixture,
+)
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -78,25 +82,24 @@ def test_phase2a_complete_author_to_library_import_export_chain(tmp_path):
     rule = rule_response.json()
     background = background_response.json()
 
-    rule_v1 = author_client.post(
-        f"/platform/api/author/content-packages/{rule['id']}/versions",
-        json={},
+    rule_v1 = publish_content_package_fixture(
+        app,
+        rule["id"],
+        now=NOW,
     )
-    rule_v2 = author_client.post(
-        f"/platform/api/author/content-packages/{rule['id']}/versions",
-        json={"migrationNotes": "Resolve replaces luck."},
+    rule_v2 = publish_content_package_fixture(
+        app,
+        rule["id"],
+        now=NOW,
+        migration_notes="Resolve replaces luck.",
     )
-    background_v1 = author_client.post(
-        f"/platform/api/author/content-packages/{background['id']}/versions",
-        json={},
+    background_v1 = publish_content_package_fixture(
+        app,
+        background["id"],
+        now=NOW,
     )
-    assert (rule_v1.status_code, rule_v2.status_code, background_v1.status_code) == (
-        201,
-        201,
-        201,
-    )
-    assert (rule_v1.json()["version"], rule_v2.json()["version"]) == (1, 2)
-    assert rule_v2.json()["migrationNotes"] == "Resolve replaces luck."
+    assert (rule_v1.version, rule_v2.version) == (1, 2)
+    assert rule_v2.migration_notes == "Resolve replaces luck."
 
     scenario_response = author_client.post(
         "/platform/api/author/scenarios",
@@ -108,24 +111,23 @@ def test_phase2a_complete_author_to_library_import_export_chain(tmp_path):
     )
     assert scenario_response.status_code == 201
     scenario = scenario_response.json()
-    scenario_version = author_client.post(
-        f"/platform/api/author/scenarios/{scenario['id']}/versions",
-        json={
-            "ruleStack": [rule_v2.json()["id"]],
-            "backgroundStack": [background_v1.json()["id"]],
-            "minPlayers": 2,
-            "maxPlayers": 5,
-        },
+    scenario_version = publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        rule_stack=[rule_v2.id],
+        background_stack=[background_v1.id],
+        min_players=2,
+        max_players=5,
     )
-    assert scenario_version.status_code == 201
-    assert scenario_version.json()["ruleStack"] == [rule_v2.json()["id"]]
-    assert scenario_version.json()["backgroundStack"] == [background_v1.json()["id"]]
+    assert scenario_version.rule_stack == [rule_v2.id]
+    assert scenario_version.background_stack == [background_v1.id]
 
     root_response = author_client.post(
         f"/platform/api/author/series/{series['id']}/canon-nodes",
         json={
             "title": "Founding",
-            "anchoredStack": [background_v1.json()["id"]],
+            "anchoredStack": [background_v1.id],
         },
     )
     assert root_response.status_code == 201
@@ -135,7 +137,7 @@ def test_phase2a_complete_author_to_library_import_export_chain(tmp_path):
         json={
             "parentId": root["id"],
             "title": "Gatefall",
-            "anchoredStack": [background_v1.json()["id"]],
+            "anchoredStack": [background_v1.id],
         },
     )
     assert child_response.status_code == 201

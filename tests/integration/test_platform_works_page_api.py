@@ -3,6 +3,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import (
+    publish_content_package_fixture,
+    publish_scenario_fixture,
+)
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
@@ -51,22 +55,23 @@ def test_works_returns_versions_grants_and_workbench_target_reuses_entity(tmp_pa
             "seriesId": series["id"],
         },
     ).json()
-    package_version = client.post(
-        f"/platform/api/author/content-packages/{package['id']}/versions",
-        json={"migrationNotes": "首版"},
-    ).json()
+    package_version = publish_content_package_fixture(
+        app,
+        package["id"],
+        now=NOW,
+        migration_notes="首版",
+    )
     scenario = client.post(
         "/platform/api/author/scenarios",
         json={"name": "钟楼来信", "seriesId": series["id"]},
     ).json()
-    scenario_version = client.post(
-        f"/platform/api/author/scenarios/{scenario['id']}/versions",
-        json={
-            "ruleStack": [],
-            "backgroundStack": [package_version["id"]],
-            "migrationNotes": "首版",
-        },
-    ).json()
+    scenario_version = publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        background_stack=[package_version.id],
+        migration_notes="首版",
+    )
     client.post(
         f"/platform/api/author/scenarios/{scenario['id']}/grants",
         json={"granteeType": "account", "granteeId": "77002"},
@@ -76,11 +81,13 @@ def test_works_returns_versions_grants_and_workbench_target_reuses_entity(tmp_pa
 
     assert works.status_code == 200
     payload = works.json()
-    assert payload["contentPackages"][0]["versions"] == [package_version]
-    assert payload["scenarios"][0]["versions"] == [scenario_version]
+    assert payload["contentPackages"][0]["versions"][0]["id"] == package_version.id
+    assert payload["contentPackages"][0]["versions"][0]["migrationNotes"] == "首版"
+    assert payload["scenarios"][0]["versions"][0]["id"] == scenario_version.id
+    assert payload["scenarios"][0]["versions"][0]["migrationNotes"] == "首版"
     spectrum = payload["scenarios"][0]["versions"][0]["versionSpectrum"]
-    assert spectrum["scenarioVersion"]["id"] == scenario_version["id"]
-    assert spectrum["backgroundStack"][0]["id"] == package_version["id"]
+    assert spectrum["scenarioVersion"]["id"] == scenario_version.id
+    assert spectrum["backgroundStack"][0]["id"] == package_version.id
     assert spectrum["backgroundStack"][0]["name"] == "雾港背景"
     assert spectrum["backgroundStack"][0]["version"] == 1
     assert spectrum["backgroundStack"][0]["majorUpgrade"] is False

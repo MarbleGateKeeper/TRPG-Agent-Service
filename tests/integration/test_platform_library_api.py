@@ -3,6 +3,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import (
+    publish_content_package_fixture,
+    publish_scenario_fixture,
+)
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 
@@ -108,10 +112,11 @@ def test_library_api_filters_server_side_and_revocation_is_immediate(tmp_path):
             "seriesId": series["id"],
         },
     ).json()
-    background_version = author_client.post(
-        f"/platform/api/author/content-packages/{background['id']}/versions",
-        json={},
-    ).json()
+    background_version = publish_content_package_fixture(
+        app,
+        background["id"],
+        now=NOW,
+    )
 
     targeted = _create_scenario(author_client, "Targeted Scenario", series["id"])
     public = _create_scenario(author_client, "Public Scenario", series["id"])
@@ -123,23 +128,21 @@ def test_library_api_filters_server_side_and_revocation_is_immediate(tmp_path):
     _grant(author_client, "scenarios", targeted["id"], "account", "41002")
     _grant(author_client, "scenarios", group_only["id"], "group", "qq-group-1")
 
-    version = author_client.post(
-        f"/platform/api/author/scenarios/{targeted['id']}/versions",
-        json={
-            "ruleStack": [],
-            "backgroundStack": [background_version["id"]],
-            "minPlayers": 2,
-            "maxPlayers": 4,
-        },
+    version = publish_scenario_fixture(
+        app,
+        targeted["id"],
+        now=NOW,
+        background_stack=[background_version.id],
+        min_players=2,
+        max_players=4,
     )
-    assert version.status_code == 201
 
     root = app.state.library_service.create_canon_node(
         author.id,
         series["id"],
         parent_id=None,
         title="Mainline Root",
-        anchored_stack=[background_version["id"]],
+        anchored_stack=[background_version.id],
         accumulated_overlays=[],
         openable=True,
         now=NOW,
@@ -149,7 +152,7 @@ def test_library_api_filters_server_side_and_revocation_is_immediate(tmp_path):
         series["id"],
         parent_id=root.id,
         title="Closed Branch",
-        anchored_stack=[background_version["id"]],
+        anchored_stack=[background_version.id],
         accumulated_overlays=[],
         openable=False,
         now=NOW,
@@ -168,7 +171,7 @@ def test_library_api_filters_server_side_and_revocation_is_immediate(tmp_path):
     detail = viewer_client.get(f"/platform/api/library/scenarios/{targeted['id']}")
     assert detail.status_code == 200
     detail_payload = detail.json()
-    assert detail_payload["versions"][0]["id"] == version.json()["id"]
+    assert detail_payload["versions"][0]["id"] == version.id
     assert [node["id"] for node in detail_payload["openableCanonNodes"]] == [root.id]
 
     series_detail = viewer_client.get(f"/platform/api/library/series/{series['id']}")
