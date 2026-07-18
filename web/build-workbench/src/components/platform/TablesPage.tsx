@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, DoorOpen, GitFork, Save, Send, Sparkles, UserRoundCheck, X } from "lucide-react";
+import { BookOpen, Check, DoorOpen, GitFork, PenLine, Save, Send, Sparkles, UserRoundCheck, UserRoundPlus, X } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import {
   platformTables,
+  type CastingOption,
   type MineTables,
   type CardAssistMessage,
   type CardNode,
@@ -12,6 +13,7 @@ import {
 } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import ConfirmDialog from "../foundation/ConfirmDialog";
 import DetailView from "../foundation/DetailView";
 import TableConsolePage from "./TableConsolePage";
 
@@ -72,6 +74,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [migrationSteps, setMigrationSteps] = useState<Array<{ version: number; migrationNotes: string | null }>>([]);
   const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
   const [reopenNode, setReopenNode] = useState("");
+  const [pendingPregen, setPendingPregen] = useState<CastingOption | null>(null);
   const [crossPackageTarget, setCrossPackageTarget] = useState(false);
   const [workingDraftDirty, setWorkingDraftDirty] = useState(false);
   const [safetyDirty, setSafetyDirty] = useState(false);
@@ -83,6 +86,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const adaptationContextKeyRef = useRef(adaptationContextKey);
   const migrationRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
+  const pregenOpenerRef = useRef<HTMLButtonElement | null>(null);
   adaptationContextKeyRef.current = adaptationContextKey;
 
   function sessionLost(cause: unknown): boolean {
@@ -256,6 +260,23 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     }
   }
 
+  async function castPregen() {
+    const option = pendingPregen;
+    setPendingPregen(null);
+    if (!tableId || !option) return;
+    await run(() => platformTables.castPregen(tableId, option.id));
+  }
+
+  function prefillArchetype(option: CastingOption) {
+    setCardName(option.label);
+    setCardSheet(JSON.stringify(option.template, null, 2));
+  }
+
+  function chooseSelfBuild() {
+    setCardName("");
+    setCardSheet("{}");
+  }
+
   async function enterNode() {
     if (!tableId || !selectedNode) return;
     await run(() => platformTables.enterWithNode(tableId, selectedNode));
@@ -405,6 +426,25 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             </section>
           ))}</div> : null}
         </article> : null}
+        {tableLobby?.castingOptions?.length ? <article className="platform-table-card platform-casting-panel">
+          <h2>{copy.castingTitle}</h2>
+          <p>{copy.castingBody}</p>
+          <div className="platform-casting-options">
+            {tableLobby.castingOptions.map((option) => <section className="platform-casting-option" key={option.id}>
+              <header>
+                <div>
+                  <strong>{option.label}</strong>
+                  <span>{copy.castingKindLabel(option.kind)}</span>
+                </div>
+              </header>
+              {option.descriptionSpoilerFree ? <p>{option.descriptionSpoilerFree}</p> : null}
+              {option.hardRequirements ? <DetailView label={copy.castingRequirements} value={option.hardRequirements} /> : null}
+              {option.kind === "pregen" ? <button ref={pregenOpenerRef} className="platform-primary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted" || !option.pregen} onClick={() => setPendingPregen(option)} type="button"><UserRoundPlus aria-hidden="true" size={16} />{copy.choosePregen}</button> : null}
+              {option.kind === "archetype" ? <button className="platform-secondary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted"} onClick={() => prefillArchetype(option)} type="button"><BookOpen aria-hidden="true" size={16} />{copy.prefillArchetype}</button> : null}
+              {option.kind === "self-build" ? <button className="platform-secondary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted"} onClick={chooseSelfBuild} type="button"><PenLine aria-hidden="true" size={16} />{copy.chooseSelfBuild}</button> : null}
+            </section>)}
+          </div>
+        </article> : null}
         <article className="platform-table-card">
           <h2>{copy.versionSpectrumTitle}</h2>
           <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
@@ -517,6 +557,16 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             )}
           </article>
         ) : null}
+        <ConfirmDialog
+          open={pendingPregen !== null}
+          title={copy.confirmPregenTitle}
+          body={copy.confirmPregenBody(pendingPregen?.label ?? "")}
+          confirmLabel={copy.confirmPregenAction}
+          cancelLabel={workbenchCopy.interactions.cancelAction}
+          openerRef={pregenOpenerRef}
+          onCancel={() => setPendingPregen(null)}
+          onConfirm={() => void castPregen()}
+        />
       </section>
   ) : null;
   if (tableId && isHostedTable && preparationPanel) {

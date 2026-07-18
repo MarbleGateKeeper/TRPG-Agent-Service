@@ -1,7 +1,8 @@
 import asyncio
 import base64
+from copy import deepcopy
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -62,6 +63,12 @@ class CreateCardRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     sheet: dict
     rule_version_ref: str | None = Field(default=None, alias="ruleVersionRef")
+
+
+class CastRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    option_id: str = Field(alias="optionId", min_length=1)
 
 
 class AssignCardRequest(BaseModel):
@@ -361,21 +368,140 @@ def _card_payload(card: CharacterCardRecord) -> dict:
     }
 
 
-def _player_safe_entry_payload(bound) -> dict:
+def _bound_entry_payload(bound) -> Any:
     entry = bound.entry
     if entry.payload_kind == "text":
-        payload = entry.payload_text
-    elif entry.payload_kind == "blob":
-        payload = base64.b64encode(entry.payload_blob or b"").decode("ascii")
-    else:
-        payload = entry.payload_json
+        return entry.payload_text
+    if entry.payload_kind == "blob":
+        return base64.b64encode(entry.payload_blob or b"").decode("ascii")
+    return entry.payload_json
+
+
+def _strip_secret_objectives(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_secret_objectives(nested)
+            for key, nested in value.items()
+            if key != "secretObjective"
+        }
+    if isinstance(value, list):
+        return [_strip_secret_objectives(item) for item in value]
+    return value
+
+
+def _player_safe_entry_payload(bound) -> dict:
+    payload = _bound_entry_payload(bound)
+    if bound.binding.document == "player-setup":
+        payload = _strip_secret_objectives(payload)
     return {
         "document": bound.binding.document,
         "documentKey": bound.binding.document_key,
         "documentRole": bound.binding.document_role,
-        "payloadKind": entry.payload_kind,
+        "payloadKind": bound.entry.payload_kind,
         "payload": payload,
     }
+
+
+def _player_safe_entries(request: Request, version_id: str):
+    return player_safe_content_entries(
+        request.app.state.content_entry_store.entries_for_version(version_id)
+    )
+
+
+def _casting_options(entries) -> list[dict]:
+    raw_options = None
+    pregens: dict = {}
+    for bound in entries:
+        if bound.binding.document != "player-setup":
+            continue
+        payload = _bound_entry_payload(bound)
+        key = bound.binding.document_key
+        if key == "playerSetup" and isinstance(payload, dict):
+            candidate = payload.get("castingOptions")
+            if isinstance(candidate, list):
+                raw_options = candidate
+        elif key == "castingOptions" and isinstance(payload, list):
+            raw_options = payload
+        elif key == "pregenCharacters" and isinstance(payload, dict):
+            pregens = payload
+        elif key == "$" and isinstance(payload, dict):
+            player_setup = payload.get("playerSetup")
+            candidate = (
+                player_setup.get("castingOptions")
+                if isinstance(player_setup, dict)
+                else payload.get("castingOptions")
+            )
+            if isinstance(candidate, list):
+                raw_options = candidate
+            carrier = payload.get("pregenCharacters")
+            if isinstance(carrier, dict):
+                pregens = carrier
+    if raw_options is None:
+        return []
+    normalized = []
+    for option in raw_options:
+        if not isinstance(option, dict):
+            continue
+        option_id = option.get("id")
+        kind = option.get("kind")
+        if not isinstance(option_id, str) or kind not in {
+            "pregen",
+            "archetype",
+            "self-build",
+        }:
+            continue
+        label = option.get("label") or option.get("name") or option_id
+        item = {"id": option_id, "label": str(label), "kind": kind}
+        for field in (
+            "descriptionSpoilerFree",
+            "hardRequirements",
+            "recommendedRequirements",
+            "statStandard",
+            "contentRefs",
+            "leverage",
+            "entryRefs",
+            "strongStartRef",
+        ):
+            if field in option:
+                item[field] = deepcopy(option[field])
+        creation = option.get("characterCreation")
+        if isinstance(creation, dict):
+            for field in (
+                "hardRequirements",
+                "recommendedRequirements",
+                "statStandard",
+            ):
+                if field in creation and field not in item:
+                    item[field] = deepcopy(creation[field])
+        template = None
+        for candidate in (
+            option.get("template"),
+            option.get("sheet"),
+            creation.get("template") if isinstance(creation, dict) else None,
+            creation.get("defaults") if isinstance(creation, dict) else None,
+        ):
+            if isinstance(candidate, dict):
+                template = deepcopy(candidate)
+                break
+        if template is None and isinstance(option.get("stats"), dict):
+            template = {"stats": deepcopy(option["stats"])}
+        if kind == "archetype":
+            item["template"] = template or {}
+        pregen_ref = option.get("pregenRef")
+        if kind == "pregen" and isinstance(pregen_ref, str):
+            item["pregenRef"] = pregen_ref
+            carrier = pregens.get(pregen_ref)
+            if (
+                isinstance(carrier, dict)
+                and isinstance(carrier.get("name"), str)
+                and isinstance(carrier.get("sheet"), dict)
+            ):
+                item["pregen"] = {
+                    "name": carrier["name"],
+                    "sheet": deepcopy(carrier["sheet"]),
+                }
+        normalized.append(item)
+    return normalized
 
 
 def _scenario_version_record(
@@ -719,16 +845,16 @@ def lobby(table_id: str, request: Request, account: PlatformAccount):
         scenario = request.app.state.table_service.scenario_for_table(table)
     except TableError as error:
         _raise_table_http_error(error)
-    entries = player_safe_content_entries(
-        request.app.state.content_entry_store.entries_for_version(
-            table.scenario_version_id
-        )
-    )
-    return {
+    entries = _player_safe_entries(request, table.scenario_version_id)
+    payload = {
         "table": _table_payload(request, table),
         "summary": scenario.summary,
         "contentEntries": [_player_safe_entry_payload(entry) for entry in entries],
     }
+    casting_options = _casting_options(entries)
+    if casting_options:
+        payload["castingOptions"] = casting_options
+    return payload
 
 
 @router.get("/{table_id}/preparation")
@@ -1332,6 +1458,67 @@ def create_card(
     except TableError as error:
         _raise_table_http_error(error)
     return {"card": _card_payload(card), "seat": _seat_payload(request, assigned)}
+
+
+@router.post("/{table_id}/cast", status_code=status.HTTP_201_CREATED)
+def cast_pregen(
+    table_id: str,
+    payload: CastRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    table, seat = _participant_seat(request, table_id, account.id)
+    if seat.invite_status != "accepted":
+        raise HTTPException(status_code=400, detail="invite_not_accepted")
+    entries = _player_safe_entries(request, table.scenario_version_id)
+    option = next(
+        (
+            candidate
+            for candidate in _casting_options(entries)
+            if candidate["id"] == payload.option_id
+        ),
+        None,
+    )
+    if option is None or option["kind"] != "pregen":
+        raise HTTPException(status_code=400, detail="invalid_casting_option")
+    pregen = option.get("pregen")
+    if not isinstance(pregen, dict) or not isinstance(pregen.get("sheet"), dict):
+        raise HTTPException(status_code=400, detail="pregen_unavailable")
+
+    scenario = request.app.state.table_service.scenario_for_table(table)
+    version = request.app.state.table_service.scenario_version_for_table(table)
+    sheet = deepcopy(pregen["sheet"])
+    sheet["trpgProvenance"] = {
+        "kind": "scenario-pregen",
+        "scenarioVersionId": version.id,
+        "castingOptionId": option["id"],
+        "pregenRef": option["pregenRef"],
+    }
+    rule_version_ref = version.rule_stack[0] if version.rule_stack else None
+    now = platform_now(request)
+    try:
+        card = request.app.state.card_service.create_card(
+            account.id,
+            series_id=scenario.series_id,
+            name=pregen["name"],
+            sheet=sheet,
+            rule_version_ref=rule_version_ref,
+            now=now,
+            source_scenario_version_id=version.id,
+        )
+        assigned = request.app.state.card_service.assign_card(
+            account.id,
+            table.id,
+            card.id,
+            now=now,
+        )
+    except TableError as error:
+        _raise_table_http_error(error)
+    return {
+        "card": _card_payload(card),
+        "seat": _seat_payload(request, assigned),
+        "workingCopy": _working_copy_payload(request, table, assigned),
+    }
 
 
 @router.post("/{table_id}/assign-card")

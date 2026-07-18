@@ -2474,3 +2474,186 @@ def test_table_lobby_allows_host_without_a_lobby_document(tmp_path):
     assert not any(
         entry["document"] == "lobby" for entry in response.json()["contentEntries"]
     )
+
+
+def _persist_casting_options(setup):
+    app = setup["app"]
+    version_id = setup["table"].scenario_version_id
+    app.state.content_entry_service.persist_entry(
+        version_ref=version_id,
+        document="player-setup",
+        document_key="playerSetup",
+        payload={
+            "castingOptions": [
+                {
+                    "id": "pregen-courier",
+                    "label": "The Courier",
+                    "kind": "pregen",
+                    "descriptionSpoilerFree": "Carries a sealed message.",
+                    "pregenRef": "pc.courier",
+                    "secretObjective": {
+                        "goal": "SECRET_OBJECTIVE_FORBIDDEN_CANARY"
+                    },
+                },
+                {
+                    "id": "archetype-scholar",
+                    "label": "The Scholar",
+                    "kind": "archetype",
+                    "descriptionSpoilerFree": "Knows the old road.",
+                    "characterCreation": {
+                        "hardRequirements": ["Keep a field journal."],
+                        "template": {
+                            "role": "scholar",
+                            "stats": {"insight": 3},
+                        },
+                    },
+                },
+                {
+                    "id": "self-build-local",
+                    "label": "Build Your Own",
+                    "kind": "self-build",
+                },
+            ]
+        },
+        audience=["owner"],
+        position=20,
+    )
+    app.state.content_entry_service.persist_entry(
+        version_ref=version_id,
+        document="player-setup",
+        document_key="pregenCharacters",
+        payload={
+            "pc.courier": {
+                "name": "Mara Vale",
+                "sheet": {
+                    "name": "Mara Vale",
+                    "stats": {"resolve": 4},
+                    "tags": ["courier"],
+                },
+            }
+        },
+        audience=["owner"],
+        position=21,
+    )
+
+
+def test_pregen_casting_creates_independent_owned_cards_and_created_roots(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    _persist_casting_options(setup)
+    second, second_password = _provision(app, "82005")
+    app.state.table_service.invite(
+        setup["host"].id,
+        table.id,
+        second.qq_user_id,
+        now=NOW + timedelta(minutes=2),
+    )
+    second_client = _login(app, second.qq_user_id, second_password)
+    for client in (setup["player_client"], second_client):
+        assert client.post(
+            f"/platform/api/tables/{table.id}/respond",
+            json={"accept": True},
+        ).status_code == 200
+
+    lobby = setup["player_client"].get(f"/platform/api/tables/{table.id}/lobby")
+    assert lobby.status_code == 200
+    assert {item["kind"] for item in lobby.json()["castingOptions"]} == {
+        "pregen",
+        "archetype",
+        "self-build",
+    }
+    assert "SECRET_OBJECTIVE_FORBIDDEN_CANARY" not in json.dumps(lobby.json())
+
+    first_cast = setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/cast",
+        json={"optionId": "pregen-courier"},
+    )
+    second_cast = second_client.post(
+        f"/platform/api/tables/{table.id}/cast",
+        json={"optionId": "pregen-courier"},
+    )
+    assert first_cast.status_code == 201
+    assert second_cast.status_code == 201
+    assert first_cast.json()["card"]["id"] != second_cast.json()["card"]["id"]
+    for response, account in (
+        (first_cast, setup["player"]),
+        (second_cast, second),
+    ):
+        card_id = response.json()["card"]["id"]
+        card = app.state.character_card_store.get(card_id)
+        assert card.owner_account_id == account.id
+        assert card.series_id == setup["series"].id
+        assert card.sheet["stats"] == {"resolve": 4}
+        assert card.sheet["trpgProvenance"] == {
+            "kind": "scenario-pregen",
+            "scenarioVersionId": table.scenario_version_id,
+            "castingOptionId": "pregen-courier",
+            "pregenRef": "pc.courier",
+        }
+        [root] = app.state.card_node_store.tree_for_card(card_id)
+        assert root.kind == "created"
+        assert root.scenario_version_id == table.scenario_version_id
+        assert root.sheet == card.sheet
+        assert response.json()["seat"]["cardId"] == card_id
+        assert response.json()["workingCopy"]["sheet"] == card.sheet
+
+
+def test_archetype_template_is_editable_and_undeclared_casting_keeps_old_flow(tmp_path):
+    setup = _setup(tmp_path)
+    table = setup["table"]
+    player_client = setup["player_client"]
+    undeclared = player_client.get(f"/platform/api/tables/{table.id}/lobby")
+    assert undeclared.status_code == 200
+    assert "castingOptions" not in undeclared.json()
+    assert player_client.post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    ).status_code == 200
+    legacy_sheet = {"role": "legacy-self-build", "resolve": 2}
+    legacy = player_client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "Legacy Hero",
+            "sheet": legacy_sheet,
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert legacy.status_code == 201
+    assert legacy.json()["card"]["sheet"] == legacy_sheet
+
+    second_setup = _setup(tmp_path / "archetype")
+    _persist_casting_options(second_setup)
+    second_table = second_setup["table"]
+    archetype_lobby = second_setup["player_client"].get(
+        f"/platform/api/tables/{second_table.id}/lobby"
+    )
+    assert archetype_lobby.status_code == 200
+    archetype = next(
+        item
+        for item in archetype_lobby.json()["castingOptions"]
+        if item["id"] == "archetype-scholar"
+    )
+    assert archetype["template"] == {
+        "role": "scholar",
+        "stats": {"insight": 3},
+    }
+    assert second_setup["player_client"].post(
+        f"/platform/api/tables/{second_table.id}/respond",
+        json={"accept": True},
+    ).status_code == 200
+    edited_sheet = {
+        **archetype["template"],
+        "name": "Edited Scholar",
+        "stats": {"insight": 5},
+    }
+    created = second_setup["player_client"].post(
+        f"/platform/api/tables/{second_table.id}/cards",
+        json={
+            "name": "Edited Scholar",
+            "sheet": edited_sheet,
+            "ruleVersionRef": second_setup["rule_v1"].id,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["card"]["sheet"] == edited_sheet

@@ -129,10 +129,27 @@ export type TableLobbyEntry = {
   payload: unknown;
 };
 
+export type CastingOption = {
+  id: string;
+  label: string;
+  kind: "pregen" | "archetype" | "self-build";
+  descriptionSpoilerFree?: string;
+  hardRequirements?: unknown;
+  recommendedRequirements?: unknown;
+  statStandard?: unknown;
+  template?: Record<string, unknown>;
+  pregenRef?: string;
+  pregen?: {
+    name: string;
+    sheet: Record<string, unknown>;
+  };
+};
+
 export type TableLobby = {
   table: TableSummary;
   summary: string | null;
   contentEntries: TableLobbyEntry[];
+  castingOptions?: CastingOption[];
 };
 
 export type TableConsole = {
@@ -377,6 +394,13 @@ export function createCard(
   return post(`/platform/api/tables/${encodeURIComponent(tableId)}/cards`, payload);
 }
 
+export function castPregen(
+  tableId: string,
+  optionId: string,
+): Promise<{ card: CharacterCard; seat: TableSeat; workingCopy: WorkingCopy }> {
+  return post(`/platform/api/tables/${encodeURIComponent(tableId)}/cast`, { optionId });
+}
+
 export function assignCard(tableId: string, cardId: string): Promise<TableSeat> {
   return post<TableSeat>(`/platform/api/tables/${encodeURIComponent(tableId)}/assign-card`, { cardId });
 }
@@ -496,6 +520,7 @@ export const platformTables = {
   respond,
   respondReopen,
   createCard,
+  castPregen,
   assignCard,
   setReady,
   overrideFitness,

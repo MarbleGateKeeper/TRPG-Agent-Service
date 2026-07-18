@@ -25,6 +25,10 @@ from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.build_bundle_writer import (
+    scenario_lobby,
+    scenario_player_setup,
+)
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
@@ -4417,3 +4421,69 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
     assert result["validationReport"]["status"] == "invalid"
     assert scenario_artifacts(engine) == []
     assert "sealedScenarioBundle" not in workspace["buildWorkspace"]
+
+
+def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
+    scenario = {
+        "meta": {"scenarioId": "crossing"},
+        "playerSetup": {
+            "castingOptions": [
+                {
+                    "id": "courier",
+                    "label": "The Courier",
+                    "kind": "pregen",
+                    "pregenRef": "pc.courier",
+                    "secretObjective": {"goal": "NEVER_PROJECT_THIS_SECRET"},
+                }
+            ]
+        },
+        "localCanon": {
+            "entities": [
+                {
+                    "id": "pc.courier",
+                    "type": "character",
+                    "name": "Mara Vale",
+                    "summary": "A trusted courier.",
+                    "coreFacts": [
+                        {
+                            "key": "title",
+                            "value": "courier",
+                            "evidence": "NEVER_PROJECT_SOURCE_EVIDENCE",
+                        }
+                    ],
+                    "stats": {"resolve": 4},
+                    "attributes": {"home": "North Gate"},
+                    "textureFacts": [{"content": "NEVER_PROJECT_TEXTURE"}],
+                    "audience": ["pc.courier"],
+                    "provenance": "canon",
+                }
+            ]
+        },
+    }
+
+    lobby = scenario_lobby(scenario, "fallback")
+    setup = scenario_player_setup(scenario)
+
+    assert lobby["castingOptions"][0]["label"] == "The Courier"
+    assert "secretObjective" not in lobby["castingOptions"][0]
+    assert "secretObjective" not in setup["playerSetup"]["castingOptions"][0]
+    assert setup["pregenCharacters"] == {
+        "pc.courier": {
+            "name": "Mara Vale",
+            "sheet": {
+                "id": "pc.courier",
+                "name": "Mara Vale",
+                "summary": "A trusted courier.",
+                "coreFacts": [{"key": "title", "value": "courier"}],
+                "attributes": {"home": "North Gate"},
+                "stats": {"resolve": 4},
+            },
+        }
+    }
+    serialized = json.dumps(setup)
+    for forbidden in (
+        "NEVER_PROJECT_THIS_SECRET",
+        "NEVER_PROJECT_SOURCE_EVIDENCE",
+        "NEVER_PROJECT_TEXTURE",
+    ):
+        assert forbidden not in serialized

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -649,6 +650,7 @@ def scenario_lobby(scenario: dict, fallback_id: str) -> dict:
         player_setup.get("castingOptions") or [],
         (
             "id",
+            "label",
             "name",
             "kind",
             "descriptionSpoilerFree",
@@ -716,8 +718,87 @@ def scenario_player_setup(scenario: dict) -> dict:
         "statSchema",
     ):
         if key in scenario:
-            selected[key] = scenario[key]
+            selected[key] = (
+                _safe_player_setup(scenario[key])
+                if key == "playerSetup"
+                else deepcopy(scenario[key])
+            )
+    pregen_characters = _safe_pregen_characters(scenario)
+    if pregen_characters:
+        selected["pregenCharacters"] = pregen_characters
     return selected
+
+
+def _safe_player_setup(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return deepcopy(value)
+    projected = deepcopy(value)
+    options = projected.get("castingOptions")
+    if isinstance(options, list):
+        projected["castingOptions"] = [
+            {key: nested for key, nested in option.items() if key != "secretObjective"}
+            for option in options
+            if isinstance(option, dict)
+        ]
+    return projected
+
+
+def _safe_pregen_characters(scenario: dict) -> dict[str, dict]:
+    player_setup = scenario.get("playerSetup")
+    options = player_setup.get("castingOptions") if isinstance(player_setup, dict) else None
+    if not isinstance(options, list):
+        return {}
+    references = [
+        option.get("pregenRef")
+        for option in options
+        if isinstance(option, dict)
+        and option.get("kind") == "pregen"
+        and isinstance(option.get("pregenRef"), str)
+    ]
+    local_canon = scenario.get("localCanon")
+    entities = local_canon.get("entities") if isinstance(local_canon, dict) else None
+    if not isinstance(entities, list):
+        return {}
+    by_id = {
+        entity["id"]: entity
+        for entity in entities
+        if isinstance(entity, dict) and isinstance(entity.get("id"), str)
+    }
+    projected = {}
+    for reference in dict.fromkeys(references):
+        entity = by_id.get(reference)
+        if entity is None or not isinstance(entity.get("name"), str):
+            continue
+        sheet = {
+            key: deepcopy(entity[key])
+            for key in (
+                "id",
+                "name",
+                "summary",
+                "attributes",
+                "stats",
+                "tags",
+                "innateAbilities",
+                "drives",
+                "mechanics",
+            )
+            if key in entity
+        }
+        core_facts = entity.get("coreFacts")
+        if isinstance(core_facts, list):
+            safe_facts = [
+                {
+                    key: deepcopy(fact[key])
+                    for key in ("key", "value", "type")
+                    if key in fact
+                }
+                for fact in core_facts
+                if isinstance(fact, dict)
+            ]
+            if safe_facts:
+                sheet["coreFacts"] = safe_facts
+        projected[reference] = {"name": entity["name"], "sheet": sheet}
+    return projected
 
 
 def _scenario_entity_index(scenario: dict) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

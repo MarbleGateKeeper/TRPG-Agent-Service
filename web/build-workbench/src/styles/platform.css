@@ -342,6 +342,30 @@
   overflow-wrap: anywhere;
   font-size: var(--fs-ui)
 }
+.platform-casting-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: var(--sp-3)
+}
+.platform-casting-option {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--sp-3);
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3)
+}
+.platform-casting-option > header > div {
+  display: grid;
+  gap: var(--sp-1)
+}
+.platform-casting-option span {
+  color: var(--ink-soft);
+  font-size: var(--fs-caption)
+}
+.platform-casting-option button {
+  justify-self: start
+}
 .platform-table-card > a {
   color: var(--ink)
 }

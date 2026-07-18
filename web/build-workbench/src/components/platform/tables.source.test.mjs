@@ -189,3 +189,16 @@ test("table lobby is membership-scoped, structured, and copy-driven", () => {
   assert.match(copySource, /lobbyUnavailable:/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);
 });
+
+test("casting panel covers pregen confirmation, archetype prefills, and self build", () => {
+  assert.match(apiSource, /export type CastingOption/);
+  assert.match(apiSource, /export function castPregen\(/);
+  assert.match(tablesSource, /tableLobby\.castingOptions/);
+  assert.match(tablesSource, /platformTables\.castPregen/);
+  assert.match(tablesSource, /<ConfirmDialog/);
+  assert.match(tablesSource, /setCardSheet\(JSON\.stringify\(option\.template/);
+  assert.match(copySource, /castingTitle:/);
+  assert.match(copySource, /castingKindLabel:/);
+  assert.match(copySource, /confirmPregenTitle:/);
+  assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});
