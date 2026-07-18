@@ -167,6 +167,7 @@ class TableDepartureService:
                 current_seat.id,
                 kind,
                 [{"summary": narrative}],
+                chapter_text=narrative,
                 now=now,
             )
             settled_node_id = node.id

@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -62,6 +62,7 @@ class SettlementTriggerResult:
     narrative: str | None
     options: tuple[SettlementEndingOption, ...]
     expires_at: datetime | None
+    card_growth_proposals: dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,7 @@ class TableSettlementService:
         if self._pending_departure(table.id) is not None:
             raise TableError("decision_pending")
 
-        has_natural_ending, options = self._evaluate_ending(table)
+        has_natural_ending, options, card_growth_proposals = self._evaluate_ending(table)
         if has_natural_ending:
             return SettlementTriggerResult(
                 table_id=table.id,
@@ -110,6 +111,7 @@ class TableSettlementService:
                 narrative=None,
                 options=(),
                 expires_at=None,
+                card_growth_proposals=card_growth_proposals,
             )
 
         with session_scope(self.engine) as session:
@@ -143,7 +145,7 @@ class TableSettlementService:
                 table_id=table.id,
                 requested_by_account_id=host_account_id,
                 status="pending",
-                options=[{"text": option.text, "kind": option.kind} for option in options],
+                options=_decision_options(options, card_growth_proposals),
                 created_at=now,
                 expires_at=now + SETTLEMENT_DECISION_TTL,
             )
@@ -166,6 +168,7 @@ class TableSettlementService:
         *,
         kind: str,
         ending_narrative: str | None,
+        card_growth_proposals: dict | list | None = None,
         now: datetime,
     ) -> SettlementResult:
         return settle_table(
@@ -174,6 +177,7 @@ class TableSettlementService:
             table_id,
             kind=kind,
             ending_narrative=ending_narrative,
+            card_growth_proposals=card_growth_proposals,
             now=now,
         )
 
@@ -285,7 +289,7 @@ class TableSettlementService:
     def _evaluate_ending(
         self,
         table: PlayTableRecord,
-    ) -> tuple[bool, tuple[SettlementEndingOption, ...]]:
+    ) -> tuple[bool, tuple[SettlementEndingOption, ...], dict[str, dict]]:
         try:
             request = ModelRequest(
                 purpose="table-narrative",
@@ -312,7 +316,7 @@ class TableSettlementService:
             return _evaluation_from_response(response)
         except Exception as error:
             _log_failure("ending_evaluation", table.id, error)
-            return False, _default_options()
+            return False, _default_options(), {}
 
     def _ending_narrative(
         self,
@@ -379,6 +383,11 @@ class TableSettlementService:
             "pinnedContent": pinned_content,
             "recentPublicEvents": deepcopy((run_state.get("sessionLog") or [])[-8:]),
             "suspensionSummary": table.suspension_summary,
+            "acceptedSeatIds": [
+                seat.id
+                for seat in self.table_service.seats.seats_for(table.id)
+                if seat.invite_status == "accepted"
+            ],
         }
         return json.dumps(payload, ensure_ascii=False, sort_keys=True)[:_MAX_CONTEXT_CHARS]
 
@@ -438,14 +447,15 @@ class TableSettlementService:
 
 def _evaluation_from_response(
     response: ModelResponse,
-) -> tuple[bool, tuple[SettlementEndingOption, ...]]:
+) -> tuple[bool, tuple[SettlementEndingOption, ...], dict[str, dict]]:
     payload = json.loads(response.text)
     if not isinstance(payload, dict) or not isinstance(
         payload.get("hasNaturalEnding"), bool
     ):
         raise ValueError("invalid_settlement_evaluation")
+    proposals = _growth_proposals_from_payload(payload)
     if payload["hasNaturalEnding"]:
-        return True, ()
+        return True, (), proposals
     values = payload.get("options")
     if not isinstance(values, list) or not 1 <= len(values) <= 3:
         raise ValueError("invalid_settlement_options")
@@ -456,7 +466,7 @@ def _evaluation_from_response(
             raise ValueError("invalid_settlement_options")
         options.append(SettlementEndingOption(text=text.strip(), kind="settled"))
     options.append(SettlementEndingOption(text=TABLE_SETTLEMENT_ABORT_OPTION, kind="aborted"))
-    return False, tuple(options)
+    return False, tuple(options), proposals
 
 
 def _default_options() -> tuple[SettlementEndingOption, ...]:
@@ -464,6 +474,40 @@ def _default_options() -> tuple[SettlementEndingOption, ...]:
         SettlementEndingOption(text=text, kind=kind)
         for text, kind in TABLE_SETTLEMENT_DEFAULT_OPTIONS
     )
+
+
+def _growth_proposals_from_payload(payload: dict) -> dict[str, dict]:
+    from trpg_service.domain.card_growth import normalize_card_growth_proposals
+
+    raw = payload.get("cardGrowthProposals")
+    allowed = {
+        seat_id
+        for seat_id in payload.get("acceptedSeatIds", [])
+        if isinstance(seat_id, str)
+    }
+    if not allowed and isinstance(raw, list):
+        allowed = {
+            item.get("seatId")
+            for item in raw
+            if isinstance(item, dict) and isinstance(item.get("seatId"), str)
+        }
+    if not allowed and isinstance(raw, dict):
+        allowed = {
+            seat_id
+            for seat_id, item in raw.items()
+            if isinstance(seat_id, str) and isinstance(item, dict)
+        }
+    return normalize_card_growth_proposals(raw, allowed)
+
+
+def _decision_options(
+    options: tuple[SettlementEndingOption, ...],
+    card_growth_proposals: dict[str, dict],
+) -> list[dict]:
+    result = [{"text": option.text, "kind": option.kind} for option in options]
+    if result and card_growth_proposals:
+        result[0]["_cardGrowthProposals"] = card_growth_proposals
+    return result
 
 
 def _proposal(record: PlayTableSettlementDecisionRecord) -> SettlementTriggerResult:
@@ -477,6 +521,7 @@ def _proposal(record: PlayTableSettlementDecisionRecord) -> SettlementTriggerRes
             for option in record.options
         ),
         expires_at=record.expires_at,
+        card_growth_proposals=_stored_growth_proposals(record),
     )
 
 
@@ -492,6 +537,7 @@ def _completed_result(
         narrative=record.narrative,
         options=(),
         expires_at=None,
+        card_growth_proposals=_stored_growth_proposals(record),
     )
 
 
@@ -521,6 +567,13 @@ def _selected_ending(
             raise TableError("settlement_selection_invalid")
         return text, "settled", "host_custom"
     raise TableError("settlement_selection_invalid")
+
+
+def _stored_growth_proposals(record: PlayTableSettlementDecisionRecord) -> dict[str, dict]:
+    if not record.options or not isinstance(record.options[0], dict):
+        return {}
+    raw = record.options[0].get("_cardGrowthProposals")
+    return raw if isinstance(raw, dict) else {}
 
 
 def _log_failure(category: str, table_id: str, error: Exception) -> None:

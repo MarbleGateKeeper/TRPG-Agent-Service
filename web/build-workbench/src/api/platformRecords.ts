@@ -134,6 +134,7 @@ export type PersonalRecord = {
     sheet: Record<string, unknown>;
     ruleVersionRef: string | null;
     retired: boolean;
+    experienceChapters: unknown[];
     nodes: Array<{
       id: string;
       parentId: string | null;
@@ -181,6 +182,7 @@ export type AuthorSeriesCards = {
     sheet: Record<string, unknown>;
     forkedFrom: string | null;
     readOnly: true;
+    experienceChapters: unknown[];
     chapters: Array<{
       nodeId: string;
       kind: string;

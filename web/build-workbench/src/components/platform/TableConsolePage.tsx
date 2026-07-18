@@ -5,6 +5,7 @@ import { platformTables, type TableConsole } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import DetailView from "../foundation/DetailView";
 import { useToast } from "../foundation/ToastProvider.tsx";
 
 type TableConsolePageProps = {
@@ -320,6 +321,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
           {data.settlementDecision ? (
             <article className="platform-table-card platform-form">
               <h2>{copy.settlementPending}</h2>
+              {Object.keys(data.settlementDecision.cardGrowthProposals).length ? <section className="platform-card-growth-preview"><h3>{copy.cardGrowthPreviewTitle}</h3><DetailView label={copy.cardGrowthPreviewTitle} value={data.settlementDecision.cardGrowthProposals} /></section> : null}
               <div className="platform-actions">
                 {data.settlementDecision.options.map((option, index) => <button className="platform-secondary-button" disabled={busy} key={`${option.kind}-${index}`} onClick={() => void run(() => platformTables.confirmSettlement(tableId, { selection: index + 1 }))} type="button">{copy.settlementChoose(index + 1)} · {option.text}{option.kind === "aborted" ? ` · ${copy.settlementAbortedOption}` : ""}</button>)}
               </div>

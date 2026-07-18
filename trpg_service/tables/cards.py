@@ -379,6 +379,8 @@ class CardService:
         seat: PlayTableSeatRecord,
         kind: str,
         experience: list,
+        growth_proposal: dict | None = None,
+        chapter_text: str | None = None,
         *,
         now: datetime,
     ) -> CardNodeRecord:
@@ -387,6 +389,8 @@ class CardService:
                 seat_id=seat.id,
                 kind=kind,
                 experience=experience,
+                growth_proposal=growth_proposal,
+                chapter_text=chapter_text,
                 now=now,
             )
         except ValueError as exc:
@@ -398,6 +402,8 @@ class CardService:
         seat_id: str,
         kind: str,
         experience: list,
+        growth_proposal: dict | None = None,
+        chapter_text: str | None = None,
         *,
         now: datetime,
     ) -> CardNodeRecord:
@@ -407,6 +413,8 @@ class CardService:
                 seat_id=seat_id,
                 kind=kind,
                 experience=experience,
+                growth_proposal=growth_proposal,
+                chapter_text=chapter_text,
                 now=now,
             )
         except ValueError as exc:

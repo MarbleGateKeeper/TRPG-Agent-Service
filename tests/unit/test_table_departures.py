@@ -150,6 +150,15 @@ def test_player_request_and_host_choice_settle_departed_node_and_continue_under_
     ]
     assert terminal.kind == "departed"
     assert terminal.experience == [{"summary": completion.narrative}]
+    card = game.cards_service.cards.get(player_seat.card_id)
+    assert card.experience_chapters == [
+        {
+            "summary": completion.narrative,
+            "tableId": table.id,
+            "nodeId": terminal.id,
+            "kind": "departed",
+        }
+    ]
     player = game.accounts.get_by_id(game.player_id)
     assert (
         SeatBindingStore(game.tables.engine).seat_key_for_run_user(

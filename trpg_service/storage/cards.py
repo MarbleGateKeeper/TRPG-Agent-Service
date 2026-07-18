@@ -8,6 +8,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from trpg_service.domain.card_growth import apply_card_growth_delta
 from trpg_service.domain.card_sheet import validate_card_sheet_size
 from trpg_service.storage.db import session_scope, unique_id_batches
 from trpg_service.storage.models import (
@@ -662,6 +663,8 @@ class CardNodeStore:
         seat_id: str,
         kind: str,
         experience: list,
+        growth_proposal: dict | None = None,
+        chapter_text: str | None = None,
         now: datetime,
     ) -> CardNodeRecord:
         with session_scope(self.engine) as session:
@@ -671,6 +674,8 @@ class CardNodeStore:
                 seat_id=seat_id,
                 kind=kind,
                 experience=experience,
+                growth_proposal=growth_proposal,
+                chapter_text=chapter_text,
                 now=now,
             )
             return _detach(session, record)
@@ -682,6 +687,8 @@ def settle_seat_in_session(
     seat_id: str,
     kind: str,
     experience: list,
+    growth_proposal: dict | None = None,
+    chapter_text: str | None = None,
     now: datetime,
 ) -> CardNodeRecord:
     # 供离场/结团在既有事务内原子落节点:节点与座位状态必须同事务提交,
@@ -703,6 +710,12 @@ def settle_seat_in_session(
             table = session.get(PlayTableRecord, seat.table_id)
             if table is None or table.status not in {"active", "suspended"}:
                 raise ValueError("card_node_settlement_unavailable")
+            final_sheet, _ = apply_card_growth_delta(seat.working_sheet, growth_proposal)
+            chapter_summary = chapter_text
+            if growth_proposal is not None:
+                proposed_chapter = growth_proposal.get("chapter")
+                if isinstance(proposed_chapter, str) and proposed_chapter.strip():
+                    chapter_summary = proposed_chapter.strip()
             existing = session.scalar(
                 select(CardNodeRecord)
                 .where(
@@ -717,16 +730,24 @@ def settle_seat_in_session(
             if existing is not None:
                 if (
                     existing.kind == kind
-                    and existing.sheet == seat.working_sheet
+                    and existing.sheet == final_sheet
                     and existing.rule_version_ref == seat.working_rule_version_ref
                     and existing.experience == experience
                 ):
+                    _append_experience_chapter(
+                        session,
+                        card_id=seat.card_id,
+                        table_id=seat.table_id,
+                        node_id=existing.id,
+                        kind=kind,
+                        summary=chapter_summary,
+                    )
                     return existing
                 raise ValueError("card_node_already_settled")
             record = CardNodeRecord(
                 card_id=seat.card_id,
                 parent_id=seat.source_node_id,
-                sheet=deepcopy(seat.working_sheet),
+                sheet=final_sheet,
                 rule_version_ref=seat.working_rule_version_ref,
                 scenario_version_id=table.scenario_version_id,
                 kind=kind,
@@ -737,7 +758,48 @@ def settle_seat_in_session(
             session.add(record)
             session.flush()
             session.refresh(record)
+            _append_experience_chapter(
+                session,
+                card_id=seat.card_id,
+                table_id=seat.table_id,
+                node_id=record.id,
+                kind=kind,
+                summary=chapter_summary,
+            )
             return record
+
+
+def _append_experience_chapter(
+    session,
+    *,
+    card_id: str,
+    table_id: str,
+    node_id: str,
+    kind: str,
+    summary: str | None,
+) -> None:
+    if not isinstance(summary, str) or not summary.strip():
+        return
+    card = session.get(CharacterCardRecord, card_id)
+    if card is None:
+        raise ValueError("card_not_found")
+    chapters = list(card.experience_chapters or [])
+    if any(
+        isinstance(chapter, dict)
+        and chapter.get("nodeId") == node_id
+        and chapter.get("tableId") == table_id
+        for chapter in chapters
+    ):
+        return
+    chapters.append(
+        {
+            "summary": summary.strip(),
+            "tableId": table_id,
+            "nodeId": node_id,
+            "kind": kind,
+        }
+    )
+    card.experience_chapters = chapters
 
 
 def _preparing_seat(

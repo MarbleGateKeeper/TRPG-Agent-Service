@@ -79,6 +79,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
             <article className="platform-card-tree" key={card.id}>
               <header><strong>{card.name}</strong>{card.retired ? <span className="platform-status-badge">{copy.retired}</span> : null}</header>
               <DetailView className="platform-record-detail" label={card.name} value={card.sheet} />
+              {card.experienceChapters.length ? <DetailView className="platform-record-detail" label={copy.experienceTitle} value={card.experienceChapters} /> : <small>{copy.noExperience}</small>}
               <ol>
                 {orderedNodes(card.nodes).map(({ node, depth }) => {
                   const terminalClass = node.kind === "died"

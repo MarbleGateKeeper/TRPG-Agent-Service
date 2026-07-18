@@ -113,6 +113,39 @@ def test_no_natural_ending_creates_idempotent_pending_with_fixed_abort_option(tm
     assert stored.selected_kind == "settled"
 
 
+def test_settlement_preview_exposes_structured_card_growth_proposals(tmp_path):
+    game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
+    player_seat = game.seats.get_by_player(table.id, game.player_id)
+    bridge = ScriptedBridge(
+        [
+            json.dumps(
+                {
+                    "hasNaturalEnding": False,
+                    "options": [{"text": "Close the gate."}],
+                    "cardGrowthProposals": [
+                        {
+                            "seatId": player_seat.id,
+                            "chapter": "The gate becomes a remembered boundary.",
+                            "sheetDelta": {"set": {"resolve": 7}, "remove": []},
+                        }
+                    ],
+                }
+            )
+        ]
+    )
+    service = _settlement_service(game, tmp_path, bridge)
+
+    proposal = service.request(game.host_id, table.id, now=NOW)
+
+    assert proposal.card_growth_proposals[player_seat.id]["chapter"] == (
+        "The gate becomes a remembered boundary."
+    )
+    pending = PlayTableSettlementDecisionStore(game.tables.engine).get(proposal.decision_id)
+    assert pending.options[0]["_cardGrowthProposals"][player_seat.id]["sheetDelta"]["set"] == {
+        "resolve": 7
+    }
+
+
 def test_abort_choice_and_custom_choice_are_deterministic(tmp_path):
     game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
     bridge = ScriptedBridge(

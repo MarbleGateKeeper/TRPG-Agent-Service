@@ -13,6 +13,10 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.domain.card_growth import (
+    apply_card_growth_delta,
+    normalize_card_growth_proposals,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     AccountRecord,
@@ -83,6 +87,7 @@ def settle_table(
     *,
     kind: str,
     ending_narrative: str | None,
+    card_growth_proposals: dict | list | None = None,
     now: datetime,
 ) -> SettlementResult:
     if kind not in {"settled", "aborted"}:
@@ -104,12 +109,19 @@ def settle_table(
         kind=kind,
         ending_narrative=ending_narrative,
     )
-    summary, seat_summaries = _generate_summary(
+    provided_growth = bool(card_growth_proposals)
+    summary, seat_summaries, generated_growth, growth_failure_reason = _generate_summary(
         service,
         table,
         kind=kind,
         context=context,
         seat_ids=seat_ids,
+        now=now,
+    )
+    normalized_growth = (
+        normalize_card_growth_proposals(card_growth_proposals, set(seat_ids))
+        if provided_growth
+        else generated_growth
     )
     # 炸团(中止型)只产卡层演进,不判定也不颁发任何成就(验收 M1)。
     achievement_plan = (
@@ -142,6 +154,8 @@ def settle_table(
         seat_summaries=seat_summaries,
         achievement_plan=achievement_plan,
         evolution_plan=evolution_plan,
+        card_growth_proposals=normalized_growth,
+        growth_failure_reason=growth_failure_reason if not provided_growth else None,
         now=now,
     )
 
@@ -269,7 +283,8 @@ def _generate_summary(
     kind: str,
     context: str,
     seat_ids: tuple[str, ...],
-) -> tuple[str, dict]:
+    now: datetime,
+) -> tuple[str, dict, dict[str, dict], str | None]:
     try:
         response = service.completion_bridge(
             ModelRequest(
@@ -279,8 +294,10 @@ def _generate_summary(
                         "role": "system",
                         "content": (
                             "Summarize this completed TRPG table. Return one JSON object with "
-                            "summary and seats. Each seat item must contain the supplied opaque "
-                            "seatId, summary, highlights, and stateChanges. Do not invent seatIds."
+                            "summary, seats, and optional cardGrowthProposals. Each seat item "
+                            "must contain the supplied opaque seatId, summary, highlights, and "
+                            "stateChanges. Each cardGrowthProposals item must contain seatId, "
+                            "chapter, and sheetDelta with set/remove. Do not invent seatIds."
                         ),
                     },
                     {"role": "user", "content": context},
@@ -304,13 +321,13 @@ def _generate_summary(
                 "exceptionType": type(error).__name__,
             },
         )
-        return _fallback_summary(seat_ids)
+        return (*_fallback_summary(seat_ids), {}, "provider_failure")
 
 
 def _normalize_summary(
     response: ModelResponse,
     seat_ids: tuple[str, ...],
-) -> tuple[str, dict]:
+) -> tuple[str, dict, dict[str, dict], str | None]:
     payload = json.loads(response.text)
     if not isinstance(payload, dict):
         raise ValueError("invalid_settlement_summary")
@@ -340,7 +357,14 @@ def _normalize_summary(
             }
     for seat_id in seat_ids:
         normalized.setdefault(seat_id, _fallback_seat_summary())
-    return summary, normalized
+    growth_raw = payload.get("cardGrowthProposals")
+    growth = normalize_card_growth_proposals(growth_raw, set(seat_ids))
+    growth_failure_reason = None
+    if growth_raw is None:
+        growth_failure_reason = "missing"
+    elif not isinstance(growth_raw, (list, dict)):
+        growth_failure_reason = "invalid_response"
+    return summary, normalized, growth, growth_failure_reason
 
 
 def _commit_settlement(
@@ -353,6 +377,8 @@ def _commit_settlement(
     seat_summaries: dict,
     achievement_plan: AchievementPlan | None,
     evolution_plan: object | None,
+    card_growth_proposals: dict[str, dict] | None = None,
+    growth_failure_reason: str | None = None,
     now: datetime,
 ) -> SettlementResult:
     if service.card_service is None:
@@ -384,15 +410,37 @@ def _commit_settlement(
         )
         node_ids: list[str] = []
         persisted_seat_summaries: dict[str, dict] = {}
+        if growth_failure_reason is not None:
+            service.audits.append(
+                session,
+                table_id=current.id,
+                seat_id=None,
+                kind="card_growth_proposal_failed",
+                payload={"reason": growth_failure_reason},
+                now=now,
+            )
         for seat in seats:
             seat_summary = deepcopy(
                 seat_summaries.get(seat.id) or _fallback_seat_summary()
             )
+            proposal = (card_growth_proposals or {}).get(seat.id)
+            _, proposal_invalid = apply_card_growth_delta(seat.working_sheet, proposal)
+            if proposal_invalid:
+                service.audits.append(
+                    session,
+                    table_id=current.id,
+                    seat_id=seat.id,
+                    kind="card_growth_proposal_failed",
+                    payload={"reason": "invalid_delta"},
+                    now=now,
+                )
             node = service.card_service.settle_card_node_in_session(
                 session,
                 seat.id,
                 kind,
                 [seat_summary],
+                growth_proposal=proposal,
+                chapter_text=seat_summary.get("summary"),
                 now=now,
             )
             node_ids.append(node.id)

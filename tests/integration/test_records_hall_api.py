@@ -401,6 +401,8 @@ def test_series_personal_author_and_npc_record_views_preserve_ownership_and_audi
     settled_node = next(node for node in card_payload["nodes"] if node["kind"] == "settled")
     settlement = app.state.play_table_settlement_store.get_for_table(table.id)
     assert settled_node["experience"][0] == settlement.seat_summaries[player_seat.id]
+    assert card_payload["experienceChapters"]
+    assert card_payload["experienceChapters"][0]["tableId"] == table.id
     assert {item["id"] for item in personal_payload["tables"]} >= {table.id, active.id}
     assert "HIDDEN_AWARD_CANARY" in {
         item["name"] for item in personal_payload["achievements"]

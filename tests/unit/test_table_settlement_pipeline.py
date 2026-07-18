@@ -10,6 +10,8 @@ from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardNodeRecord,
+    CardSnapshotRecord,
+    CharacterCardRecord,
     NapCatBindingRecord,
     PlayTableRecord,
     PlayTableSettlementRecord,
@@ -208,6 +210,116 @@ def test_settlement_retry_returns_existing_result_without_ai_or_duplicate_nodes(
     assert replay.kind == "settled"
     assert len(bridge.requests) == 1
     assert len(_terminal_nodes(game, table)) == 2
+
+
+def test_settlement_applies_card_growth_without_mutating_snapshot_and_appends_idempotent_chapter(
+    tmp_path,
+):
+    game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
+    seats = game.seats.seats_for(table.id)
+    response = json.loads(_summary_response(game, table))
+    response["cardGrowthProposals"] = [
+        {
+            "seatId": seat.id,
+            "chapter": f"{seat.id} learned the bridge lesson.",
+            "sheetDelta": {"set": {"resolve": 7}, "remove": []},
+        }
+        for seat in seats
+    ]
+    bridge = InspectingSummaryBridge(game.tables.engine, table.id, json.dumps(response))
+    snapshots = {}
+    with session_scope(game.tables.engine) as session:
+        for snapshot in session.scalars(
+            select(CardSnapshotRecord).where(CardSnapshotRecord.table_id == table.id)
+        ):
+            snapshots[snapshot.card_id] = snapshot.sheet
+
+    service = _service(game, tmp_path, bridge)
+    result = service.settle(
+        game.host_id,
+        table.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    nodes = _terminal_nodes(game, table)
+    assert {node.sheet["resolve"] for node in nodes} == {7}
+    with session_scope(game.tables.engine) as session:
+        cards = {
+            card.id: card
+            for card in session.scalars(
+                select(CharacterCardRecord).where(
+                    CharacterCardRecord.id.in_(snapshots)
+                )
+            )
+        }
+        current_snapshots = {
+            snapshot.card_id: snapshot.sheet
+            for snapshot in session.scalars(
+                select(CardSnapshotRecord).where(CardSnapshotRecord.table_id == table.id)
+            )
+        }
+        assert current_snapshots == snapshots
+        assert all(len(cards[card_id].experience_chapters) == 1 for card_id in snapshots)
+        assert all(
+            chapter["tableId"] == table.id
+            and chapter["nodeId"] in {node.id for node in nodes}
+            for card in cards.values()
+            for chapter in card.experience_chapters
+        )
+
+    replay = service.settle(
+        game.host_id,
+        table.id,
+        kind="aborted",
+        ending_narrative="ignored",
+        now=NOW + timedelta(minutes=1),
+    )
+    assert replay.settlement_id == result.settlement_id
+    with session_scope(game.tables.engine) as session:
+        assert all(
+            len(card.experience_chapters) == 1
+            for card in session.scalars(
+                select(CharacterCardRecord).where(
+                    CharacterCardRecord.id.in_(snapshots)
+                )
+            )
+        )
+
+
+def test_invalid_card_growth_fails_open_to_experience_and_audit(tmp_path):
+    game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
+    seats = game.seats.seats_for(table.id)
+    response = json.loads(_summary_response(game, table))
+    response["cardGrowthProposals"] = [
+        {
+            "seatId": seats[0].id,
+            "chapter": "A chapter survives the failed card mutation.",
+            "sheetDelta": {"set": {"resolve.more": 1}, "remove": []},
+        }
+    ]
+    bridge = InspectingSummaryBridge(game.tables.engine, table.id, json.dumps(response))
+
+    result = _service(game, tmp_path, bridge).settle(
+        game.host_id,
+        table.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    assert result.kind == "settled"
+    node = next(node for node in _terminal_nodes(game, table) if node.card_id == seats[0].card_id)
+    assert node.sheet["resolve"] == 6
+    with session_scope(game.tables.engine) as session:
+        card = session.get(CharacterCardRecord, seats[0].card_id)
+        assert len(card.experience_chapters) == 1
+        assert card.experience_chapters[0]["summary"] == (
+            "A chapter survives the failed card mutation."
+        )
+    audit_kinds = [audit.kind for audit in PlayTableAuditStore(game.tables.engine).list_for_table(table.id)]
+    assert "card_growth_proposal_failed" in audit_kinds
 
 
 def test_mid_transaction_failure_rolls_back_nodes_settlement_state_and_bindings(tmp_path):

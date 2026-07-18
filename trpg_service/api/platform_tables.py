@@ -1001,12 +1001,18 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
 
 
 def _settlement_decision_payload(record) -> dict:
+    growth = (
+        record.options[0].get("_cardGrowthProposals")
+        if record.options and isinstance(record.options[0], dict)
+        else None
+    )
     return {
         "tableId": record.table_id,
         "decisionId": record.id,
         "kind": None,
         "narrative": None,
         "options": [{"text": option["text"], "kind": option["kind"]} for option in record.options],
+        "cardGrowthProposals": _public_growth_proposals(growth),
         "expiresAt": record.expires_at.isoformat(),
     }
 
@@ -1018,7 +1024,22 @@ def _settlement_trigger_payload(result) -> dict:
         "kind": result.kind,
         "narrative": result.narrative,
         "options": [{"text": option.text, "kind": option.kind} for option in result.options],
+        "cardGrowthProposals": _public_growth_proposals(result.card_growth_proposals),
         "expiresAt": _iso(result.expires_at),
+    }
+
+
+def _public_growth_proposals(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        seat_id: {
+            key: item
+            for key, item in proposal.items()
+            if key != "_invalid"
+        }
+        for seat_id, proposal in value.items()
+        if isinstance(seat_id, str) and isinstance(proposal, dict)
     }
 
 
@@ -1083,6 +1104,7 @@ async def request_settlement(
             table.id,
             kind=result.kind,
             ending_narrative=result.narrative,
+            card_growth_proposals=result.card_growth_proposals,
             now=now,
         )
         visible = await asyncio.to_thread(
@@ -1128,6 +1150,7 @@ async def confirm_settlement(
             table.id,
             kind=result.kind,
             ending_narrative=result.narrative,
+            card_growth_proposals=result.card_growth_proposals,
             now=now,
         )
         visible = await asyncio.to_thread(

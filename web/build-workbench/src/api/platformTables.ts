@@ -207,12 +207,21 @@ export type SettlementOption = {
   kind: "settled" | "aborted";
 };
 
+export type CardGrowthProposal = {
+  chapter: string;
+  sheetDelta: {
+    set: Record<string, unknown>;
+    remove: string[];
+  };
+};
+
 export type PendingSettlementDecision = {
   tableId: string;
   decisionId: string;
   kind: null;
   narrative: null;
   options: SettlementOption[];
+  cardGrowthProposals: Record<string, CardGrowthProposal>;
   expiresAt: string;
 };
 
@@ -258,6 +267,7 @@ export type SettlementAction = {
   kind: "settled" | "aborted" | null;
   narrative: string | null;
   options: SettlementOption[];
+  cardGrowthProposals: Record<string, CardGrowthProposal>;
   expiresAt: string | null;
   settlement: TableSettlement | null;
 };

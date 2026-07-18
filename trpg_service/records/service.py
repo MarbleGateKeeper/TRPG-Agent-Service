@@ -247,6 +247,7 @@ class RecordsService:
                         "sheet": card.sheet,
                         "ruleVersionRef": card.rule_version_ref,
                         "retired": card.retired,
+                        "experienceChapters": card.experience_chapters,
                         "nodes": [self._card_node_payload(node) for node in nodes],
                     }
                 )
@@ -371,6 +372,7 @@ class RecordsService:
                         "sheet": card.sheet,
                         "forkedFrom": card.forked_from,
                         "readOnly": True,
+                        "experienceChapters": card.experience_chapters,
                         "chapters": [
                             {
                                 "nodeId": node.id,
