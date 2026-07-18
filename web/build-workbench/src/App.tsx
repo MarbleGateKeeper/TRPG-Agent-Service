@@ -1,4 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Link,
+  Outlet,
+  RouterProvider,
+  createBrowserRouter,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+} from "react-router-dom";
 import { platformAuth, type PlatformAccount } from "./api/platformAuth";
 import { archiveAndCreateWorkbench } from "./api/sessions.ts";
 import ConversationPane from "./components/chat/ConversationPane";
@@ -22,48 +31,24 @@ import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
 import { pendingCounts } from "./state/pendingCounts.ts";
 import type { SourceAnchor, WorkbenchStatus, WorkbenchSession } from "./types";
+import { canAccessPlatformPage, parseAppRoute, routeInstanceKey, type AppRoute } from "./routing";
 
 const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired", "archived"]);
 
-function isPrivateWorkbenchRoute(pathname: string): boolean {
-  if (!pathname.startsWith("/build-workbench/")) {
-    return false;
-  }
-
-  const segment = pathname.slice("/build-workbench/".length).split("/")[0];
-  return Boolean(segment) && segment !== "api" && segment !== "assets";
-}
-
-function isPlatformRoute(pathname: string): boolean {
-  return pathname === "/platform" || pathname.startsWith("/platform/");
-}
-
-function decodedPathSegment(match: RegExpMatchArray | null): string | null {
-  if (!match?.[1]) {
-    return null;
-  }
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
-}
-
 export default function App() {
-  if (isPlatformRoute(window.location.pathname)) {
-    return <PlatformRoute />;
-  }
-  if (!isPrivateWorkbenchRoute(window.location.pathname)) {
-    return <HomePage />;
-  }
-
-  return <WorkbenchRoute />;
+  return <RouterProvider router={router} />;
 }
 
 type PlatformAuthState =
   | { status: "loading"; account: null }
   | { status: "unauthenticated"; account: null }
   | { status: "authenticated"; account: PlatformAccount };
+
+type PlatformRouteContext = {
+  account: PlatformAccount;
+  accountChanged: (account: PlatformAccount) => void;
+  loggedOut: () => void;
+};
 
 function PlatformRoute() {
   const copy = workbenchCopy.platform;
@@ -99,64 +84,168 @@ function PlatformRoute() {
       />
     );
   }
-  const loggedOut = () => setAuth({ status: "unauthenticated", account: null });
-  const seriesMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)$/);
-  const seriesId = decodedPathSegment(seriesMatch);
-  const seriesManageMatch = window.location.pathname.match(/^\/platform\/series\/([^/]+)\/manage$/);
-  const seriesManageId = decodedPathSegment(seriesManageMatch);
-  const tableRecordMatch = window.location.pathname.match(/^\/platform\/tables\/([^/]+)\/record$/);
-  const tableRecordId = decodedPathSegment(tableRecordMatch);
-  const authorScenarioMatch = window.location.pathname.match(/^\/platform\/author\/scenarios\/([^/]+)\/records$/);
-  const authorScenarioId = decodedPathSegment(authorScenarioMatch);
-  const tablesMatch = window.location.pathname.match(/^\/platform\/tables(?:\/([^/]+))?$/);
-  const tableId = decodedPathSegment(tablesMatch);
-  const showPersonalRecord = window.location.pathname === "/platform/record";
-  const showWorks = auth.account.canCreate && window.location.pathname.startsWith("/platform/works");
-  const showSeries = seriesId !== null;
-  const showSeriesManage = auth.account.canCreate && seriesManageId !== null;
-  const showTables = tablesMatch !== null;
-  const showCards = window.location.pathname === "/platform/cards";
+  return <AuthenticatedPlatformRoute account={auth.account} setAuth={setAuth} />;
+}
+
+function AuthenticatedPlatformRoute({
+  account,
+  setAuth,
+}: {
+  account: PlatformAccount;
+  setAuth: (auth: PlatformAuthState) => void;
+}) {
+  const copy = workbenchCopy.platform;
+  const location = useLocation();
+  const route = parseAppRoute(location.pathname);
+  const accountChanged = useCallback(
+    (nextAccount: PlatformAccount) => setAuth({ status: "authenticated", account: nextAccount }),
+    [setAuth],
+  );
+  const loggedOut = useCallback(
+    () => setAuth({ status: "unauthenticated", account: null }),
+    [setAuth],
+  );
+  const showSeries = route.kind === "platform"
+    && (route.page === "series" || route.page === "series-manage");
+  const context: PlatformRouteContext = { account, accountChanged, loggedOut };
+
   return (
     <div className="platform-shell">
       <nav aria-label={copy.nav.label} className="platform-nav">
-        <a href="/platform">{copy.nav.account}</a>
-        <a href="/platform/tables">{copy.nav.tables}</a>
-        <a href="/platform/cards">{copy.nav.cards}</a>
-        <a href="/platform/record">{copy.nav.records}</a>
-        {auth.account.canCreate ? <a href="/platform/works">{copy.nav.works}</a> : null}
-        {showSeries || showSeriesManage ? <a href={window.location.pathname}>{copy.nav.series}</a> : null}
+        <Link to="/platform">{copy.nav.account}</Link>
+        <Link to="/platform/tables">{copy.nav.tables}</Link>
+        <Link to="/platform/cards">{copy.nav.cards}</Link>
+        <Link to="/platform/record">{copy.nav.records}</Link>
+        {account.canCreate ? <Link to="/platform/works">{copy.nav.works}</Link> : null}
+        {showSeries ? <Link to={location.pathname}>{copy.nav.series}</Link> : null}
       </nav>
-      {showPersonalRecord ? (
-        <PersonalRecordPage onLoggedOut={loggedOut} />
-      ) : tableRecordId ? (
-        <TableRecordPage tableId={tableRecordId} onLoggedOut={loggedOut} />
-      ) : authorScenarioId ? (
-        <AuthorRecordsPage scenarioId={authorScenarioId} onLoggedOut={loggedOut} />
-      ) : showCards ? (
-        <CardLibraryPage onLoggedOut={loggedOut} />
-      ) : showTables ? (
-        <TablesPage tableId={tableId} onLoggedOut={loggedOut} />
-      ) : showSeries ? (
-        <SeriesHomePage seriesId={seriesId} onLoggedOut={loggedOut} />
-      ) : showSeriesManage ? (
-        <div className="platform-series-detail">
-          <CanonTreePage seriesId={seriesManageId} onLoggedOut={loggedOut} />
-          <AchievementsPage seriesId={seriesManageId} onLoggedOut={loggedOut} />
-        </div>
-      ) : showWorks ? (
-        <WorksPage onLoggedOut={loggedOut} />
-      ) : (
-        <AccountPage
-          account={auth.account}
-          onAccountChange={(account) => setAuth({ status: "authenticated", account })}
-          onLoggedOut={loggedOut}
-        />
-      )}
+      <Outlet context={context} />
     </div>
   );
 }
 
+function usePlatformRouteContext(): PlatformRouteContext {
+  return useOutletContext<PlatformRouteContext>();
+}
+
+function useCurrentPlatformRoute(): Extract<AppRoute, { kind: "platform" }> {
+  const route = parseAppRoute(useLocation().pathname);
+  return route.kind === "platform" ? route : { kind: "platform", page: "account" };
+}
+
+function PlatformAccountRoute() {
+  const { account, accountChanged, loggedOut } = usePlatformRouteContext();
+  return (
+    <AccountPage
+      account={account}
+      onAccountChange={accountChanged}
+      onLoggedOut={loggedOut}
+    />
+  );
+}
+
+function PlatformWorksRoute() {
+  const { account, loggedOut } = usePlatformRouteContext();
+  if (!canAccessPlatformPage("works", account.canCreate)) {
+    return <PlatformAccountRoute />;
+  }
+  return <WorksPage onLoggedOut={loggedOut} />;
+}
+
+function PlatformTablesRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  const route = useCurrentPlatformRoute();
+  if (route.page !== "tables") {
+    return <PlatformAccountRoute />;
+  }
+  return <TablesPage key={routeInstanceKey(route)} tableId={route.tableId} onLoggedOut={loggedOut} />;
+}
+
+function PlatformTableRecordRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  const route = useCurrentPlatformRoute();
+  if (route.page !== "table-record") {
+    return <PlatformAccountRoute />;
+  }
+  return <TableRecordPage key={routeInstanceKey(route)} tableId={route.tableId} onLoggedOut={loggedOut} />;
+}
+
+function PlatformSeriesRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  const route = useCurrentPlatformRoute();
+  if (route.page !== "series") {
+    return <PlatformAccountRoute />;
+  }
+  return <SeriesHomePage key={routeInstanceKey(route)} seriesId={route.seriesId} onLoggedOut={loggedOut} />;
+}
+
+function PlatformSeriesManageRoute() {
+  const { account, loggedOut } = usePlatformRouteContext();
+  const route = useCurrentPlatformRoute();
+  if (route.page !== "series-manage" || !canAccessPlatformPage(route.page, account.canCreate)) {
+    return <PlatformAccountRoute />;
+  }
+  return (
+    <div className="platform-series-detail" key={routeInstanceKey(route)}>
+      <CanonTreePage seriesId={route.seriesId} onLoggedOut={loggedOut} />
+      <AchievementsPage seriesId={route.seriesId} onLoggedOut={loggedOut} />
+    </div>
+  );
+}
+
+function PlatformCardsRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  return <CardLibraryPage onLoggedOut={loggedOut} />;
+}
+
+function PlatformPersonalRecordRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  return <PersonalRecordPage onLoggedOut={loggedOut} />;
+}
+
+function PlatformAuthorRecordsRoute() {
+  const { loggedOut } = usePlatformRouteContext();
+  const route = useCurrentPlatformRoute();
+  if (route.page !== "author-records") {
+    return <PlatformAccountRoute />;
+  }
+  return <AuthorRecordsPage key={routeInstanceKey(route)} scenarioId={route.scenarioId} onLoggedOut={loggedOut} />;
+}
+
+function WorkbenchRouteBoundary() {
+  const route = parseAppRoute(useLocation().pathname);
+  if (route.kind !== "workbench") {
+    return <HomePage />;
+  }
+  const { sessionId } = route;
+  return <WorkbenchRoute key={sessionId} />;
+}
+
+const router = createBrowserRouter([
+  { path: "/", element: <HomePage /> },
+  {
+    path: "/platform",
+    element: <PlatformRoute />,
+    children: [
+      { index: true, element: <PlatformAccountRoute /> },
+      { path: "works", element: <PlatformWorksRoute /> },
+      { path: "tables", element: <PlatformTablesRoute /> },
+      { path: "tables/:tableId", element: <PlatformTablesRoute /> },
+      { path: "tables/:tableId/record", element: <PlatformTableRecordRoute /> },
+      { path: "series/:seriesId", element: <PlatformSeriesRoute /> },
+      { path: "series/:seriesId/manage", element: <PlatformSeriesManageRoute /> },
+      { path: "cards", element: <PlatformCardsRoute /> },
+      { path: "record", element: <PlatformPersonalRecordRoute /> },
+      { path: "author/scenarios/:scenarioId/records", element: <PlatformAuthorRecordsRoute /> },
+      { path: "*", element: <PlatformAccountRoute /> },
+    ],
+  },
+  { path: "/build-workbench/:sessionId", element: <WorkbenchRouteBoundary /> },
+  { path: "*", element: <HomePage /> },
+]);
+
 function WorkbenchRoute() {
+  const navigate = useNavigate();
   const workbench = useWorkbench();
   const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
   const [jumpTarget, setJumpTarget] = useState("");
@@ -173,7 +262,7 @@ function WorkbenchRoute() {
     setRestartBusy(true);
     try {
       const { session } = await archiveAndCreateWorkbench();
-      window.location.href = `/build-workbench/${encodeURIComponent(session.stageSessionId)}`;
+      navigate(`/build-workbench/${encodeURIComponent(session.stageSessionId)}`);
     } catch (error) {
       setRestartBusy(false);
       window.alert(

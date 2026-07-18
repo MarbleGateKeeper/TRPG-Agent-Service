@@ -60,7 +60,9 @@ test("AccountPage treats lost sessions as logged out instead of surfacing form e
 });
 
 test("App routes platform paths through the platform auth surface", () => {
-  assert.match(appSource, /pathname === "\/platform" \|\| pathname\.startsWith\("\/platform\/"\)/);
+  assert.match(appSource, /createBrowserRouter/);
+  assert.match(appSource, /path:\s*"\/platform"/);
+  assert.match(appSource, /<Outlet/);
   assert.match(appSource, /<LoginPage/);
   assert.match(appSource, /<AccountPage/);
   assert.match(appSource, /platformAuth\.me/);

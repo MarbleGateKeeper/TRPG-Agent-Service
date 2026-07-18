@@ -1,5 +1,6 @@
 import { Award, BookOpenText, Eye, RotateCcw, ShieldCheck, UsersRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import {
   platformRecords,
@@ -176,7 +177,7 @@ export default function TableRecordPage({ tableId, onLoggedOut }: TableRecordPag
               <article key={achievement.id}><strong>{achievement.name}</strong><p>{achievement.condition}</p></article>
             )) : <p>{copy.noAchievements}</p>}
           </div>
-          {record.reopenHref ? <a className="platform-secondary-button" href={record.reopenHref}><RotateCcw aria-hidden="true" size={16} />{copy.reopenTable}</a> : null}
+          {record.reopenHref ? <Link className="platform-secondary-button" to={record.reopenHref}><RotateCcw aria-hidden="true" size={16} />{copy.reopenTable}</Link> : null}
         </section>
       </div>
     </main>

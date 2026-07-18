@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Archive, ArrowDown, Check, Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 
 import {
   platformAuthor,
@@ -129,6 +130,7 @@ function VersionList({ versions }: { versions: EntityVersion[] }) {
 
 export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   const copy = workbenchCopy.platform.works;
+  const navigate = useNavigate();
   const [data, setData] = useState<AuthorWorks | null>(null);
   const [proposals, setProposals] = useState<EvolutionProposal[]>([]);
   const [busy, setBusy] = useState(false);
@@ -226,7 +228,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     setBusy(true);
     try {
       const opened = await platformAuthor.openWorkbenchSession(target);
-      window.location.href = opened.workbenchUrl;
+      navigate(opened.workbenchUrl);
     } catch (cause) {
       if (sessionLost(cause)) {
         onLoggedOut();
@@ -370,12 +372,12 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                 onGrant={grantSubject}
                 onRevoke={revokeSubject}
               />
-              <a className="platform-secondary-button" href={`/platform/series/${encodeURIComponent(series.id)}`}>
+              <Link className="platform-secondary-button" to={`/platform/series/${encodeURIComponent(series.id)}`}>
                 {workbenchCopy.platform.records.seriesHome}
-              </a>
-              <a className="platform-secondary-button" href={`/platform/series/${encodeURIComponent(series.id)}/manage`}>
+              </Link>
+              <Link className="platform-secondary-button" to={`/platform/series/${encodeURIComponent(series.id)}/manage`}>
                 {copy.seriesDetails}
-              </a>
+              </Link>
             </article>
           )) : <p>{copy.noSeries}</p>}
         </section>
@@ -405,9 +407,9 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                 onGrant={grantSubject}
                 onRevoke={revokeSubject}
               />
-              <a className="platform-secondary-button" href={`/platform/author/scenarios/${encodeURIComponent(scenario.id)}/records`}>
+              <Link className="platform-secondary-button" to={`/platform/author/scenarios/${encodeURIComponent(scenario.id)}/records`}>
                 {workbenchCopy.platform.records.authorRecords}
-              </a>
+              </Link>
               <button
                 className="platform-primary-button"
                 disabled={busy}

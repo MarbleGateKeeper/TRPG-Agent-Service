@@ -82,8 +82,8 @@ test("App routes all records hall pages without creator-gating the series home",
     assert.match(appSource, new RegExp(`<${component}`));
   }
   assert.match(appSource, /\/platform\/record/);
-  assert.match(appSource, /tableRecordMatch/);
-  assert.match(appSource, /authorScenarioMatch/);
+  assert.match(appSource, /tables\/:tableId\/record/);
+  assert.match(appSource, /author\/scenarios\/:scenarioId\/records/);
   assert.doesNotMatch(appSource, /account\.canCreate\s*&&\s*seriesId !== null/);
 });
 

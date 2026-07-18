@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, DoorOpen, GitFork, Save, Send, Sparkles, UserRoundCheck, X } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import {
   platformTables,
@@ -519,8 +520,8 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       </header>
       {error ? <p className="platform-error" role="alert">{error}</p> : null}
       <div className="platform-table-grid">
-        <section className="platform-table-card"><h2>{copy.invitationsTitle}</h2>{mine?.invitations.length ? mine.invitations.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</a>) : <p>{copy.noInvitations}</p>}</section>
-        <section className="platform-table-card"><h2>{copy.hostedTitle}</h2>{mine?.hostedTables.length ? mine.hostedTables.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</a>) : <p>{copy.noHosted}</p>}</section>
+        <section className="platform-table-card"><h2>{copy.invitationsTitle}</h2>{mine?.invitations.length ? mine.invitations.map((table) => <Link key={table.id} to={`/platform/tables/${encodeURIComponent(table.id)}`}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</Link>) : <p>{copy.noInvitations}</p>}</section>
+        <section className="platform-table-card"><h2>{copy.hostedTitle}</h2>{mine?.hostedTables.length ? mine.hostedTables.map((table) => <Link key={table.id} to={`/platform/tables/${encodeURIComponent(table.id)}`}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</Link>) : <p>{copy.noHosted}</p>}</section>
       </div>
     </section>
   );

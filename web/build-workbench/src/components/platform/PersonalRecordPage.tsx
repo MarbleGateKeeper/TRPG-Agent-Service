@@ -1,5 +1,6 @@
 import { Award, GitBranch, KeyRound, ScrollText, UserRound } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { platformRecords, type PersonalRecord } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
@@ -68,7 +69,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
       <header className="platform-records-hero">
         <UserRound aria-hidden="true" size={30} />
         <div><p>{copy.personalRecord}</p><h1>{copy.myChronicle}</h1><span>{copy.personalRecordBody}</span></div>
-        <a className="platform-secondary-button" href={record.changePasswordHref}><KeyRound aria-hidden="true" size={16} />{copy.changePassword}</a>
+        <Link className="platform-secondary-button" to={record.changePasswordHref}><KeyRound aria-hidden="true" size={16} />{copy.changePassword}</Link>
       </header>
       <section className="platform-records-panel">
         <header><GitBranch aria-hidden="true" size={20} /><h2>{copy.cardMemorialTrees}</h2></header>
@@ -88,7 +89,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
                     <li className={terminalClass} key={node.id} style={{ marginInlineStart: `${Math.min(depth, 8) * 1.25}rem` }}>
                       <strong>{copy.cardNodeKind(node.kind)}</strong>
                       {node.experience.length ? <pre>{JSON.stringify(node.experience, null, 2)}</pre> : <small>{copy.noExperience}</small>}
-                      {node.sourceTableId ? <a href={`/platform/tables/${encodeURIComponent(node.sourceTableId)}/record`}>{copy.openSourceTable}</a> : null}
+                      {node.sourceTableId ? <Link to={`/platform/tables/${encodeURIComponent(node.sourceTableId)}/record`}>{copy.openSourceTable}</Link> : null}
                     </li>
                   );
                 })}
@@ -105,7 +106,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
               <article key={table.id}>
                 <strong>{table.scenarioName || copy.unknownScenario}</strong>
                 <span className="platform-status-badge">{copy.tableStatus(table.status)}</span>
-                <a href={table.recordHref}>{copy.openTableRecord}</a>
+                <Link to={table.recordHref}>{copy.openTableRecord}</Link>
               </article>
             )) : <p>{copy.noTables}</p>}
           </div>

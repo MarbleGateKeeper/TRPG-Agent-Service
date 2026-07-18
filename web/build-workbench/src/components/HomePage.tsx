@@ -1,4 +1,5 @@
 import { Archive, Download, FileText, Lock, MessageSquareText, PackageCheck, Send, Upload } from "lucide-react";
+import { Link } from "react-router-dom";
 import { workbenchCopy } from "../copy";
 
 const botIcons = [Send, Lock, Download];
@@ -11,10 +12,10 @@ export default function HomePage() {
     <main className="home-page">
       <section className="home-hero" aria-labelledby="home-title">
         <nav className="home-nav" aria-label="公开导航">
-          <a className="home-brand" href="/">
+          <Link className="home-brand" to="/">
             <FileText aria-hidden="true" size={18} />
             <span>{home.title}</span>
-          </a>
+          </Link>
           <span className="home-entry-lock">
             <Lock aria-hidden="true" size={16} />
             {home.entryTitle}

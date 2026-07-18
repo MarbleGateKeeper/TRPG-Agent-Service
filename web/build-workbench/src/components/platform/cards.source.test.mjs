@@ -38,10 +38,10 @@ function tsxFiles(directory) {
 
 test("App exposes the authenticated card library route and navigation unconditionally", () => {
   assert.match(appSource, /import CardLibraryPage from "\.\/components\/platform\/CardLibraryPage"/);
-  assert.match(appSource, /const showCards = window\.location\.pathname === "\/platform\/cards"/);
-  assert.match(appSource, /showCards \? \(\s*<CardLibraryPage onLoggedOut=\{loggedOut\} \/>/);
+  assert.match(appSource, /path:\s*"cards",\s*element:\s*<PlatformCardsRoute \/>/);
+  assert.match(appSource, /return <CardLibraryPage onLoggedOut=\{loggedOut\} \/>/);
 
-  const cardNavigation = appSource.match(/<a href="\/platform\/cards">\{copy\.nav\.cards\}<\/a>/)?.[0] ?? "";
+  const cardNavigation = appSource.match(/<Link to="\/platform\/cards">\{copy\.nav\.cards\}<\/Link>/)?.[0] ?? "";
   assert.ok(cardNavigation, "card navigation must exist");
   assert.doesNotMatch(cardNavigation, /canCreate|tableId|table/);
   assert.match(copySource, /nav:\s*\{[\s\S]*cards:/);

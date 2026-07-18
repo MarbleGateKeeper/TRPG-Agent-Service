@@ -6,6 +6,7 @@ const canonSource = readFileSync(new URL("./CanonTreePage.tsx", import.meta.url)
 const achievementsSource = readFileSync(new URL("./AchievementsPage.tsx", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+const routingSource = readFileSync(new URL("../../routing.ts", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
@@ -56,8 +57,9 @@ test("platform author client and App route the series detail surface", () => {
   }
   assert.match(appSource, /<CanonTreePage/);
   assert.match(appSource, /<AchievementsPage/);
-  assert.match(appSource, /seriesMatch/);
-  assert.match(appSource, /decodeURIComponent/);
+  assert.match(appSource, /path:\s*"series\/:seriesId\/manage"/);
+  assert.match(appSource, /canAccessPlatformPage\(route\.page, account\.canCreate\)/);
+  assert.match(routingSource, /decodeURIComponent/);
   assert.doesNotMatch(appSource, HARDCODED_CJK);
 });
 

@@ -1,5 +1,6 @@
 import { BookOpen, Clock3, Crown, ScrollText } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { platformRecords, type SeriesHome } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
@@ -76,7 +77,7 @@ export default function SeriesHomePage({ seriesId, onLoggedOut }: SeriesHomePage
                 <strong>{item.title}</strong>
                 <p>{item.summary || copy.noSummary}</p>
                 {item.adoptedProposal ? <small>{copy.adoptedEvolution(item.adoptedProposal.channel)}</small> : null}
-                {item.sourceTableHref ? <a href={item.sourceTableHref}>{copy.openSourceTable}</a> : null}
+                {item.sourceTableHref ? <Link to={item.sourceTableHref}>{copy.openSourceTable}</Link> : null}
               </li>
             )) : <li>{copy.noTimeline}</li>}
           </ol>
@@ -89,7 +90,7 @@ export default function SeriesHomePage({ seriesId, onLoggedOut }: SeriesHomePage
                 <strong>{item.scenarioName}</strong>
                 <span className="platform-status-badge">{copy.tableStatus(item.status)}</span>
                 <small>{copy.recordedAt(item.createdAt)}</small>
-                <a href={item.recordHref}>{copy.openTableRecord}</a>
+                <Link to={item.recordHref}>{copy.openTableRecord}</Link>
               </article>
             )) : <p>{copy.noTables}</p>}
           </div>

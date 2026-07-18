@@ -1,5 +1,6 @@
 import { BookMarked, Search, ShieldCheck, UsersRound } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 
 import {
   platformRecords,
@@ -71,7 +72,7 @@ export default function AuthorRecordsPage({ scenarioId, onLoggedOut }: AuthorRec
       <header className="platform-records-hero">
         <BookMarked aria-hidden="true" size={30} />
         <div><p>{copy.authorRecords}</p><h1>{data.scenario.name}</h1><span>{copy.authorRecordsBody}</span></div>
-        <a className="platform-secondary-button" href={data.proposalQueueHref}>{copy.proposalQueue}</a>
+        <Link className="platform-secondary-button" to={data.proposalQueueHref}>{copy.proposalQueue}</Link>
       </header>
       {error ? <p className="platform-error" role="alert">{copy.actionFailed}</p> : null}
       <section className="platform-records-panel">
