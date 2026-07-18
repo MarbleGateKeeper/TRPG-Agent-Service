@@ -1898,7 +1898,7 @@ def test_seal_scenario_bundle_keeps_lobby_spoiler_safe_player_setup_separate(tmp
     assert player_setup["playerSetup"]["privateSpoiler"] == (
         "The dragon is already awake."
     )
-    assert player_setup["playerSetup"]["secretObjective"] == "Hide the wyrm key."
+    assert "secretObjective" not in json.dumps(player_setup, ensure_ascii=False)
 
 
 def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
@@ -4434,6 +4434,16 @@ def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
                     "kind": "pregen",
                     "pregenRef": "pc.courier",
                     "secretObjective": {"goal": "NEVER_PROJECT_THIS_SECRET"},
+                    "characterCreation": {
+                        "template": {
+                            "role": "courier",
+                            "private": {
+                                "secretObjective": {
+                                    "goal": "NEVER_PROJECT_NESTED_SECRET"
+                                }
+                            },
+                        }
+                    },
                 }
             ]
         },
@@ -4480,9 +4490,10 @@ def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
             },
         }
     }
-    serialized = json.dumps(setup)
+    serialized = json.dumps({"lobby": lobby, "playerSetup": setup})
     for forbidden in (
         "NEVER_PROJECT_THIS_SECRET",
+        "NEVER_PROJECT_NESTED_SECRET",
         "NEVER_PROJECT_SOURCE_EVIDENCE",
         "NEVER_PROJECT_TEXTURE",
     ):

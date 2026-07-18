@@ -14,6 +14,10 @@ def _sha256(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
 
 
+def _text_sha256(path: Path) -> str:
+    return sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+
 def test_vendored_engine_and_schema_resources_match_source_bytes():
     expected = {
         "engine/__init__.py": "8f78399dc29fea6e80dc74c7c0e0fb9003e34a1aad4573d9e9f53ff4c840c3ca",
@@ -50,14 +54,14 @@ def test_stage_profiles_default_to_vendored_resources():
     assert run is not None
     assert run.path == "skills/run-world/SKILL.md"
     assert run.sha256 == "7ce80f7a6e8b285c78e126fce9400a2b3eaf72a666faa24f3ed21479ec9f3905"
-    assert _sha256(
+    assert _text_sha256(
         SERVICE_ROOT
         / "stage_sessions/profile_resources/skills/build-world/SKILL.md"
-    ) == "6b39ec3da0c53396727258295b4b66b4f49b55537d8dd1bd4e16db46ff6804e8"
-    assert _sha256(
+    ) == build.sha256
+    assert _text_sha256(
         SERVICE_ROOT
         / "stage_sessions/profile_resources/skills/run-world/SKILL.md"
-    ) == "449047766520fd9f622ba0243fca2d170d58411e2f2d4626d61e60e9903c7d48"
+    ) == run.sha256
     assert len(provider.reference_index("build-world")) == 29
     assert len(provider.reference_index("run-world")) == 6
 

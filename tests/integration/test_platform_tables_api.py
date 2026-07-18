@@ -250,6 +250,22 @@ def test_web_open_options_require_historical_group_membership_and_scope_targeted
         "maxPlayers",
     }
 
+    invited_options = setup["player_client"].get("/platform/api/tables/open-options")
+    assert invited_options.status_code == 200
+    assert invited_options.json() == {"groups": []}
+    invited_denied = setup["player_client"].post(
+        "/platform/api/tables/open",
+        json={"groupId": "81001", "shareCode": scenario.share_code},
+    )
+    assert invited_denied.status_code == 403
+    assert invited_denied.json() == {"detail": "group_membership_unproven"}
+
+    app.state.table_service.respond(
+        setup["player"].id,
+        setup["table"].id,
+        accept=True,
+        now=NOW + timedelta(minutes=1),
+    )
     player_options = setup["player_client"].get("/platform/api/tables/open-options")
     assert player_options.status_code == 200
     assert [item["groupId"] for item in player_options.json()["groups"]] == ["81001"]
@@ -266,6 +282,45 @@ def test_web_open_options_require_historical_group_membership_and_scope_targeted
     )
     assert denied.status_code == 403
     assert denied.json() == {"detail": "group_membership_unproven"}
+
+    declined, declined_password = _provision(app, "82005")
+    app.state.table_service.invite(
+        host.id,
+        setup["table"].id,
+        declined.qq_user_id,
+        now=NOW + timedelta(minutes=2),
+    )
+    app.state.table_service.respond(
+        declined.id,
+        setup["table"].id,
+        accept=False,
+        now=NOW + timedelta(minutes=3),
+    )
+    removed, removed_password = _provision(app, "82006")
+    removed_invitation = app.state.table_service.invite(
+        host.id,
+        setup["table"].id,
+        removed.qq_user_id,
+        now=NOW + timedelta(minutes=4),
+    )
+    app.state.table_service.remove_seat(
+        host.id,
+        setup["table"].id,
+        removed_invitation.seat.id,
+        now=NOW + timedelta(minutes=5),
+    )
+    for account, password in (
+        (declined, declined_password),
+        (removed, removed_password),
+    ):
+        client = _login(app, account.qq_user_id, password)
+        assert client.get("/platform/api/tables/open-options").json() == {"groups": []}
+        response = client.post(
+            "/platform/api/tables/open",
+            json={"groupId": "81001", "shareCode": scenario.share_code},
+        )
+        assert response.status_code == 403
+        assert response.json() == {"detail": "group_membership_unproven"}
 
 
 def test_web_open_table_pins_latest_and_matches_existing_table_surfaces(tmp_path):
@@ -2708,6 +2763,11 @@ def _persist_casting_options(setup):
                         "template": {
                             "role": "scholar",
                             "stats": {"insight": 3},
+                            "private": {
+                                "secretObjective": {
+                                    "goal": "ARCHETYPE_TEMPLATE_SECRET_CANARY"
+                                }
+                            },
                         },
                     },
                 },
@@ -2732,6 +2792,9 @@ def _persist_casting_options(setup):
                     "name": "Mara Vale",
                     "stats": {"resolve": 4},
                     "tags": ["courier"],
+                    "private": {
+                        "secretObjective": {"goal": "PREGEN_SHEET_SECRET_CANARY"}
+                    },
                 },
             }
         },
@@ -2766,7 +2829,13 @@ def test_pregen_casting_creates_independent_owned_cards_and_created_roots(tmp_pa
         "archetype",
         "self-build",
     }
-    assert "SECRET_OBJECTIVE_FORBIDDEN_CANARY" not in json.dumps(lobby.json())
+    serialized_lobby = json.dumps(lobby.json())
+    for canary in (
+        "SECRET_OBJECTIVE_FORBIDDEN_CANARY",
+        "ARCHETYPE_TEMPLATE_SECRET_CANARY",
+        "PREGEN_SHEET_SECRET_CANARY",
+    ):
+        assert canary not in serialized_lobby
 
     first_cast = setup["player_client"].post(
         f"/platform/api/tables/{table.id}/cast",
@@ -2788,6 +2857,7 @@ def test_pregen_casting_creates_independent_owned_cards_and_created_roots(tmp_pa
         assert card.owner_account_id == account.id
         assert card.series_id == setup["series"].id
         assert card.sheet["stats"] == {"resolve": 4}
+        assert "PREGEN_SHEET_SECRET_CANARY" not in json.dumps(card.sheet)
         assert card.sheet["trpgProvenance"] == {
             "kind": "scenario-pregen",
             "scenarioVersionId": table.scenario_version_id,

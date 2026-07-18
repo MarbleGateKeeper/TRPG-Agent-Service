@@ -705,7 +705,7 @@ def scenario_lobby(scenario: dict, fallback_id: str) -> dict:
     world_facts = _compact_world_facts(scenario.get("localCanon") or {})
     if world_facts:
         lobby["worldFacts"] = world_facts
-    return lobby
+    return _strip_secret_objectives(lobby)
 
 
 def scenario_player_setup(scenario: dict) -> dict:
@@ -730,17 +730,29 @@ def scenario_player_setup(scenario: dict) -> dict:
 
 
 def _safe_player_setup(value: Any) -> Any:
-    if not isinstance(value, dict):
-        return deepcopy(value)
-    projected = deepcopy(value)
-    options = projected.get("castingOptions")
-    if isinstance(options, list):
-        projected["castingOptions"] = [
-            {key: nested for key, nested in option.items() if key != "secretObjective"}
-            for option in options
-            if isinstance(option, dict)
-        ]
-    return projected
+    return _strip_secret_objectives(value)
+
+
+def _strip_secret_objectives(value: Any) -> Any:
+    if isinstance(value, dict):
+        projected = {}
+        for key, nested in value.items():
+            if key == "secretObjective":
+                continue
+            cleaned = _strip_secret_objectives(nested)
+            if isinstance(nested, (dict, list)) and nested and not cleaned:
+                continue
+            projected[key] = cleaned
+        return projected
+    if isinstance(value, list):
+        projected = []
+        for nested in value:
+            cleaned = _strip_secret_objectives(nested)
+            if isinstance(nested, (dict, list)) and nested and not cleaned:
+                continue
+            projected.append(cleaned)
+        return projected
+    return deepcopy(value)
 
 
 def _safe_pregen_characters(scenario: dict) -> dict[str, dict]:

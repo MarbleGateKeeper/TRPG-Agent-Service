@@ -5,6 +5,7 @@ import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.
 
 const tablesSource = readFileSync(new URL("./TablesPage.tsx", import.meta.url), "utf8");
 const consoleSource = readFileSync(new URL("./TableConsolePage.tsx", import.meta.url), "utf8");
+const lobbyReadingSource = readFileSync(new URL("./lobbyReadingModel.ts", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
@@ -183,6 +184,10 @@ test("reopened-table invites offer the snapshot/current card choice", () => {
 test("table lobby is membership-scoped, structured, and copy-driven", () => {
   assert.match(apiSource, /export function lobby\(/);
   assert.match(tablesSource, /platformTables\.lobby\(tableId\)/);
+  assert.match(tablesSource, /import \{ lobbyReadingEntries \}/);
+  assert.match(tablesSource, /lobbyReadingEntries\(tableLobby\)/);
+  assert.match(lobbyReadingSource, /CASTING_CARRIER_KEYS/);
+  assert.match(lobbyReadingSource, /readingPayload\.playerSetup/);
   assert.match(tablesSource, /<DetailView[^>]*value=\{entry\.payload\}/);
   assert.match(tablesSource, /copy\.lobbyUnavailable/);
   assert.match(copySource, /lobbyTitle:/);
@@ -196,9 +201,12 @@ test("casting panel covers pregen confirmation, archetype prefills, and self bui
   assert.match(tablesSource, /tableLobby\.castingOptions/);
   assert.match(tablesSource, /platformTables\.castPregen/);
   assert.match(tablesSource, /<ConfirmDialog/);
+  assert.match(tablesSource, /pregenOpenerRef\.current = event\.currentTarget/);
+  assert.match(tablesSource, /value=\{option\.pregen\.sheet\}/);
   assert.match(tablesSource, /setCardSheet\(JSON\.stringify\(option\.template/);
   assert.match(copySource, /castingTitle:/);
   assert.match(copySource, /castingKindLabel:/);
+  assert.match(copySource, /pregenCardLabel:/);
   assert.match(copySource, /confirmPregenTitle:/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);
 });

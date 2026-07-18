@@ -16,6 +16,7 @@ import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 import ConfirmDialog from "../foundation/ConfirmDialog";
 import DetailView from "../foundation/DetailView";
+import { lobbyReadingEntries } from "./lobbyReadingModel";
 import { preparationCountdown } from "./preparationCountdownModel";
 import TableConsolePage from "./TableConsolePage";
 
@@ -440,6 +441,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const activePublicSeats = preparation?.publicSeats.filter((seat) => seat.inviteStatus === "invited" || seat.inviteStatus === "accepted") ?? [];
   const readyPublicSeats = activePublicSeats.filter((seat) => seat.inviteStatus === "accepted" && seat.ready).length;
   const countdown = preparation ? preparationCountdown(preparation.deadlineAt, now) : null;
+  const lobbyEntries = lobbyReadingEntries(tableLobby);
   const reopenAcceptControls = tableId && preparation && preparation.table.reopenedFrom ? (
       <>
         <p>{copy.reopenInviteNotice}</p>
@@ -478,7 +480,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
           <h2>{copy.lobbyTitle}</h2>
           {tableLobby.summary ? <p>{tableLobby.summary}</p> : null}
           {tableLobby.contentEntries.some((entry) => entry.document === "lobby") ? null : <p>{copy.lobbyUnavailable}</p>}
-          {tableLobby.contentEntries.length ? <div className="platform-lobby-entries">{tableLobby.contentEntries.map((entry) => (
+          {lobbyEntries.length ? <div className="platform-lobby-entries">{lobbyEntries.map((entry) => (
             <section key={`${entry.document}:${entry.documentKey}`}>
               <h3>{copy.lobbyEntryLabel(entry.document, entry.documentKey)}</h3>
               <DetailView label={copy.lobbyEntryLabel(entry.document, entry.documentKey)} value={entry.payload} />
@@ -498,7 +500,8 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
               </header>
               {option.descriptionSpoilerFree ? <p>{option.descriptionSpoilerFree}</p> : null}
               {option.hardRequirements ? <DetailView label={copy.castingRequirements} value={option.hardRequirements} /> : null}
-              {option.kind === "pregen" ? <button ref={pregenOpenerRef} className="platform-primary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted" || !option.pregen} onClick={() => setPendingPregen(option)} type="button"><UserRoundPlus aria-hidden="true" size={16} />{copy.choosePregen}</button> : null}
+              {option.kind === "pregen" && option.pregen ? <div className="platform-casting-card"><strong>{copy.pregenCardLabel(option.pregen.name)}</strong><DetailView label={copy.pregenCardLabel(option.pregen.name)} value={option.pregen.sheet} /></div> : null}
+              {option.kind === "pregen" ? <button className="platform-primary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted" || !option.pregen} onClick={(event) => { pregenOpenerRef.current = event.currentTarget; setPendingPregen(option); }} type="button"><UserRoundPlus aria-hidden="true" size={16} />{copy.choosePregen}</button> : null}
               {option.kind === "archetype" ? <button className="platform-secondary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted"} onClick={() => prefillArchetype(option)} type="button"><BookOpen aria-hidden="true" size={16} />{copy.prefillArchetype}</button> : null}
               {option.kind === "self-build" ? <button className="platform-secondary-button" disabled={busy || preparation.seat.inviteStatus !== "accepted"} onClick={chooseSelfBuild} type="button"><PenLine aria-hidden="true" size={16} />{copy.chooseSelfBuild}</button> : null}
             </section>)}

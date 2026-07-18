@@ -375,6 +375,11 @@
   color: var(--ink-soft);
   font-size: var(--fs-caption)
 }
+.platform-casting-card {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2)
+}
 .platform-casting-option button {
   justify-self: start
 }

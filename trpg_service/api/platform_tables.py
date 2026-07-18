@@ -396,13 +396,23 @@ def _bound_entry_payload(bound) -> Any:
 
 def _strip_secret_objectives(value: Any) -> Any:
     if isinstance(value, dict):
-        return {
-            key: _strip_secret_objectives(nested)
-            for key, nested in value.items()
-            if key != "secretObjective"
-        }
+        projected = {}
+        for key, nested in value.items():
+            if key == "secretObjective":
+                continue
+            cleaned = _strip_secret_objectives(nested)
+            if isinstance(nested, (dict, list)) and nested and not cleaned:
+                continue
+            projected[key] = cleaned
+        return projected
     if isinstance(value, list):
-        return [_strip_secret_objectives(item) for item in value]
+        projected = []
+        for nested in value:
+            cleaned = _strip_secret_objectives(nested)
+            if isinstance(nested, (dict, list)) and nested and not cleaned:
+                continue
+            projected.append(cleaned)
+        return projected
     return value
 
 
@@ -431,7 +441,7 @@ def _casting_options(entries) -> list[dict]:
     for bound in entries:
         if bound.binding.document != "player-setup":
             continue
-        payload = _bound_entry_payload(bound)
+        payload = _strip_secret_objectives(_bound_entry_payload(bound))
         key = bound.binding.document_key
         if key == "playerSetup" and isinstance(payload, dict):
             candidate = payload.get("castingOptions")
@@ -814,6 +824,8 @@ def _historical_group_ids(request: Request, account_id: str) -> set[str]:
         table.group_id for table in table_service.tables.list_by_host(account_id)
     }
     for seat in table_service.seats.list_by_player(account_id):
+        if seat.invite_status != "accepted" and seat.departed_at is None:
+            continue
         table = table_service.tables.get(seat.table_id)
         if table is not None:
             group_ids.add(table.group_id)

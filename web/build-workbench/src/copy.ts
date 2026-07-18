@@ -408,6 +408,7 @@ export const workbenchCopy = {
           "self-build": "自行创建",
         })[kind] ?? kind,
       castingRequirements: "创建要求",
+      pregenCardLabel: (name: string) => `预设卡面 · ${name}`,
       choosePregen: "选择此预设",
       prefillArchetype: "载入原型",
       chooseSelfBuild: "自行创建",
