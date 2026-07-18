@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -159,3 +160,21 @@ def test_restart_archives_only_the_current_entity_session(tmp_path):
     consumed = client.get("/build-workbench/api/session")
     assert consumed.status_code == 200
     assert consumed.json()["session"]["stageSessionId"] == restarted_id
+
+
+def test_open_workbench_session_rejects_targets_owned_by_another_author(tmp_path):
+    app = _app(tmp_path)
+    owner = _client(app, "77201")
+    intruder = _client(app, "77299")
+    scenario = _scenario(owner, "Foreign Target Scenario")
+
+    response = intruder.post(
+        "/platform/api/author/workbench-sessions",
+        json={"productType": "scenario", "entityId": scenario["id"]},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not_found"}
+    with session_scope(app.state.engine) as session:
+        leaked = session.scalars(select(StageSessionRecord.id)).all()
+    assert leaked == []

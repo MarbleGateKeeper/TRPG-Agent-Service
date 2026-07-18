@@ -614,3 +614,44 @@ def test_author_version_endpoints_reserve_artifact_links_for_import_flow(tmp_pat
     assert package_version.json() == {"detail": "artifact_id_import_only"}
     assert scenario_version.status_code == 400
     assert scenario_version.json() == {"detail": "artifact_id_import_only"}
+
+
+def test_version_parameter_patch_rejects_fields_outside_the_parameter_whitelist(
+    tmp_path,
+):
+    app = _app(tmp_path)
+    password = _provision(app, "32503")
+    client = TestClient(app)
+    _login(client, "32503", password)
+
+    package = client.post(
+        "/platform/api/author/content-packages",
+        json={"kind": "rule", "name": "Immutable Rules"},
+    ).json()
+    package_version = publish_content_package_fixture(app, package["id"], now=NOW)
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Immutable Scenario"},
+    ).json()
+    scenario_version = publish_scenario_fixture(app, scenario["id"], now=NOW)
+
+    package_response = client.patch(
+        f"/platform/api/author/content-packages/{package['id']}/versions/{package_version.id}",
+        json={"migrationNotes": "Attempted ride-along.", "artifactId": "art_forged"},
+    )
+    scenario_response = client.patch(
+        f"/platform/api/author/scenarios/{scenario['id']}/versions/{scenario_version.id}",
+        json={
+            "migrationNotes": "Attempted ride-along.",
+            "ruleStack": [package_version.id],
+        },
+    )
+
+    assert package_response.status_code == 422
+    assert scenario_response.status_code == 422
+    unchanged_package = app.state.content_package_store.get_version(package_version.id)
+    unchanged_scenario = app.state.scenario_store.get_version(scenario_version.id)
+    assert unchanged_package.migration_notes is None
+    assert unchanged_package.artifact_id is None
+    assert unchanged_scenario.migration_notes is None
+    assert unchanged_scenario.rule_stack == []
