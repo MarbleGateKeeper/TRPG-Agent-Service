@@ -327,6 +327,21 @@
   margin: 0;
   overflow-wrap: anywhere
 }
+.platform-lobby-entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--sp-3)
+}
+.platform-lobby-entries > section {
+  min-width: 0;
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3)
+}
+.platform-lobby-entries h3 {
+  margin: 0 0 var(--sp-2);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui)
+}
 .platform-table-card > a {
   color: var(--ink)
 }

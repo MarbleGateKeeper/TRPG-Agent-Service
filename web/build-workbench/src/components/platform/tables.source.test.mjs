@@ -179,3 +179,13 @@ test("reopened-table invites offer the snapshot/current card choice", () => {
     assert.match(copySource, new RegExp(`${key}: "`));
   }
 });
+
+test("table lobby is membership-scoped, structured, and copy-driven", () => {
+  assert.match(apiSource, /export function lobby\(/);
+  assert.match(tablesSource, /platformTables\.lobby\(tableId\)/);
+  assert.match(tablesSource, /<DetailView[^>]*value=\{entry\.payload\}/);
+  assert.match(tablesSource, /copy\.lobbyUnavailable/);
+  assert.match(copySource, /lobbyTitle:/);
+  assert.match(copySource, /lobbyUnavailable:/);
+  assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});

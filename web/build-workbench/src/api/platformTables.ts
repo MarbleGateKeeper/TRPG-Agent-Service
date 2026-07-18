@@ -121,6 +121,20 @@ export type TablePreparation = {
   workingCopy: WorkingCopy | null;
 };
 
+export type TableLobbyEntry = {
+  document: string;
+  documentKey: string;
+  documentRole: string | null;
+  payloadKind: "json" | "text" | "blob";
+  payload: unknown;
+};
+
+export type TableLobby = {
+  table: TableSummary;
+  summary: string | null;
+  contentEntries: TableLobbyEntry[];
+};
+
 export type TableConsole = {
   table: TableSummary;
   seats: TableSeat[];
@@ -286,6 +300,10 @@ export function mine(): Promise<MineTables> {
 
 export function preparation(tableId: string): Promise<TablePreparation> {
   return request<TablePreparation>(`/platform/api/tables/${encodeURIComponent(tableId)}/preparation`);
+}
+
+export function lobby(tableId: string): Promise<TableLobby> {
+  return request<TableLobby>(`/platform/api/tables/${encodeURIComponent(tableId)}/lobby`);
 }
 
 export function usableNodes(tableId: string): Promise<{ table: TableSummary; seat: TableSeat; nodes: CardNode[] }> {
@@ -461,6 +479,7 @@ export function revokeAchievement(
 export const platformTables = {
   mine,
   preparation,
+  lobby,
   usableNodes,
   enterWithNode,
   readWorkingCopy,

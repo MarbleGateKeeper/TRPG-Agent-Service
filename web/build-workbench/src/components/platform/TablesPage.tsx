@@ -7,10 +7,12 @@ import {
   type MineTables,
   type CardAssistMessage,
   type CardNode,
+  type TableLobby,
   type TablePreparation,
 } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import DetailView from "../foundation/DetailView";
 import TableConsolePage from "./TableConsolePage";
 
 type TablesPageProps = {
@@ -51,6 +53,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const copy = workbenchCopy.platform.tables;
   const [mine, setMine] = useState<MineTables | null>(null);
   const [preparation, setPreparation] = useState<TablePreparation | null>(null);
+  const [tableLobby, setTableLobby] = useState<TableLobby | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cardName, setCardName] = useState("");
@@ -79,6 +82,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   ].join(":");
   const adaptationContextKeyRef = useRef(adaptationContextKey);
   const migrationRequestRef = useRef(0);
+  const loadRequestRef = useRef(0);
   adaptationContextKeyRef.current = adaptationContextKey;
 
   function sessionLost(cause: unknown): boolean {
@@ -117,6 +121,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   }
 
   async function load() {
+    const requestId = ++loadRequestRef.current;
     try {
       const preparationRequest = tableId
         ? platformTables.preparation(tableId).catch((cause: unknown) => {
@@ -126,12 +131,23 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             throw cause;
           })
         : Promise.resolve(null);
-      const [nextMine, nextPreparation] = await Promise.all([
+      const lobbyRequest = tableId
+        ? platformTables.lobby(tableId).catch((cause: unknown) => {
+            if (cause instanceof PlatformAuthError && cause.status === 404) {
+              return null;
+            }
+            throw cause;
+          })
+        : Promise.resolve(null);
+      const [nextMine, nextPreparation, nextLobby] = await Promise.all([
         platformTables.mine(),
         preparationRequest,
+        lobbyRequest,
       ]);
+      if (requestId !== loadRequestRef.current) return;
       setMine(nextMine);
       setPreparation(nextPreparation);
+      setTableLobby(nextLobby);
       setFitnessIssues(nextPreparation?.seat.fitnessBlocked ? nextPreparation.seat.fitnessIssues ?? [] : []);
       setSelectedCard(nextPreparation?.seat.cardId ?? nextPreparation?.usableCards[0]?.id ?? "");
       setSelectedNode(nextPreparation?.workingCopy?.sourceNodeId ?? nextPreparation?.usableNodes[0]?.id ?? "");
@@ -165,6 +181,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         setError(null);
       }
     } catch (cause) {
+      if (requestId !== loadRequestRef.current) return;
       if (sessionLost(cause)) {
         onLoggedOut();
         return;
@@ -377,6 +394,17 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         </header>
         {error ? <p className="platform-error" role="alert">{error}</p> : null}
         {fitnessIssues.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
+        {tableLobby ? <article className="platform-table-card platform-lobby-panel">
+          <h2>{copy.lobbyTitle}</h2>
+          {tableLobby.summary ? <p>{tableLobby.summary}</p> : null}
+          {tableLobby.contentEntries.some((entry) => entry.document === "lobby") ? null : <p>{copy.lobbyUnavailable}</p>}
+          {tableLobby.contentEntries.length ? <div className="platform-lobby-entries">{tableLobby.contentEntries.map((entry) => (
+            <section key={`${entry.document}:${entry.documentKey}`}>
+              <h3>{copy.lobbyEntryLabel(entry.document, entry.documentKey)}</h3>
+              <DetailView label={copy.lobbyEntryLabel(entry.document, entry.documentKey)} value={entry.payload} />
+            </section>
+          ))}</div> : null}
+        </article> : null}
         <article className="platform-table-card">
           <h2>{copy.versionSpectrumTitle}</h2>
           <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>

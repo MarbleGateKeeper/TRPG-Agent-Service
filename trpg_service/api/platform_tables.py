@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.api.platform_auth import platform_now, require_platform_account
+from trpg_service.library.content import player_safe_content_entries
 from trpg_service.storage.models import (
     AccountRecord,
     CardSnapshotRecord,
@@ -359,6 +361,23 @@ def _card_payload(card: CharacterCardRecord) -> dict:
     }
 
 
+def _player_safe_entry_payload(bound) -> dict:
+    entry = bound.entry
+    if entry.payload_kind == "text":
+        payload = entry.payload_text
+    elif entry.payload_kind == "blob":
+        payload = base64.b64encode(entry.payload_blob or b"").decode("ascii")
+    else:
+        payload = entry.payload_json
+    return {
+        "document": bound.binding.document,
+        "documentKey": bound.binding.document_key,
+        "documentRole": bound.binding.document_role,
+        "payloadKind": entry.payload_kind,
+        "payload": payload,
+    }
+
+
 def _scenario_version_record(
     request: Request,
     version_id: str,
@@ -634,6 +653,18 @@ def _host_table(request: Request, table_id: str, account_id: str):
     return table
 
 
+def _lobby_table(request: Request, table_id: str, account_id: str):
+    table = request.app.state.play_table_store.get(table_id)
+    if table is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    if table.host_account_id == account_id:
+        return table
+    seat = request.app.state.play_table_seat_store.get_by_player(table_id, account_id)
+    if seat is None or seat.invite_status not in {"invited", "accepted"}:
+        raise HTTPException(status_code=404, detail="not_found")
+    return table
+
+
 @router.get("/mine")
 def mine(request: Request, account: PlatformAccount):
     invitations = []
@@ -679,6 +710,25 @@ def respond(table_id: str, payload: RespondRequest, request: Request, account: P
     except TableError as error:
         _raise_table_http_error(error)
     return _seat_payload(request, seat)
+
+
+@router.get("/{table_id}/lobby")
+def lobby(table_id: str, request: Request, account: PlatformAccount):
+    table = _lobby_table(request, table_id, account.id)
+    try:
+        scenario = request.app.state.table_service.scenario_for_table(table)
+    except TableError as error:
+        _raise_table_http_error(error)
+    entries = player_safe_content_entries(
+        request.app.state.content_entry_store.entries_for_version(
+            table.scenario_version_id
+        )
+    )
+    return {
+        "table": _table_payload(request, table),
+        "summary": scenario.summary,
+        "contentEntries": [_player_safe_entry_payload(entry) for entry in entries],
+    }
 
 
 @router.get("/{table_id}/preparation")

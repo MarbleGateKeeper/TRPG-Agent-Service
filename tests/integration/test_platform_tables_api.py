@@ -109,6 +109,7 @@ def _published_scenario(
         author_id,
         name="Platform Crossing",
         series_id=series.id,
+        summary="A player-safe crossing at the edge of two worlds.",
         now=NOW,
     )
     scenario_version = app.state.library_service.publish_scenario_version(
@@ -2341,3 +2342,135 @@ def test_terminal_table_reopen_http_delivers_roster_and_accepts_both_card_choice
     assert dispatcher.actions[-2]["action"] == "send_private_msg"
     assert dispatcher.actions[-2]["params"]["user_id"] == int(setup["player"].qq_user_id)
     assert dispatcher.actions[-1]["action"] == "send_group_msg"
+
+
+def test_table_lobby_uses_membership_and_player_safe_content_for_targeted_scenario(
+    tmp_path,
+):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    scenario = setup["scenario"]
+    version_id = table.scenario_version_id
+
+    app.state.library_service.set_publish_level(
+        setup["author"].id,
+        "scenario",
+        scenario.id,
+        "targeted",
+        now=NOW + timedelta(minutes=2),
+    )
+    app.state.library_service.grant_subject(
+        setup["author"].id,
+        "scenario",
+        scenario.id,
+        grantee_type="group",
+        grantee_id=table.group_id,
+        now=NOW + timedelta(minutes=3),
+    )
+
+    safe_entries = (
+        ("lobby", "brief", {"text": "LOBBY_SAFE_CANARY"}, ["group"]),
+        ("player-setup", "rules", {"text": "SETUP_SAFE_CANARY"}, ["owner"]),
+        ("notes", "public", {"text": "PUBLIC_SAFE_CANARY"}, ["public"]),
+    )
+    forbidden_entries = (
+        ("scenario.main", "main", "MAIN_FORBIDDEN_CANARY", ["group"]),
+        ("gm", "gm", "GM_FORBIDDEN_CANARY", ["group"]),
+        (
+            "seat",
+            "seat",
+            "SEAT_FORBIDDEN_CANARY",
+            [f"seat:{setup['player'].id}"],
+        ),
+        ("audit", "audit", "AUDIT_FORBIDDEN_CANARY", ["audit"]),
+        (
+            "ending",
+            "reveal",
+            "REVEAL_FORBIDDEN_CANARY",
+            ["reveal-on-settlement"],
+        ),
+    )
+    for position, (document, key, payload, audience) in enumerate(
+        (*safe_entries, *forbidden_entries),
+        start=10,
+    ):
+        app.state.content_entry_service.persist_entry(
+            version_ref=version_id,
+            document=document,
+            document_key=key,
+            payload=payload,
+            audience=audience,
+            position=position,
+        )
+
+    invited = setup["player_client"].get(f"/platform/api/tables/{table.id}/lobby")
+    assert invited.status_code == 200
+    assert (
+        setup["player_client"]
+        .get(f"/platform/api/library/scenarios/{scenario.id}")
+        .status_code
+        == 404
+    )
+    assert setup["host_client"].get(f"/platform/api/tables/{table.id}/lobby").status_code == 200
+    assert setup["outsider_client"].get(f"/platform/api/tables/{table.id}/lobby").status_code == 404
+
+    accepted = setup["player_client"].post(
+        f"/platform/api/tables/{table.id}/respond",
+        json={"accept": True},
+    )
+    assert accepted.status_code == 200
+    lobby = setup["player_client"].get(f"/platform/api/tables/{table.id}/lobby")
+    assert lobby.status_code == 200
+    payload = lobby.json()
+    assert payload["table"]["id"] == table.id
+    assert payload["summary"] == "A player-safe crossing at the edge of two worlds."
+    assert {
+        (entry["document"], entry["documentKey"])
+        for entry in payload["contentEntries"]
+    } >= {
+        ("lobby", "brief"),
+        ("player-setup", "rules"),
+        ("notes", "public"),
+    }
+    serialized = json.dumps(payload)
+    for canary in (
+        "MAIN_FORBIDDEN_CANARY",
+        "GM_FORBIDDEN_CANARY",
+        "SEAT_FORBIDDEN_CANARY",
+        "AUDIT_FORBIDDEN_CANARY",
+        "REVEAL_FORBIDDEN_CANARY",
+    ):
+        assert canary not in serialized
+    player_seat = app.state.play_table_seat_store.get_by_player(
+        table.id,
+        setup["player"].id,
+    )
+    app.state.play_table_seat_store.set_invite_status(
+        player_seat.id,
+        "declined",
+        now=NOW + timedelta(minutes=4),
+    )
+    assert setup["player_client"].get(f"/platform/api/tables/{table.id}/lobby").status_code == 404
+
+
+def test_table_lobby_allows_host_without_a_lobby_document(tmp_path):
+    setup = _setup(tmp_path)
+    host_seat = setup["app"].state.play_table_seat_store.get_by_player(
+        setup["table"].id,
+        setup["host"].id,
+    )
+    setup["app"].state.play_table_seat_store.set_invite_status(
+        host_seat.id,
+        "removed",
+        now=NOW + timedelta(minutes=2),
+    )
+
+    response = setup["host_client"].get(
+        f"/platform/api/tables/{setup['table'].id}/lobby"
+    )
+
+    assert response.status_code == 200
+    assert not any(
+        entry["document"] == "lobby" for entry in response.json()["contentEntries"]
+    )
