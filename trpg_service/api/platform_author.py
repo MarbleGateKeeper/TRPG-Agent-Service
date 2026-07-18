@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
@@ -152,6 +153,17 @@ class OpenWorkbenchSessionRequest(BaseModel):
         alias="productType"
     )
     entity_id: str = Field(alias="entityId", min_length=1)
+
+
+def _workbench_group_id(
+    account_id: str,
+    target: OpenWorkbenchSessionRequest | None,
+) -> str:
+    product_type = target.product_type if target is not None else "untargeted"
+    entity_id = target.entity_id if target is not None else ""
+    identity = "\0".join((account_id, product_type, entity_id)).encode("utf-8")
+    digest = sha256(identity).hexdigest()[:36]
+    return f"platform:{product_type}:{digest}"
 
 
 class EvolutionProfileRequest(BaseModel):
@@ -689,7 +701,7 @@ def open_workbench_session(
                 "entityId": payload.entity_id,
             }
         entry = request.app.state.build_workbench_session_service.ensure_workbench(
-            group_id=f"platform:{account.id}",
+            group_id=_workbench_group_id(account.id, payload),
             owner_user_id=account.qq_user_id,
             command_text="",
             now=platform_now(request),
