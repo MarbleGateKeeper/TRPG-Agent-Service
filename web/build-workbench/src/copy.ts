@@ -17,6 +17,21 @@ const nodeMetadataLabel = (kind: string, isLeaf: boolean) =>
   `${cardNodeKindLabels[kind] ?? "卡片节点"} · ${isLeaf ? "叶节点" : "分支节点"}`;
 
 export const workbenchCopy = {
+  interactions: {
+    confirmTitle: (action: string) => `请确认${action ? `“${action}”` : "这项操作"}`,
+    confirmBody: "此操作会立即生效，并且可能无法撤销。请确认是否继续。",
+    confirmAction: "确认操作",
+    cancelAction: "返回",
+    actionSucceeded: (action: string) => `${action}已完成。`,
+    actionFailed: (action: string) => `${action}没有成功，请查看页面提示后重试。`,
+    toastRegion: "操作通知",
+    toastClose: "关闭通知",
+    detailEmptyObject: "空对象",
+    detailEmptyArray: "空列表",
+    detailNull: "无值",
+    detailTrue: "是",
+    detailFalse: "否",
+  },
   appTitle: "手稿工坊",
   appSubtitle: "持久化世界创作台",
   homeTitle: "手稿工坊",

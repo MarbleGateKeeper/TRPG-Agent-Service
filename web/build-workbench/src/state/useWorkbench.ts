@@ -57,6 +57,7 @@ import {
   type DocumentResourceState,
 } from "../components/doc/documentState.ts";
 import { answeredKey, pruneAnswered } from "./answeredAttention.ts";
+import { executeMaterialRemovalFlow } from "./materialRemovalFlow.ts";
 import { ReadinessCache, type ReadinessReadOptions } from "./readinessCache.ts";
 import { executeSealFlow } from "./sealFlow.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
@@ -479,11 +480,18 @@ export function useWorkbench(): WorkbenchState {
   }, [loadShell]);
 
   const removeMaterial = useCallback(async (materialId: string) => {
-    await runAndRefresh(
-      () => removeWorkbenchMaterial(materialId),
-      loadShell,
-      setOperationError,
-    );
+    setOperationError("");
+    await executeMaterialRemovalFlow(materialId, {
+      deleteMaterial: removeWorkbenchMaterial,
+      applyRemoval: (removedMaterialId) => {
+        setPreview((current) => current ? {
+          ...current,
+          materials: current.materials.filter((material) => material.id !== removedMaterialId),
+        } : current);
+      },
+      refreshPreview: loadShell,
+      recordError: (error) => setOperationError(errorText(error)),
+    });
   }, [loadShell]);
 
   const refreshPatchResources = useCallback(async () => {

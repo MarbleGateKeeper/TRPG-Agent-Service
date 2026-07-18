@@ -2,8 +2,9 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { statusLabel, workbenchCopy } from "../../copy";
 import type { WorkbenchPreview } from "../../types";
+import SplitPaneShell from "../foundation/SplitPaneShell.tsx";
 import { headerPill } from "./pillModel.ts";
-import { switchMobilePane, type MobilePane } from "./shellLayout.ts";
+import type { MobilePane } from "./shellLayout.ts";
 
 export interface WorkbenchShellProps {
   preview: WorkbenchPreview;
@@ -18,6 +19,7 @@ export interface WorkbenchShellProps {
   onOpenDownloads?: () => void;
   onRestartWorkbench?: () => void;
   restartBusy?: boolean;
+  actionError?: string;
 }
 
 export default function WorkbenchShell({
@@ -33,6 +35,7 @@ export default function WorkbenchShell({
   onOpenDownloads,
   onRestartWorkbench,
   restartBusy = false,
+  actionError = "",
 }: WorkbenchShellProps) {
   const pill = headerPill(decisionCount, blockerCount, preview.readiness.ready);
   const pillText = pill.label === "decisions"
@@ -85,31 +88,32 @@ export default function WorkbenchShell({
         </div>
       </header>
       {readOnly && readOnlyGuidance && <p className="readonly-banner">{readOnlyGuidance}</p>}
-      <div className={`workbench-main mobile-pane-${mobilePane}`}>
-        <section className="workbench-chat" aria-label={workbenchCopy.conversationPlaceholder}>
-          {conversationPane}
-        </section>
-        <section className="workbench-workspace" aria-label={workbenchCopy.workspacePlaceholder}>
-          {workspacePane}
-        </section>
-      </div>
-      <nav className="mobile-workbench-tabs" aria-label={workbenchCopy.mobileWorkbenchViews}>
-        {([
-          ["chat", workbenchCopy.mobileChat],
-          ["workspace", workbenchCopy.mobileWorkspace],
-        ] as const).map(([pane, label]) => (
-          <button
-            key={pane}
-            type="button"
-            className={mobilePane === pane ? "is-active" : ""}
-            aria-pressed={mobilePane === pane}
-            onClick={() => setMobilePane(switchMobilePane(pane))}
-          >
-            {label}
-            {pane === "workspace" && decisionCount > 0 && <span>{decisionCount}</span>}
-          </button>
-        ))}
-      </nav>
+      {actionError ? <p className="document-error workbench-action-error" role="alert">{actionError}</p> : null}
+      <SplitPaneShell
+        activePane={mobilePane}
+        onPaneChange={setMobilePane}
+        mainClassName="workbench-main"
+        mobilePaneClassPrefix="mobile-pane-"
+        tabsClassName="mobile-workbench-tabs"
+        tabsLabel={workbenchCopy.mobileWorkbenchViews}
+        panes={[
+          {
+            id: "chat",
+            label: workbenchCopy.mobileChat,
+            ariaLabel: workbenchCopy.conversationPlaceholder,
+            className: "workbench-chat",
+            content: conversationPane,
+          },
+          {
+            id: "workspace",
+            label: workbenchCopy.mobileWorkspace,
+            ariaLabel: workbenchCopy.workspacePlaceholder,
+            className: "workbench-workspace",
+            content: workspacePane,
+            count: decisionCount,
+          },
+        ]}
+      />
     </main>
   );
 }

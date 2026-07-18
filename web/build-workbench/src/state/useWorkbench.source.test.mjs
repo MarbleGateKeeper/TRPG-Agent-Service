@@ -63,3 +63,19 @@ test("seal uses its dedicated result-preserving refresh flow", async () => {
   assert.match(sealBody, /refreshPreview: loadShell/);
   assert.doesNotMatch(sealBody, /runAndRefresh/);
 });
+
+test("material removal applies an optimistic filter through its dedicated flow", async () => {
+  const source = await readFile(new URL("./useWorkbench.ts", import.meta.url), "utf8");
+  const removeBody = source.match(
+    /const removeMaterial = useCallback\((?<body>[\s\S]*?)\n\s*const refreshPatchResources/,
+  )?.groups?.body;
+
+  assert.ok(removeBody, "removeMaterial callback not found");
+  assert.match(source, /executeMaterialRemovalFlow/);
+  assert.match(removeBody, /deleteMaterial: removeWorkbenchMaterial/);
+  assert.match(removeBody, /setPreview/);
+  assert.match(removeBody, /materials\.filter\(\(material\) => material\.id !== removedMaterialId\)/);
+  assert.match(removeBody, /refreshPreview: loadShell/);
+  assert.match(removeBody, /recordError/);
+  assert.doesNotMatch(removeBody, /runAndRefresh/);
+});

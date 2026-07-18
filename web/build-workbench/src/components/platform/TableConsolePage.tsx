@@ -4,6 +4,8 @@ import { Award, Clock3, Eye, Flag, LogOut, Pause, Play, Plus, RotateCcw, Send, S
 import { platformTables, type TableConsole } from "../../api/platformTables";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import { useToast } from "../foundation/ToastProvider.tsx";
 
 type TableConsolePageProps = {
   tableId: string;
@@ -25,6 +27,8 @@ function VersionSpectrum({ table }: { table: TableConsole["table"] }) {
 
 export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0, onChanged }: TableConsolePageProps) {
   const copy = workbenchCopy.platform.tables;
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const [data, setData] = useState<TableConsole | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +167,19 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
     }
   }
 
+  async function runDestructive(actionLabel: string, operation: () => Promise<unknown>) {
+    if (!await confirmAction({ actionLabel })) {
+      return;
+    }
+    const succeeded = await run(operation);
+    showToast({
+      tone: succeeded ? "success" : "error",
+      message: succeeded
+        ? workbenchCopy.interactions.actionSucceeded(actionLabel)
+        : workbenchCopy.interactions.actionFailed(actionLabel),
+    });
+  }
+
   async function submitConfig(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await run(() => platformTables.configure(tableId, {
@@ -235,7 +252,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
                 <div className="platform-actions">
                   {seat.fitnessBlocked ? <span className="platform-error">{copy.fitnessBlocked}</span> : null}
                   {seat.fitnessBlocked && seat.fitnessIssues?.length ? <ul className="platform-fitness-issues" aria-label={copy.fitnessIssuesTitle}>{seat.fitnessIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
-                  {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void run(() => platformTables.overrideFitness(tableId, seat.id, seat.workingRevision ?? 0))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
+                  {seat.fitnessBlocked ? <button className="platform-secondary-button" disabled={busy || terminal} onClick={() => void runDestructive(copy.overrideFitness, () => platformTables.overrideFitness(tableId, seat.id, seat.workingRevision ?? 0))} type="button"><ShieldCheck aria-hidden="true" size={16} />{copy.overrideFitness}</button> : null}
                   {data.table.status === "active" && seat.inviteStatus === "accepted" ? <button className="platform-secondary-button" disabled={busy || Boolean(data.departure) || Boolean(data.settlementDecision)} onClick={() => void run(() => platformTables.requestDeparture(tableId, seat.id))} type="button"><LogOut aria-hidden="true" size={16} />{copy.departureAction}</button> : null}
                 </div>
               </li>)}
@@ -263,7 +280,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
               <div className="platform-actions">
                 <button className="platform-secondary-button" disabled={busy || !deadline} onClick={() => void run(() => platformTables.decide(tableId, "extend", new Date(deadline).toISOString()))} type="button">{copy.extendAction}</button>
                 <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.decide(tableId, "start_without_unready"))} type="button">{copy.startWithoutUnready}</button>
-                <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.decide(tableId, "cancel"))} type="button">{copy.cancelAction}</button>
+                <button className="platform-secondary-button" disabled={busy} onClick={() => void runDestructive(copy.cancelAction, () => platformTables.decide(tableId, "cancel"))} type="button">{copy.cancelAction}</button>
               </div>
             </article>
           ) : null}
@@ -320,7 +337,7 @@ export default function TableConsolePage({ tableId, onLoggedOut, reloadToken = 0
               <h3><Eye aria-hidden="true" size={16} />{copy.revealSummaryTitle}</h3>
               {data.settlement.revealEntries.length ? <ul className="platform-table-list">{data.settlement.revealEntries.map((entry) => <li key={entry.entryId}><span><strong>{entry.documentKey}</strong><small>{entry.summary || copy.noRevealSummary}</small></span></li>)}</ul> : <p>{copy.noRevealEntries}</p>}
               <h3><Award aria-hidden="true" size={16} />{copy.achievementsTitle}</h3>
-              {data.settlement.achievements.length ? <ul className="platform-table-list">{data.settlement.achievements.map((award) => <li key={award.id}><span><strong>{award.name}</strong><small>{copy.achievementRecipient(data.seats.find((seat) => seat.id === award.seatId)?.qqUserId || copy.unknownPlayer)}</small><small>{award.reason || award.condition}</small></span><button className="platform-icon-button" disabled={busy} onClick={() => void run(() => platformTables.revokeAchievement(tableId, award.id))} title={copy.revokeAchievement} type="button"><Trash2 aria-hidden="true" size={16} /><span>{copy.revokeAchievement}</span></button></li>)}</ul> : <p>{copy.noAchievements}</p>}
+              {data.settlement.achievements.length ? <ul className="platform-table-list">{data.settlement.achievements.map((award) => <li key={award.id}><span><strong>{award.name}</strong><small>{copy.achievementRecipient(data.seats.find((seat) => seat.id === award.seatId)?.qqUserId || copy.unknownPlayer)}</small><small>{award.reason || award.condition}</small></span><button className="platform-icon-button" disabled={busy} onClick={() => void runDestructive(copy.revokeAchievement, () => platformTables.revokeAchievement(tableId, award.id))} title={copy.revokeAchievement} type="button"><Trash2 aria-hidden="true" size={16} /><span>{copy.revokeAchievement}</span></button></li>)}</ul> : <p>{copy.noAchievements}</p>}
               <form className="platform-form" onSubmit={submitAchievement}>
                 <h3>{copy.achievementCorrectionTitle}</h3>
                 <label className="platform-field"><span>{copy.achievementSeat}</span><select disabled={busy} onChange={(event) => setAchievementSeatId(event.target.value)} required value={achievementSeatId}>{data.seats.filter((seat) => seat.inviteStatus === "accepted").map((seat) => <option key={seat.id} value={seat.id}>{seat.qqUserId || copy.unknownPlayer}</option>)}</select></label>

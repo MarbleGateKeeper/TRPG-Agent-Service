@@ -2,6 +2,8 @@ import { Archive, File as FileIcon, Image, Link, Trash2, Upload, X } from "lucid
 import { useRef, useState } from "react";
 import { statusLabel, workbenchCopy } from "../../copy.ts";
 import type { MaterialItem } from "../../types";
+import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import { useToast } from "../foundation/ToastProvider.tsx";
 
 export interface MaterialsTabProps {
   materials: MaterialItem[];
@@ -24,10 +26,14 @@ export default function MaterialsTab({
   onDeselect,
   onRemove,
 }: MaterialsTabProps) {
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [message, setMessage] = useState(workbenchCopy.doc.materialsNoFile);
+  const [actionError, setActionError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
   const [urlInput, setUrlInput] = useState("");
-  const disabled = readOnly || busy;
+  const disabled = readOnly || busy || actionBusy;
 
   async function handleFiles(files: FileList | null) {
     const selectedFiles = Array.from(files ?? []);
@@ -66,6 +72,29 @@ export default function MaterialsTab({
       setMessage(text.includes("invalid_material_url") || text.includes("invalid_url")
         ? workbenchCopy.doc.materialUrlInvalid
         : workbenchCopy.doc.materialUrlFailed);
+    }
+  }
+
+  async function removeMaterial(material: MaterialItem) {
+    if (actionBusy) {
+      return;
+    }
+    setActionError("");
+    const actionLabel = `${workbenchCopy.doc.removeMaterial}: ${material.title}`;
+    if (!await confirmAction({ actionLabel })) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await onRemove(material.id);
+      const successMessage = workbenchCopy.interactions.actionSucceeded(workbenchCopy.doc.removeMaterial);
+      showToast({ tone: "success", message: successMessage });
+    } catch {
+      const failureMessage = workbenchCopy.interactions.actionFailed(workbenchCopy.doc.removeMaterial);
+      setActionError(failureMessage);
+      showToast({ tone: "error", message: failureMessage });
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -122,6 +151,10 @@ export default function MaterialsTab({
         onChange={(event) => void handleFiles(event.target.files)}
       />
 
+      {actionError ? (
+        <p className="document-error" role="alert">{actionError}</p>
+      ) : null}
+
       <div className="material-list">
         {materials.length === 0 && <p className="empty-note">{workbenchCopy.doc.materialsEmpty}</p>}
         {materials.map((material) => (
@@ -131,7 +164,7 @@ export default function MaterialsTab({
             disabled={disabled}
             onAttach={onAttach}
             onDeselect={onDeselect}
-            onRemove={onRemove}
+            onRemove={() => removeMaterial(material)}
           />
         ))}
       </div>
@@ -166,7 +199,7 @@ function MaterialRow({
   disabled: boolean;
   onAttach: (material: MaterialItem) => Promise<void> | void;
   onDeselect: (materialId: string) => Promise<void> | void;
-  onRemove: (materialId: string) => Promise<void> | void;
+  onRemove: () => Promise<void> | void;
 }) {
   const Icon = material.mediaType?.startsWith("image") ? Image : FileIcon;
   return (
@@ -192,7 +225,7 @@ function MaterialRow({
           <X aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.deselectMaterial}</span>
         </button>
-        <button type="button" className="danger-button" disabled={disabled} onClick={() => void onRemove(material.id)}>
+        <button type="button" className="danger-button" disabled={disabled} onClick={() => void onRemove()}>
           <Trash2 aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.removeMaterial}</span>
         </button>

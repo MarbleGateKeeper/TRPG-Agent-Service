@@ -9,12 +9,16 @@ import {
 } from "../../api/platformAuthor";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import { useToast } from "../foundation/ToastProvider.tsx";
 
 type AchievementsPageProps = { seriesId: string; onLoggedOut: () => void };
 type ScopeOption = { scopeType: "series" | "scenario"; scopeId: string; label: string };
 
 export default function AchievementsPage({ seriesId, onLoggedOut }: AchievementsPageProps) {
   const copy = workbenchCopy.platform.achievements;
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const [definitions, setDefinitions] = useState<AchievementDefinition[]>([]);
   const [scenarios, setScenarios] = useState<ScenarioWork[]>([]);
   const [scopes, setScopes] = useState<ScopeOption[]>([]);
@@ -91,6 +95,30 @@ export default function AchievementsPage({ seriesId, onLoggedOut }: Achievements
     });
   }
 
+  async function deleteDefinition(definition: AchievementDefinition) {
+    if (!await confirmAction({
+      actionLabel: copy.deleteAction,
+      title: workbenchCopy.interactions.confirmTitle(`${copy.deleteAction}: ${definition.name}`),
+    })) {
+      return;
+    }
+    await run(async () => {
+      try {
+        await platformAuthor.deleteAchievement(definition.id);
+        showToast({
+          tone: "success",
+          message: workbenchCopy.interactions.actionSucceeded(copy.deleteAction),
+        });
+      } catch (cause) {
+        showToast({
+          tone: "error",
+          message: workbenchCopy.interactions.actionFailed(copy.deleteAction),
+        });
+        throw cause;
+      }
+    });
+  }
+
   return (
     <section className="platform-detail-card" aria-labelledby="achievements-title">
       <header className="platform-detail-header">
@@ -109,7 +137,7 @@ export default function AchievementsPage({ seriesId, onLoggedOut }: Achievements
             <button
               className="platform-icon-button"
               disabled={busy}
-              onClick={() => void run(() => platformAuthor.deleteAchievement(definition.id))}
+              onClick={() => void deleteDefinition(definition)}
               type="button"
             >
               <Trash2 aria-hidden="true" size={16} /><span>{copy.deleteAction}</span>

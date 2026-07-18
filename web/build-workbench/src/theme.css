@@ -15,6 +15,7 @@
   --amber-wash: #F3EAD3;
   --persimmon: #C05621;
   --persimmon-wash: #F6E5D8;
+  --overlay-backdrop: rgb(43 43 40 / 38%);
 
   --font-ui: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
   --font-doc: "Source Han Serif SC","Noto Serif SC","Songti SC",serif;
@@ -60,4 +61,6 @@
   --motion-pulse: 1.2s;
   --opacity-disabled: .45;
   --z-mobile-tabs: 10;
+  --z-modal: 30;
+  --z-toast: 40;
 }

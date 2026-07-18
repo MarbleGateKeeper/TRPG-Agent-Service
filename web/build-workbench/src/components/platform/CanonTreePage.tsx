@@ -10,6 +10,8 @@ import {
 } from "../../api/platformAuthor";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import { useToast } from "../foundation/ToastProvider.tsx";
 
 type CanonTreePageProps = {
   seriesId: string;
@@ -38,6 +40,8 @@ function flattenTree(nodes: CanonNode[]): TreeRow[] {
 
 export default function CanonTreePage({ seriesId, onLoggedOut }: CanonTreePageProps) {
   const copy = workbenchCopy.platform.canon;
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const [tree, setTree] = useState<CanonTree | null>(null);
   const [series, setSeries] = useState<SeriesWork | null>(null);
   const [parentId, setParentId] = useState("");
@@ -108,6 +112,30 @@ export default function CanonTreePage({ seriesId, onLoggedOut }: CanonTreePagePr
     });
   }
 
+  async function deleteNode(node: CanonNode) {
+    if (!await confirmAction({
+      actionLabel: copy.deleteNode,
+      title: workbenchCopy.interactions.confirmTitle(`${copy.deleteNode}: ${node.title}`),
+    })) {
+      return;
+    }
+    await run(async () => {
+      try {
+        await platformAuthor.deleteCanonNode(node.id);
+        showToast({
+          tone: "success",
+          message: workbenchCopy.interactions.actionSucceeded(copy.deleteNode),
+        });
+      } catch (cause) {
+        showToast({
+          tone: "error",
+          message: workbenchCopy.interactions.actionFailed(copy.deleteNode),
+        });
+        throw cause;
+      }
+    });
+  }
+
   const rows = flattenTree(tree?.nodes ?? []);
   return (
     <section className="platform-detail-card" aria-labelledby="canon-tree-title">
@@ -158,7 +186,7 @@ export default function CanonTreePage({ seriesId, onLoggedOut }: CanonTreePagePr
               <button
                 className="platform-icon-button"
                 disabled={busy}
-                onClick={() => void run(() => platformAuthor.deleteCanonNode(node.id))}
+                onClick={() => void deleteNode(node)}
                 type="button"
               >
                 <Trash2 aria-hidden="true" size={16} />

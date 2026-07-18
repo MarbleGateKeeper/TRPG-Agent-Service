@@ -14,6 +14,9 @@ import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
 import WorkspacePane from "./components/doc/WorkspacePane";
 import { anchorIdentity } from "./components/doc/anchorModel";
+import InteractionProviders from "./components/foundation/InteractionProviders.tsx";
+import { useConfirmation } from "./components/foundation/ConfirmationProvider.tsx";
+import { useToast } from "./components/foundation/ToastProvider.tsx";
 import HomePage from "./components/HomePage";
 import AccountPage from "./components/platform/AccountPage";
 import AchievementsPage from "./components/platform/AchievementsPage";
@@ -37,6 +40,14 @@ const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired",
 
 export default function App() {
   return <RouterProvider router={router} />;
+}
+
+function InteractionRoot() {
+  return (
+    <InteractionProviders>
+      <Outlet />
+    </InteractionProviders>
+  );
 }
 
 type PlatformAuthState =
@@ -221,56 +232,76 @@ function WorkbenchRouteBoundary() {
   return <WorkbenchRoute key={sessionId} />;
 }
 
-const router = createBrowserRouter([
-  { path: "/", element: <HomePage /> },
-  {
-    path: "/platform",
-    element: <PlatformRoute />,
-    children: [
-      { index: true, element: <PlatformAccountRoute /> },
-      { path: "works", element: <PlatformWorksRoute /> },
-      { path: "tables", element: <PlatformTablesRoute /> },
-      { path: "tables/:tableId", element: <PlatformTablesRoute /> },
-      { path: "tables/:tableId/record", element: <PlatformTableRecordRoute /> },
-      { path: "series/:seriesId", element: <PlatformSeriesRoute /> },
-      { path: "series/:seriesId/manage", element: <PlatformSeriesManageRoute /> },
-      { path: "cards", element: <PlatformCardsRoute /> },
-      { path: "record", element: <PlatformPersonalRecordRoute /> },
-      { path: "author/scenarios/:scenarioId/records", element: <PlatformAuthorRecordsRoute /> },
-      { path: "*", element: <PlatformAccountRoute /> },
-    ],
-  },
-  { path: "/build-workbench/:sessionId", element: <WorkbenchRouteBoundary /> },
-  { path: "*", element: <HomePage /> },
-]);
+const router = createBrowserRouter([{
+  element: <InteractionRoot />,
+  children: [
+    { path: "/", element: <HomePage /> },
+    {
+      path: "/platform",
+      element: <PlatformRoute />,
+      children: [
+        { index: true, element: <PlatformAccountRoute /> },
+        { path: "works", element: <PlatformWorksRoute /> },
+        { path: "tables", element: <PlatformTablesRoute /> },
+        { path: "tables/:tableId", element: <PlatformTablesRoute /> },
+        { path: "tables/:tableId/record", element: <PlatformTableRecordRoute /> },
+        { path: "series/:seriesId", element: <PlatformSeriesRoute /> },
+        { path: "series/:seriesId/manage", element: <PlatformSeriesManageRoute /> },
+        { path: "cards", element: <PlatformCardsRoute /> },
+        { path: "record", element: <PlatformPersonalRecordRoute /> },
+        { path: "author/scenarios/:scenarioId/records", element: <PlatformAuthorRecordsRoute /> },
+        { path: "*", element: <PlatformAccountRoute /> },
+      ],
+    },
+    { path: "/build-workbench/:sessionId", element: <WorkbenchRouteBoundary /> },
+    { path: "*", element: <HomePage /> },
+  ],
+}]);
 
 function WorkbenchRoute() {
   const navigate = useNavigate();
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const workbench = useWorkbench();
   const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
   const [jumpTarget, setJumpTarget] = useState("");
   const [materialsDirty, setMaterialsDirty] = useState(false);
   const [restartBusy, setRestartBusy] = useState(false);
+  const [restartError, setRestartError] = useState("");
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const [openDecisionsSignal, setOpenDecisionsSignal] = useState(0);
   const [openSealSignal, setOpenSealSignal] = useState(0);
 
   async function restartWorkbench() {
-    if (restartBusy || !window.confirm(workbenchCopy.restartConfirm)) {
+    if (restartBusy || !await confirmAction({
+      actionLabel: workbenchCopy.restartWorkbench,
+      body: workbenchCopy.restartConfirm,
+      confirmLabel: workbenchCopy.restartWorkbench,
+    })) {
       return;
     }
     setRestartBusy(true);
+    setRestartError("");
     try {
       const { session } = await archiveAndCreateWorkbench();
+      showToast({
+        tone: "success",
+        message: workbenchCopy.interactions.actionSucceeded(workbenchCopy.restartWorkbench),
+      });
       navigate(`/build-workbench/${encodeURIComponent(session.stageSessionId)}`);
     } catch (error) {
       setRestartBusy(false);
-      window.alert(
-        `${workbenchCopy.restartFailed} ${apiErrorMessage(error instanceof Error ? error.message : String(error ?? ""))}`,
-      );
+      const message = `${workbenchCopy.restartFailed} ${apiErrorMessage(error instanceof Error ? error.message : String(error ?? ""))}`;
+      setRestartError(message);
+      showToast({
+        tone: "error",
+        message: workbenchCopy.interactions.actionFailed(workbenchCopy.restartWorkbench),
+      });
     }
   }
-  const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
+  const operationError = workbench.operationError ? apiErrorMessage(workbench.operationError) : "";
+  const loadError = operationError && !workbench.preview ? operationError : "";
+  const workbenchActionError = [restartError, operationError].filter(Boolean).join(" ");
 
   function addSourceAnchor(
     anchor: SourceAnchor,
@@ -329,6 +360,7 @@ function WorkbenchRoute() {
       onOpenSeal={() => setOpenSealSignal((current) => current + 1)}
       onRestartWorkbench={restartWorkbench}
       restartBusy={restartBusy}
+      actionError={workbenchActionError}
       conversationPane={
         <ConversationPane
           entries={workbench.conversation.entries}

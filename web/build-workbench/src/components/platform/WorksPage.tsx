@@ -15,6 +15,8 @@ import {
 } from "../../api/platformAuthor";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
+import { useToast } from "../foundation/ToastProvider.tsx";
 
 type WorksPageProps = {
   onLoggedOut: () => void;
@@ -131,6 +133,8 @@ function VersionList({ versions }: { versions: EntityVersion[] }) {
 export default function WorksPage({ onLoggedOut }: WorksPageProps) {
   const copy = workbenchCopy.platform.works;
   const navigate = useNavigate();
+  const { confirmAction } = useConfirmation();
+  const { showToast } = useToast();
   const [data, setData] = useState<AuthorWorks | null>(null);
   const [proposals, setProposals] = useState<EvolutionProposal[]>([]);
   const [busy, setBusy] = useState(false);
@@ -220,8 +224,26 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
     return run(() => platformAuthor.grantSubject(kind, id, type, value));
   }
 
+  async function runDestructive(actionLabel: string, operation: () => Promise<void>) {
+    if (!await confirmAction({ actionLabel })) {
+      return;
+    }
+    const succeeded = await run(operation);
+    showToast({
+      tone: succeeded ? "success" : "error",
+      message: succeeded
+        ? workbenchCopy.interactions.actionSucceeded(actionLabel)
+        : workbenchCopy.interactions.actionFailed(actionLabel),
+    });
+  }
+
   async function revokeSubject(kind: SubjectKind, id: string, grant: PublishGrant) {
-    await run(() => platformAuthor.revokeSubject(kind, id, grant));
+    const actionLabel = `${copy.revokeAction} ${copy.grantLabel(grant.granteeType, grant.granteeId)}`;
+    await runDestructive(actionLabel, () => platformAuthor.revokeSubject(kind, id, grant));
+  }
+
+  async function archiveProposal(proposal: EvolutionProposal) {
+    await runDestructive(copy.archiveProposal, () => platformAuthor.archiveEvolutionProposal(proposal.id));
   }
 
   async function openWorkbenchSession(target?: WorkbenchTarget) {
@@ -335,7 +357,7 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                         {copy.downgradeProposal}
                       </button>
                     ) : null}
-                    <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformAuthor.archiveEvolutionProposal(proposal.id))} type="button">
+                    <button className="platform-secondary-button" disabled={busy} onClick={() => void archiveProposal(proposal)} type="button">
                       <Archive aria-hidden="true" size={16} />
                       {copy.archiveProposal}
                     </button>
