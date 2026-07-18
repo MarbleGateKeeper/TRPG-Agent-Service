@@ -317,6 +317,93 @@ def test_author_can_repeatedly_patch_unpinned_version_parameters_and_read_them_b
     assert stored_scenario["versions"][0]["maxPlayers"] == 6
 
 
+def test_rule_parameter_patch_feeds_real_notes_into_card_migration_chain(tmp_path):
+    app = _app(tmp_path)
+    password = _provision(app, "32505")
+    client = TestClient(app)
+    _login(client, "32505", password)
+    account = app.state.account_store.get_by_qq_user_id("32505")
+    assert account is not None
+    app.state.group_whitelist_store.add("author-chain-group")
+
+    series = client.post(
+        "/platform/api/author/series",
+        json={"name": "Migration Chronicle"},
+    ).json()
+    rule = client.post(
+        "/platform/api/author/content-packages",
+        json={
+            "kind": "rule",
+            "name": "Migration Rules",
+            "seriesId": series["id"],
+        },
+    ).json()
+    rule_v1 = publish_content_package_fixture(app, rule["id"], now=NOW)
+    rule_v2 = publish_content_package_fixture(app, rule["id"], now=NOW)
+    notes = "Carry resolve forward and rebuild derived defenses."
+
+    updated = client.patch(
+        f"/platform/api/author/content-packages/{rule['id']}/versions/{rule_v2.id}",
+        json={"migrationNotes": notes},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["migrationNotes"] == notes
+
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Migration Crossing", "seriesId": series["id"]},
+    ).json()
+    publish_scenario_fixture(
+        app,
+        scenario["id"],
+        now=NOW,
+        rule_stack=[rule_v1.id, rule_v2.id],
+        min_players=1,
+        max_players=1,
+    )
+    app.state.library_service.create_canon_node(
+        account.id,
+        series["id"],
+        parent_id=None,
+        title="Migration Root",
+        anchored_stack=[],
+        accumulated_overlays=[],
+        openable=True,
+        now=NOW,
+    )
+    table = app.state.table_service.open_table(
+        account.id,
+        "author-chain-group",
+        scenario["shareCode"],
+        now=NOW + timedelta(minutes=1),
+    )
+    card = app.state.card_service.create_card(
+        account.id,
+        series_id=series["id"],
+        name="Migration Hero",
+        sheet={"resolve": 3},
+        rule_version_ref=rule_v1.id,
+        now=NOW,
+    )
+    root = app.state.card_node_store.tree_for_card(card.id)[0]
+    app.state.card_service.enter_with_node(
+        account.id,
+        table.id,
+        root.id,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert app.state.card_service.migration_chain(
+        account.id,
+        table.id,
+        card.id,
+        rule_v2.id,
+    ) == {
+        "crossPackage": False,
+        "steps": [{"version": 2, "migrationNotes": notes}],
+    }
+
+
 def test_version_parameter_patch_requires_owner_creator_and_locks_after_table_pin(
     tmp_path,
 ):
