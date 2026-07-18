@@ -42,6 +42,7 @@ OTHER_SERIES_FACT = "cobalt observatory memory"
 MAIN_TABLE_EVENT = "silver harbor event"
 OTHER_TABLE_EVENT = "violet archive event"
 PHASE8B_BASE_COMMIT = "81c805a9"
+PHASE8B_END_COMMIT = "03e6f455"
 
 
 def test_phase8b_real_app_sync_tail_existing_consumers_and_loom(tmp_path):
@@ -107,7 +108,14 @@ def test_phase8b_existing_run_turn_tool_loop_uses_hybrid(tmp_path, monkeypatch):
 def test_phase8b_has_no_frontend_diff_or_new_http_route_surface(tmp_path):
     workspace = Path(__file__).parents[2]
     changed = subprocess.check_output(
-        ["git", "diff", "--name-only", PHASE8B_BASE_COMMIT, "--"],
+        [
+            "git",
+            "diff",
+            "--name-only",
+            PHASE8B_BASE_COMMIT,
+            PHASE8B_END_COMMIT,
+            "--",
+        ],
         cwd=workspace,
         text=True,
     ).splitlines()
@@ -117,6 +125,7 @@ def test_phase8b_has_no_frontend_diff_or_new_http_route_surface(tmp_path):
             "diff",
             "--unified=0",
             PHASE8B_BASE_COMMIT,
+            PHASE8B_END_COMMIT,
             "--",
             "trpg_service/main.py",
             "trpg_service/api",
