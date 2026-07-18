@@ -9,6 +9,7 @@ import {
 } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import DetailView from "../foundation/DetailView";
 
 type AuthorRecordsPageProps = {
   scenarioId: string;
@@ -92,7 +93,7 @@ export default function AuthorRecordsPage({ scenarioId, onLoggedOut }: AuthorRec
                   <small>{copy.resourceCount(item.record.resources.length)}</small>
                   <section>
                     <h3><ShieldCheck aria-hidden="true" size={17} />{copy.auditTrace}</h3>
-                    {item.record?.audits.length ? <pre>{JSON.stringify(item.record.audits, null, 2)}</pre> : <p>{copy.noAudit}</p>}
+                    {item.record?.audits.length ? <DetailView className="platform-record-detail" label={copy.auditTrace} value={item.record.audits} /> : <p>{copy.noAudit}</p>}
                   </section>
                 </div>
               ) : <p>{copy.activeAuthorMetadataOnly}</p>}
@@ -112,12 +113,12 @@ export default function AuthorRecordsPage({ scenarioId, onLoggedOut }: AuthorRec
             <article className="platform-card-tree" key={card.cardId}>
               <header><strong>{card.name}</strong>{card.readOnly ? <span className="platform-status-badge">{copy.readOnly}</span> : null}</header>
               <small>{copy.cardOwner(card.ownerAccountId)}</small>
-              <pre>{JSON.stringify(card.sheet, null, 2)}</pre>
+              <DetailView className="platform-record-detail" label={card.name} value={card.sheet} />
               <ol>
                 {card.chapters.map((chapter) => (
                   <li key={chapter.nodeId}>
                     <strong>{copy.cardNodeKind(chapter.kind)}</strong>
-                    <pre>{JSON.stringify(chapter.experience, null, 2)}</pre>
+                    <DetailView className="platform-record-detail" label={copy.cardNodeKind(chapter.kind)} value={chapter.experience} />
                   </li>
                 ))}
               </ol>

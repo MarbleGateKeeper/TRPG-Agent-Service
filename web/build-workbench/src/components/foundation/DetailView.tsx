@@ -14,7 +14,7 @@ function DetailValue({ node }: { node: DetailNode }) {
       return node.empty ? <span className="detail-empty">{copy.detailEmptyObject}</span> : (
         <dl className="detail-object">
           {node.children.map((child) => (
-            <div key={child.path}>
+            <div key={String(child.key)}>
               <dt>{String(child.key)}</dt>
               <dd><DetailValue node={child} /></dd>
             </div>
@@ -24,7 +24,7 @@ function DetailValue({ node }: { node: DetailNode }) {
     case "array":
       return node.empty ? <span className="detail-empty">{copy.detailEmptyArray}</span> : (
         <ol className="detail-array">
-          {node.children.map((child) => <li key={child.path}><DetailValue node={child} /></li>)}
+          {node.children.map((child, index) => <li key={index}><DetailValue node={child} /></li>)}
         </ol>
       );
     case "null":
@@ -37,6 +37,10 @@ function DetailValue({ node }: { node: DetailNode }) {
       return <span className="detail-number">{node.value}</span>;
     case "string":
       return <span className="detail-string">{node.value}</span>;
+    case "guard":
+      return <span className="detail-guard">
+        {node.guard === "cycle" ? copy.detailCycleGuard : copy.detailDepthGuard}
+      </span>;
   }
 }
 

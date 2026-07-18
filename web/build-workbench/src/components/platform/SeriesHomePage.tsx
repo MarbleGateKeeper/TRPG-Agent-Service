@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { platformRecords, type SeriesHome } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import DetailView from "../foundation/DetailView";
 
 type SeriesHomePageProps = {
   seriesId: string;
@@ -64,7 +65,7 @@ export default function SeriesHomePage({ seriesId, onLoggedOut }: SeriesHomePage
               <article key={item.id}>
                 <strong>{item.title}</strong>
                 <p>{item.summary || copy.noSummary}</p>
-                {item.stateDelta ? <pre>{JSON.stringify(item.stateDelta, null, 2)}</pre> : null}
+                {item.stateDelta ? <DetailView className="platform-record-detail" label={item.title} value={item.stateDelta} /> : null}
               </article>
             )) : <p>{copy.noEncyclopedia}</p>}
           </div>

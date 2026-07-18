@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { platformRecords, type PersonalRecord } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import DetailView from "../foundation/DetailView";
 
 type PersonalRecordPageProps = {
   onLoggedOut: () => void;
@@ -77,7 +78,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
           {record.cards.length ? record.cards.map((card) => (
             <article className="platform-card-tree" key={card.id}>
               <header><strong>{card.name}</strong>{card.retired ? <span className="platform-status-badge">{copy.retired}</span> : null}</header>
-              <pre>{JSON.stringify(card.sheet, null, 2)}</pre>
+              <DetailView className="platform-record-detail" label={card.name} value={card.sheet} />
               <ol>
                 {orderedNodes(card.nodes).map(({ node, depth }) => {
                   const terminalClass = node.kind === "died"
@@ -88,7 +89,7 @@ export default function PersonalRecordPage({ onLoggedOut }: PersonalRecordPagePr
                   return (
                     <li className={terminalClass} key={node.id} style={{ marginInlineStart: `${Math.min(depth, 8) * 1.25}rem` }}>
                       <strong>{copy.cardNodeKind(node.kind)}</strong>
-                      {node.experience.length ? <pre>{JSON.stringify(node.experience, null, 2)}</pre> : <small>{copy.noExperience}</small>}
+                      {node.experience.length ? <DetailView className="platform-record-detail" label={copy.cardNodeKind(node.kind)} value={node.experience} /> : <small>{copy.noExperience}</small>}
                       {node.sourceTableId ? <Link to={`/platform/tables/${encodeURIComponent(node.sourceTableId)}/record`}>{copy.openSourceTable}</Link> : null}
                     </li>
                   );

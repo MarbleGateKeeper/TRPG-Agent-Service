@@ -9,6 +9,7 @@ import {
 } from "../../api/platformRecords";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import DetailView from "../foundation/DetailView";
 
 type TableRecordPageProps = {
   tableId: string;
@@ -128,7 +129,7 @@ export default function TableRecordPage({ tableId, onLoggedOut }: TableRecordPag
           <>
             <p>{record.settlement.summary}</p>
             {record.endingNarrative ? <blockquote>{record.endingNarrative}</blockquote> : null}
-            <details><summary>{copy.seatSlices}</summary><pre>{JSON.stringify(record.settlement.seatSummaries, null, 2)}</pre></details>
+            <details><summary>{copy.seatSlices}</summary><DetailView className="platform-record-detail" label={copy.seatSlices} value={record.settlement.seatSummaries} /></details>
           </>
         ) : <p>{copy.activeMetadataOnly}</p>}
       </section>
@@ -165,7 +166,7 @@ export default function TableRecordPage({ tableId, onLoggedOut }: TableRecordPag
               <article key={snapshot.id}>
                 <strong>{snapshot.cardName}</strong>
                 <small>{copy.snapshotTakenAt(snapshot.takenAt)}</small>
-                <pre>{JSON.stringify(snapshot.sheet, null, 2)}</pre>
+                <DetailView className="platform-record-detail" label={snapshot.cardName} value={snapshot.sheet} />
               </article>
             )) : <p>{copy.noSnapshots}</p>}
           </div>

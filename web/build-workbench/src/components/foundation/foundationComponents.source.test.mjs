@@ -81,6 +81,12 @@ test("DetailView renders every normalized value kind without JSON pre blocks", a
   assert.match(detail, /case "object"/);
   assert.match(detail, /case "array"/);
   assert.match(detail, /case "null"/);
+  assert.match(detail, /case "guard"/);
+  assert.match(detail, /detailCycleGuard/);
+  assert.match(detail, /detailDepthGuard/);
+  assert.doesNotMatch(detail, /key=\{child\.path\}/);
+  assert.match(detail, /key=\{String\(child\.key\)\}/);
+  assert.match(detail, /key=\{index\}/);
   assert.doesNotMatch(detail, /JSON\.stringify/);
   assert.doesNotMatch(detail, /<pre/);
 });

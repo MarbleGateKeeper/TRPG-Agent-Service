@@ -852,6 +852,13 @@ button {
   max-height: 34rem;
 }
 
+.platform-record-detail {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-raised);
+  padding: var(--sp-3);
+}
+
 .platform-card-tree-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
 }
@@ -3550,7 +3557,8 @@ button:disabled,
 .detail-object dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .detail-array { display: grid; gap: var(--sp-2); padding-inline-start: var(--sp-5); }
 .detail-empty,
-.detail-null { color: var(--ink-faint); font-style: italic; }
+.detail-null,
+.detail-guard { color: var(--ink-faint); font-style: italic; }
 .detail-number { color: var(--persimmon); font-family: var(--font-mono); }
 .detail-boolean { color: var(--amber); }
 .detail-boolean.is-true { color: var(--bamboo); }

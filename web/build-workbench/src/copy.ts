@@ -31,6 +31,8 @@ export const workbenchCopy = {
     detailNull: "无值",
     detailTrue: "是",
     detailFalse: "否",
+    detailCycleGuard: "此处引用了上层内容，已停止重复展开。",
+    detailDepthGuard: "内容嵌套过深，已停止继续展开。",
   },
   appTitle: "手稿工坊",
   appSubtitle: "持久化世界创作台",

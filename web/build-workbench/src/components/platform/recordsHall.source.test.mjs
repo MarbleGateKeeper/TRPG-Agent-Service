@@ -40,6 +40,22 @@ test("series home renders all four records sections and source links", () => {
   assert.match(seriesSource, /onLoggedOut\(\)/);
 });
 
+test("records pages preserve their read calls, logout handoff, and hidden-as-not-found presentation", () => {
+  const contracts = [
+    [seriesSource, /platformRecords\.seriesHome\(seriesId\)/, /copy\.loadFailed/],
+    [tableSource, /platformRecords\.tableRecord\(tableId\)/, /copy\.notFound/],
+    [personalSource, /platformRecords\.personalRecord\(\)/, /copy\.loadFailed/],
+    [authorSource, /platformRecords\.authorScenarioTables\(scenarioId\)/, /copy\.notFound/],
+  ];
+  for (const [source, readCall, failureCopy] of contracts) {
+    assert.match(source, readCall);
+    assert.match(source, /cause instanceof PlatformAuthError && cause\.status === 401/);
+    assert.match(source, /onLoggedOut\(\)/);
+    assert.match(source, failureCopy);
+  }
+  assert.match(authorSource, /platformRecords\.authorSeriesCards\(data\.scenario\.seriesId, search\)/);
+});
+
 test("table record reads each member incrementally without rendering author audit", () => {
   assert.match(tableSource, /platformRecords\.tableRecord/);
   assert.match(tableSource, /platformRecords\.tableResource/);
@@ -51,6 +67,35 @@ test("table record reads each member incrementally without rendering author audi
   assert.match(tableSource, /reopenHref/);
   assert.doesNotMatch(tableSource, /record\.audits/);
   assert.doesNotMatch(tableSource, /authorView/);
+});
+
+test("table record keeps the 2000-character plain-text reader as its only pre block", () => {
+  assert.match(tableSource, /const PAGE_SIZE = 2_000/);
+  assert.match(tableSource, /tableResource\(tableId, resource\.resourceId, offset, PAGE_SIZE\)/);
+  assert.match(tableSource, /setText\(\(current\) => current \+ page\.text\)/);
+  assert.match(tableSource, /setNextOffset\(page\.nextOffset\)/);
+  assert.match(tableSource, /setDone\(page\.done\)/);
+  assert.match(tableSource, /<pre>\{text \|\| copy\.emptyResource\}<\/pre>/);
+  assert.equal(tableSource.match(/<pre\b/g)?.length ?? 0, 1);
+});
+
+test("records hall structures every JSON detail with DetailView", () => {
+  for (const source of [seriesSource, tableSource, personalSource, authorSource]) {
+    assert.match(source, /foundation\/DetailView/);
+    assert.doesNotMatch(source, /JSON\.stringify/);
+  }
+  for (const source of [seriesSource, personalSource, authorSource]) {
+    assert.doesNotMatch(source, /<pre\b/);
+  }
+
+  assert.match(personalSource, /<DetailView[^>]*value=\{card\.sheet\}/);
+  assert.match(personalSource, /<DetailView[^>]*value=\{node\.experience\}/);
+  assert.match(tableSource, /<DetailView[^>]*value=\{record\.settlement\.seatSummaries\}/);
+  assert.match(tableSource, /<DetailView[^>]*value=\{snapshot\.sheet\}/);
+  assert.match(seriesSource, /<DetailView[^>]*value=\{item\.stateDelta\}/);
+  assert.match(authorSource, /<DetailView[^>]*value=\{item\.record\.audits\}/);
+  assert.match(authorSource, /<DetailView[^>]*value=\{card\.sheet\}/);
+  assert.match(authorSource, /<DetailView[^>]*value=\{chapter\.experience\}/);
 });
 
 test("personal record shows card trees, terminal distinctions, tables and awards", () => {
