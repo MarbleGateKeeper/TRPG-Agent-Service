@@ -393,6 +393,10 @@ class ContentPackageStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ContentPackageVersionRecord, version_id))
 
+    def version_parameters_locked(self, version_id: str) -> bool:
+        with session_scope(self.engine) as session:
+            return _content_package_version_is_pinned(session, version_id)
+
     def version_for_artifact(
         self,
         artifact_id: str,
@@ -620,6 +624,14 @@ class ScenarioStore:
     def get_version(self, version_id: str) -> ScenarioVersionRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ScenarioVersionRecord, version_id))
+
+    def version_parameters_locked(self, version_id: str) -> bool:
+        with session_scope(self.engine) as session:
+            return session.scalar(
+                select(PlayTableRecord.id)
+                .where(PlayTableRecord.scenario_version_id == version_id)
+                .limit(1)
+            ) is not None
 
     def update_version_parameters(
         self,

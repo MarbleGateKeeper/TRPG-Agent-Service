@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Archive, ArrowDown, Check, Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
+import { Archive, ArrowDown, Check, ClipboardCheck, Download, FileUp, Library, Plus, Rocket, Trash2 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
 import {
@@ -23,6 +23,7 @@ import {
   creationSupportsOverlay,
   type WorkCreationKind,
 } from "./workCreationModel.ts";
+import { releaseConfirmationPath } from "./releaseConfirmationModel.ts";
 
 type WorksPageProps = {
   onLoggedOut: () => void;
@@ -103,7 +104,15 @@ function GrantManager({
   );
 }
 
-function VersionList({ versions }: { versions: EntityVersion[] }) {
+function VersionList({
+  versions,
+  productType,
+  entityId,
+}: {
+  versions: EntityVersion[];
+  productType: ProductType;
+  entityId: string;
+}) {
   const copy = workbenchCopy.platform.works;
   if (!versions.length) {
     return <p>{copy.noVersions}</p>;
@@ -117,18 +126,32 @@ function VersionList({ versions }: { versions: EntityVersion[] }) {
             <div>
               <strong>{copy.versionLabel(version.version)}</strong>
               <span>{version.migrationNotes || copy.noMigrationNotes}</span>
+              {productType === "scenario" ? (
+                <span>{copy.versionPlayerRange(version.minPlayers ?? null, version.maxPlayers ?? null)}</span>
+              ) : null}
               {version.versionSpectrum ? <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
                 <strong>{copy.scenarioVersionLabel(version.versionSpectrum.scenarioVersion.version)}</strong>
                 {[...version.versionSpectrum.ruleStack, ...version.versionSpectrum.backgroundStack].map((entry) => <span key={entry.id}>{copy.packageVersionLabel(entry.name, entry.version, entry.majorUpgrade)}</span>)}
               </div> : null}
             </div>
-            <a
-              className="platform-secondary-button"
-              href={`/platform/api/author/artifacts/by-version/${encodeURIComponent(version.id)}/download`}
-            >
-              <Download aria-hidden="true" size={16} />
-              {copy.downloadVersion}
-            </a>
+            <div className="platform-version-actions">
+              {!version.parametersLocked ? (
+                <Link
+                  className="platform-secondary-button"
+                  to={releaseConfirmationPath(productType, entityId, version.id)}
+                >
+                  <ClipboardCheck aria-hidden="true" size={16} />
+                  {copy.completeReleaseInformation}
+                </Link>
+              ) : null}
+              <a
+                className="platform-secondary-button"
+                href={`/platform/api/author/artifacts/by-version/${encodeURIComponent(version.id)}/download`}
+              >
+                <Download aria-hidden="true" size={16} />
+                {copy.downloadVersion}
+              </a>
+            </div>
           </li>
         ))}
       </ul>
@@ -568,7 +591,11 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                   <option value="public">{copy.publicLevel}</option>
                 </select>
               </label>
-              <VersionList versions={scenario.versions} />
+              <VersionList
+                versions={scenario.versions}
+                productType="scenario"
+                entityId={scenario.id}
+              />
               <GrantManager
                 subjectId={scenario.id}
                 subjectKind="scenarios"
@@ -601,7 +628,11 @@ export default function WorksPage({ onLoggedOut }: WorksPageProps) {
                 <p>{copy.packageKind(item.kind, item.overlay)}</p>
                 <p>{item.summary || copy.noSummary}</p>
               </header>
-              <VersionList versions={item.versions} />
+              <VersionList
+                versions={item.versions}
+                productType={item.kind === "rule" ? "rule-package" : "background-package"}
+                entityId={item.id}
+              />
               <button
                 className="platform-primary-button"
                 disabled={busy}

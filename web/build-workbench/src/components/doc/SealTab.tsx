@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, Download, PackageCheck, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import type { SealWorkbenchResult } from "../../api/seal.ts";
 import type { ReadinessReadOptions } from "../../state/readinessCache.ts";
 import {
@@ -21,6 +22,10 @@ import type {
   WorkbenchPreview,
 } from "../../types";
 import ReviewBadge from "./ReviewBadge.tsx";
+import {
+  isReleaseProductType,
+  releaseConfirmationPath,
+} from "../platform/releaseConfirmationModel.ts";
 import {
   artifactDownloadHref,
   artifactLabel,
@@ -114,6 +119,14 @@ export default function SealTab({
   const productDescription = productTypeDescription(selectedProductType);
   const resolvedDependencyLines = dependencyLines(readiness.resolvedDependencies);
   const sealPresentation = sealResultPresentation(sealResult, selectedProductType);
+  const releaseConfirmationHref = sealPresentation?.kind === "success"
+    && isReleaseProductType(selectedProductType)
+    ? releaseConfirmationPath(
+        selectedProductType,
+        sealPresentation.entityId,
+        sealPresentation.versionId,
+      )
+    : null;
 
   useEffect(() => {
     const requestId = readinessRequestId.current + 1;
@@ -309,6 +322,11 @@ export default function SealTab({
         <p className="operation-message seal-result" role="status">
           <Check aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.sealMaterialized(sealPresentation.versionId)}</span>
+          {releaseConfirmationHref ? (
+            <Link className="platform-secondary-button" to={releaseConfirmationHref}>
+              {workbenchCopy.doc.completeReleaseInformation}
+            </Link>
+          ) : null}
         </p>
       )}
       {sealPresentation?.kind === "failure" && (

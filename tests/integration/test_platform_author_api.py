@@ -295,6 +295,7 @@ def test_author_can_repeatedly_patch_unpinned_version_parameters_and_read_them_b
         "migrationNotes": "Characters keep their old resolve score.",
         "majorUpgrade": True,
         "preservePrevious": True,
+        "parametersLocked": False,
     }
     assert scenario_update.status_code == 200
     assert scenario_second_update.status_code == 200
@@ -385,6 +386,17 @@ def test_version_parameter_patch_requires_owner_creator_and_locks_after_table_pi
         json={"migrationNotes": "Still editable."},
     )
     assert unrelated_update.status_code == 200
+
+    works = client.get("/platform/api/author/works").json()
+    package_versions = {
+        item["id"]: item["versions"][0]
+        for item in works["contentPackages"]
+    }
+    [stored_scenario] = works["scenarios"]
+    assert stored_scenario["versions"][0]["parametersLocked"] is True
+    assert package_versions[rule["id"]]["parametersLocked"] is True
+    assert package_versions[background["id"]]["parametersLocked"] is True
+    assert package_versions[unreferenced["id"]]["parametersLocked"] is False
 
     app.state.account_store.set_flags(account.id, can_create=False, now=NOW)
     capability_blocked = client.patch(

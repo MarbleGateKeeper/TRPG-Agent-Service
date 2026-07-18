@@ -442,6 +442,101 @@
   color: var(--ink-soft);
   font-size: var(--fs-caption)
 }
+.platform-version-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sp-2)
+}
+.platform-release-page {
+  display: grid;
+  width: min(100%, 64rem);
+  margin: 0 auto;
+  gap: var(--sp-5)
+}
+.platform-release-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  border-bottom: var(--line-w) solid var(--line-strong);
+  padding-bottom: var(--sp-4)
+}
+.platform-release-header > svg {
+  color: var(--amber)
+}
+.platform-release-header > div {
+  min-width: min(18rem, 100%);
+  flex: 1 1 24rem;
+  overflow-wrap: anywhere
+}
+.platform-release-header span {
+  color: var(--ink-soft);
+  font-size: var(--fs-caption)
+}
+.platform-release-header h1 {
+  margin: var(--sp-1) 0;
+  font-family: var(--font-doc);
+  font-size: var(--fs-page)
+}
+.platform-release-header p {
+  margin: 0;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere
+}
+.platform-release-stacks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+  gap: var(--sp-4)
+}
+.platform-release-stacks > div {
+  min-width: 0;
+  border-top: var(--line-w) solid var(--line);
+  padding-top: var(--sp-3)
+}
+.platform-release-stacks h2 {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-doc);
+  font-size: var(--fs-panel)
+}
+.platform-release-form {
+  display: grid;
+  gap: var(--sp-4);
+  border-block: var(--line-w) solid var(--line);
+  padding-block: var(--sp-4)
+}
+.platform-release-player-range,
+.platform-release-switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: var(--sp-3)
+}
+.platform-release-switches .form-field > input[type="checkbox"] {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  padding: 0
+}
+.platform-release-actions {
+  display: flex;
+  justify-content: flex-end
+}
+.platform-release-lock {
+  display: flex;
+  margin: 0;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  border-left: 3px solid var(--amber);
+  background: var(--paper-inset);
+  color: var(--ink-soft);
+  line-height: 1.6;
+  padding: var(--sp-3)
+}
+.platform-release-lock > svg {
+  flex: 0 0 auto;
+  margin-top: 0.2rem
+}
 .platform-icon-button {
   display: inline-flex;
   align-items: center;

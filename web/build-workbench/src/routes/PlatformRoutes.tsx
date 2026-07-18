@@ -9,6 +9,7 @@ import CardLibraryPage from "../components/platform/CardLibraryPage.tsx";
 import CanonTreePage from "../components/platform/CanonTreePage.tsx";
 import LoginPage from "../components/platform/LoginPage.tsx";
 import PersonalRecordPage from "../components/platform/PersonalRecordPage.tsx";
+import ReleaseConfirmationPage from "../components/platform/ReleaseConfirmationPage.tsx";
 import SeriesHomePage from "../components/platform/SeriesHomePage.tsx";
 import TableRecordPage from "../components/platform/TableRecordPage.tsx";
 import TablesPage from "../components/platform/TablesPage.tsx";
@@ -122,6 +123,17 @@ function PlatformContent({
     return canAccessPlatformPage(route.page, account.canCreate)
       ? <WorksPage onLoggedOut={loggedOut} />
       : accountPage;
+  }
+  if (route.page === "release-confirmation") {
+    return canAccessPlatformPage(route.page, account.canCreate) ? (
+      <ReleaseConfirmationPage
+        key={routeInstanceKey(route)}
+        productType={route.productType}
+        entityId={route.entityId}
+        versionId={route.versionId}
+        onLoggedOut={loggedOut}
+      />
+    ) : accountPage;
   }
   if (route.page === "tables") {
     return <TablesPage key={routeInstanceKey(route)} tableId={route.tableId} onLoggedOut={loggedOut} />;

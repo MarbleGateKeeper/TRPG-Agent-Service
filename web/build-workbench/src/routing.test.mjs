@@ -10,6 +10,16 @@ test("parseAppRoute recognizes every public, platform, and workbench URL", () =>
     ["/", { kind: "home" }],
     ["/platform", { kind: "platform", page: "account" }],
     ["/platform/works", { kind: "platform", page: "works" }],
+    [
+      "/platform/author/releases/rule-package/package%201/version%201",
+      {
+        kind: "platform",
+        page: "release-confirmation",
+        productType: "rule-package",
+        entityId: "package 1",
+        versionId: "version 1",
+      },
+    ],
     ["/platform/tables", { kind: "platform", page: "tables", tableId: null }],
     ["/platform/tables/table%201", { kind: "platform", page: "tables", tableId: "table 1" }],
     ["/platform/tables/table%201/record", { kind: "platform", page: "table-record", tableId: "table 1" }],
@@ -55,7 +65,7 @@ test("creator access protects works and series management without hiding shared 
   for (const page of ["account", "tables", "table-record", "series", "cards", "record", "author-records"]) {
     assert.equal(canAccessPlatformPage(page, false), true, page);
   }
-  for (const page of ["works", "series-manage"]) {
+  for (const page of ["works", "series-manage", "release-confirmation"]) {
     assert.equal(canAccessPlatformPage(page, false), false, page);
     assert.equal(canAccessPlatformPage(page, true), true, page);
   }
@@ -76,6 +86,8 @@ test("route instance keys isolate every parameterized resource and list boundary
     "/platform/series/series_b/manage",
     "/platform/author/scenarios/scenario_a/records",
     "/platform/author/scenarios/scenario_b/records",
+    "/platform/author/releases/scenario/scenario_a/version_a",
+    "/platform/author/releases/scenario/scenario_a/version_b",
   ].map(parseAppRoute);
 
   const keys = routes.map(routeInstanceKey);
@@ -92,6 +104,7 @@ test("route instance keys remain stable for the same resource", () => {
     "/platform/series/series_a",
     "/platform/series/series_a/manage",
     "/platform/author/scenarios/scenario_a/records",
+    "/platform/author/releases/scenario/scenario_a/version_a",
   ]) {
     assert.equal(routeInstanceKey(parseAppRoute(pathname)), routeInstanceKey(parseAppRoute(pathname)));
   }

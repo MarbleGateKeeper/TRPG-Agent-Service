@@ -163,6 +163,7 @@ test("seal result presentation requires a valid result for the selected product"
 
   assert.deepEqual(present(materialized, "rule-package"), {
     kind: "success",
+    entityId: "rule_1",
     versionId: "version_rule_7",
   });
   assert.deepEqual(present(failed, "rule-package"), { kind: "failure" });
@@ -183,6 +184,7 @@ test("seal result presentation requires a valid result for the selected product"
   assert.equal(present(materialized, "scenario"), null);
   assert.deepEqual(present(materialized, "rule-package"), {
     kind: "success",
+    entityId: "rule_1",
     versionId: "version_rule_7",
   });
 });

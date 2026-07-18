@@ -32,7 +32,7 @@ export interface SealedProductResult {
 }
 
 export type SealResultPresentation =
-  | { kind: "success"; versionId: string }
+  | { kind: "success"; entityId: string; versionId: string }
   | { kind: "failure" }
   | null;
 
@@ -114,9 +114,10 @@ export function sealResultPresentation(
   if (result.rowNative.status === "failed") {
     return { kind: "failure" };
   }
+  const entityId = result.rowNative.entityId?.trim();
   const versionId = result.rowNative.versionId?.trim();
-  if (result.rowNative.status === "materialized" && versionId) {
-    return { kind: "success", versionId };
+  if (result.rowNative.status === "materialized" && entityId && versionId) {
+    return { kind: "success", entityId, versionId };
   }
   return null;
 }

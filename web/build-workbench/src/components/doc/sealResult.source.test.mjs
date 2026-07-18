@@ -98,6 +98,10 @@ test("SealTab renders materialized versions and failed recovery guidance", async
 
   assert.match(sealTab, /sealPresentation\?\.kind === "success"/);
   assert.match(sealTab, /workbenchCopy\.doc\.sealMaterialized\(sealPresentation\.versionId\)/);
+  assert.match(sealTab, /releaseConfirmationPath\(/);
+  assert.match(sealTab, /isReleaseProductType\(selectedProductType\)/);
+  assert.match(sealTab, /sealPresentation\.entityId/);
+  assert.match(sealTab, /workbenchCopy\.doc\.completeReleaseInformation/);
   assert.match(sealTab, /sealPresentation\?\.kind === "failure"/);
   assert.match(sealTab, /workbenchCopy\.doc\.sealMaterializationFailed/);
   assert.match(workbenchCopy.doc.sealMaterialized("version_7"), /version_7/);

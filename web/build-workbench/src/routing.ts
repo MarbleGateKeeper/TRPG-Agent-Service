@@ -1,6 +1,7 @@
 export type PlatformPage =
   | "account"
   | "works"
+  | "release-confirmation"
   | "tables"
   | "table-record"
   | "series"
@@ -14,6 +15,13 @@ export type AppRoute =
   | { kind: "workbench"; sessionId: string }
   | { kind: "platform"; page: "account" }
   | { kind: "platform"; page: "works" }
+  | {
+      kind: "platform";
+      page: "release-confirmation";
+      productType: "scenario" | "background-package" | "rule-package";
+      entityId: string;
+      versionId: string;
+    }
   | { kind: "platform"; page: "tables"; tableId: string | null }
   | { kind: "platform"; page: "table-record"; tableId: string }
   | { kind: "platform"; page: "series"; seriesId: string }
@@ -22,7 +30,9 @@ export type AppRoute =
   | { kind: "platform"; page: "record" }
   | { kind: "platform"; page: "author-records"; scenarioId: string };
 
-const creatorPages = new Set<PlatformPage>(["works", "series-manage"]);
+const creatorPages = new Set<PlatformPage>(["works", "series-manage", "release-confirmation"]);
+
+const releaseProductTypes = new Set(["scenario", "background-package", "rule-package"]);
 
 function decodedSegment(segment: string | undefined): string | null {
   if (!segment) {
@@ -66,6 +76,24 @@ export function parseAppRoute(pathname: string): AppRoute {
     if (segments.length === 5 && segments[2] === "series" && segments[4] === "manage") {
       const seriesId = decodedSegment(segments[3]);
       if (seriesId !== null) return { kind: "platform", page: "series-manage", seriesId };
+    }
+    if (
+      segments.length === 7
+      && segments[2] === "author"
+      && segments[3] === "releases"
+      && releaseProductTypes.has(segments[4])
+    ) {
+      const entityId = decodedSegment(segments[5]);
+      const versionId = decodedSegment(segments[6]);
+      if (entityId !== null && versionId !== null) {
+        return {
+          kind: "platform",
+          page: "release-confirmation",
+          productType: segments[4] as "scenario" | "background-package" | "rule-package",
+          entityId,
+          versionId,
+        };
+      }
     }
     if (
       segments.length === 6
@@ -112,6 +140,8 @@ export function routeInstanceKey(route: AppRoute): string {
       return `platform:series-manage:${encodeURIComponent(route.seriesId)}`;
     case "author-records":
       return `platform:author-records:${encodeURIComponent(route.scenarioId)}`;
+    case "release-confirmation":
+      return `platform:release-confirmation:${encodeURIComponent(route.productType)}:${encodeURIComponent(route.entityId)}:${encodeURIComponent(route.versionId)}`;
     default:
       return `platform:${route.page}`;
   }

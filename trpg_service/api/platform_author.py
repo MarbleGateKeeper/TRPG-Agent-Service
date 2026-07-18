@@ -183,7 +183,10 @@ def _content_package_payload(record: ContentPackageRecord) -> dict:
     }
 
 
-def _content_package_version_payload(record: ContentPackageVersionRecord) -> dict:
+def _content_package_version_payload(
+    request: Request,
+    record: ContentPackageVersionRecord,
+) -> dict:
     return {
         "id": record.id,
         "packageId": record.package_id,
@@ -192,6 +195,9 @@ def _content_package_version_payload(record: ContentPackageVersionRecord) -> dic
         "migrationNotes": record.migration_notes,
         "majorUpgrade": record.major_upgrade,
         "preservePrevious": record.preserve_previous,
+        "parametersLocked": request.app.state.content_package_store.version_parameters_locked(
+            record.id
+        ),
     }
 
 
@@ -236,6 +242,9 @@ def _scenario_version_payload(request: Request, record: ScenarioVersionRecord) -
         "migrationNotes": record.migration_notes,
         "majorUpgrade": record.major_upgrade,
         "preservePrevious": record.preserve_previous,
+        "parametersLocked": request.app.state.scenario_store.version_parameters_locked(
+            record.id
+        ),
         "ruleStackPackages": rule_stack,
         "backgroundStackPackages": background_stack,
         "versionSpectrum": {
@@ -430,7 +439,7 @@ def update_content_package_version_parameters(
         )
     except LibraryError as error:
         _raise_library_http_error(error)
-    return _content_package_version_payload(record)
+    return _content_package_version_payload(request, record)
 
 
 @router.post("/scenarios", status_code=status.HTTP_201_CREATED)
@@ -623,7 +632,7 @@ def list_works(request: Request, account: PlatformAccount):
             {
                 **_content_package_payload(record),
                 "versions": [
-                    _content_package_version_payload(version)
+                    _content_package_version_payload(request, version)
                     for version in request.app.state.content_package_store.versions_for(record.id)
                 ],
             }

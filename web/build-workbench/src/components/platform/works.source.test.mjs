@@ -25,6 +25,9 @@ test("WorksPage exposes works, versions, grants, import, export, and workbench e
   assert.match(worksSource, /importPackage/);
   assert.match(worksSource, /openWorkbenchSession/);
   assert.match(worksSource, /by-version/);
+  assert.match(worksSource, /releaseConfirmationPath/);
+  assert.match(worksSource, /!version\.parametersLocked/);
+  assert.match(worksSource, /versionPlayerRange\(version\.minPlayers/);
   assert.doesNotMatch(worksSource, HARDCODED_CJK);
 });
 

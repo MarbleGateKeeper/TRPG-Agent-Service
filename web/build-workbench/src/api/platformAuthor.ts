@@ -18,6 +18,11 @@ export type EntityVersion = {
   version: number;
   artifactId: string | null;
   migrationNotes: string | null;
+  minPlayers?: number | null;
+  maxPlayers?: number | null;
+  majorUpgrade: boolean;
+  preservePrevious: boolean;
+  parametersLocked: boolean;
   ruleStackPackages?: Array<{ id: string; packageId?: string; name: string; version: number | null; majorUpgrade: boolean }>;
   backgroundStackPackages?: Array<{ id: string; packageId?: string; name: string; version: number | null; majorUpgrade: boolean }>;
   versionSpectrum?: {
@@ -139,7 +144,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
-function jsonRequest<T>(path: string, method: "POST" | "DELETE", payload?: unknown): Promise<T> {
+function jsonRequest<T>(path: string, method: "POST" | "PATCH" | "DELETE", payload?: unknown): Promise<T> {
   return request<T>(path, {
     method,
     headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
@@ -176,6 +181,38 @@ export async function createContentPackage(payload: {
   await jsonRequest(
     "/platform/api/author/content-packages",
     "POST",
+    payload,
+  );
+}
+
+export type VersionParameterPatch = {
+  migrationNotes: string | null;
+  majorUpgrade: boolean;
+  preservePrevious: boolean;
+  minPlayers?: number | null;
+  maxPlayers?: number | null;
+};
+
+export function updateScenarioVersionParameters(
+  scenarioId: string,
+  versionId: string,
+  payload: VersionParameterPatch,
+): Promise<EntityVersion> {
+  return jsonRequest(
+    `/platform/api/author/scenarios/${encodeURIComponent(scenarioId)}/versions/${encodeURIComponent(versionId)}`,
+    "PATCH",
+    payload,
+  );
+}
+
+export function updateContentPackageVersionParameters(
+  packageId: string,
+  versionId: string,
+  payload: VersionParameterPatch,
+): Promise<EntityVersion> {
+  return jsonRequest(
+    `/platform/api/author/content-packages/${encodeURIComponent(packageId)}/versions/${encodeURIComponent(versionId)}`,
+    "PATCH",
     payload,
   );
 }
@@ -322,6 +359,8 @@ export const platformAuthor = {
   createSeries,
   createScenario,
   createContentPackage,
+  updateScenarioVersionParameters,
+  updateContentPackageVersionParameters,
   setPublishLevel,
   grantSubject,
   revokeSubject,
