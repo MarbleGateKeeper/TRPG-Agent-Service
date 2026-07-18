@@ -33,6 +33,10 @@ test("host participants keep console and preparation controls on one detail page
 test("table cards keep long identifiers inside the mobile viewport", () => {
   assert.match(stylesSource, /\.platform-table-card\s*>\s*\*\s*\{[^}]*min-width:\s*0/s);
   assert.match(stylesSource, /\.platform-table-card\s+p\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(
+    stylesSource,
+    /\.platform-table-list\s+li\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere/s,
+  );
 });
 
 test("TableConsolePage covers preparation and active table controls", () => {
