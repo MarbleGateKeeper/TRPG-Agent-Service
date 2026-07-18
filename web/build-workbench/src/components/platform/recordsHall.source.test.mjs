@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const seriesSource = read("./SeriesHomePage.tsx");
@@ -8,9 +9,9 @@ const tableSource = read("./TableRecordPage.tsx");
 const personalSource = read("./PersonalRecordPage.tsx");
 const authorSource = read("./AuthorRecordsPage.tsx");
 const apiSource = read("../../api/platformRecords.ts");
-const appSource = read("../../App.tsx");
+const appSource = read("../../routes/PlatformRoutes.tsx");
 const copySource = read("../../copy.ts");
-const stylesSource = read("../../styles.css");
+const stylesSource = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 test("records client exposes all read-only records hall operations", () => {
@@ -126,9 +127,9 @@ test("App routes all records hall pages without creator-gating the series home",
   ]) {
     assert.match(appSource, new RegExp(`<${component}`));
   }
-  assert.match(appSource, /\/platform\/record/);
-  assert.match(appSource, /tables\/:tableId\/record/);
-  assert.match(appSource, /author\/scenarios\/:scenarioId\/records/);
+  assert.match(appSource, /route\.page === "record"/);
+  assert.match(appSource, /route\.page === "table-record"/);
+  assert.match(appSource, /route\.page === "author-records"/);
   assert.doesNotMatch(appSource, /account\.canCreate\s*&&\s*seriesId !== null/);
 });
 
@@ -155,7 +156,7 @@ test("records hall layout collapses to one column on mobile", () => {
   assert.match(stylesSource, /\.platform-records-grid\s*\{[^}]*grid-template-columns:/s);
   assert.match(
     stylesSource,
-    /@media\s*\(max-width:\s*960px\)[\s\S]*?\.platform-records-grid\s*\{[^}]*grid-template-columns:\s*1fr;/,
+    /@media\s*\(max-width:\s*960px\)[\s\S]*?\.platform-records-grid\s*\{[^}]*grid-template-columns:\s*1fr;?/,
   );
   assert.match(stylesSource, /overflow-wrap:\s*anywhere/);
 });

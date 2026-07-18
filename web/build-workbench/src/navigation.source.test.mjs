@@ -3,7 +3,16 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const readIfExists = (path) => {
+  try {
+    return read(path);
+  } catch {
+    return "";
+  }
+};
 const appSource = read("./App.tsx");
+const platformRouteSource = readIfExists("./routes/PlatformRoutes.tsx");
+const workbenchRouteSource = readIfExists("./routes/WorkbenchRoute.tsx");
 const clientSource = read("./api/client.ts");
 const platformSources = readdirSync(new URL("./components/platform/", import.meta.url), { withFileTypes: true })
   .filter((entry) => entry.isFile() && entry.name.endsWith(".tsx"))
@@ -17,24 +26,30 @@ const navigationSources = [
     .map((entry) => entry.source),
 ];
 
-test("App uses a declarative browser router and remounts workbench state by session", () => {
+test("App uses a declarative browser router and the workbench route remounts state by session", () => {
   assert.match(appSource, /createBrowserRouter/);
   assert.match(appSource, /<RouterProvider router=\{router\}/);
-  assert.match(appSource, /path:\s*"\/platform"/);
+  assert.match(appSource, /path:\s*"\/platform\/\*"/);
   assert.match(appSource, /path:\s*"\/build-workbench\/:sessionId"/);
-  assert.match(appSource, /key=\{sessionId\}/);
+  assert.match(workbenchRouteSource, /key=\{sessionId\}/);
+});
+
+test("reserved build-workbench service paths keep the home fallback", () => {
+  assert.match(appSource, /parseAppRoute\(location\.pathname\)/);
+  assert.match(appSource, /route\.kind\s*===\s*"workbench"/);
+  assert.match(appSource, /route\.kind\s*===\s*"workbench"[\s\S]*?<WorkbenchRoute\s*\/>[\s\S]*?<HomePage\s*\/>/);
 });
 
 test("parameterized platform pages remount at resource identity boundaries", () => {
-  assert.match(appSource, /<TablesPage key=\{routeInstanceKey\(route\)\}/);
-  assert.match(appSource, /<TableRecordPage key=\{routeInstanceKey\(route\)\}/);
-  assert.match(appSource, /<SeriesHomePage key=\{routeInstanceKey\(route\)\}/);
-  assert.match(appSource, /className="platform-series-detail" key=\{routeInstanceKey\(route\)\}/);
-  assert.match(appSource, /<AuthorRecordsPage key=\{routeInstanceKey\(route\)\}/);
+  assert.match(platformRouteSource, /<TablesPage key=\{routeInstanceKey\(route\)\}/);
+  assert.match(platformRouteSource, /<TableRecordPage key=\{routeInstanceKey\(route\)\}/);
+  assert.match(platformRouteSource, /<SeriesHomePage key=\{routeInstanceKey\(route\)\}/);
+  assert.match(platformRouteSource, /className="platform-series-detail" key=\{routeInstanceKey\(route\)\}/);
+  assert.match(platformRouteSource, /<AuthorRecordsPage key=\{routeInstanceKey\(route\)\}/);
 });
 
 test("internal platform and workbench navigation stays inside the SPA", () => {
-  for (const source of [...navigationSources, worksSource]) {
+  for (const source of [...navigationSources, worksSource, platformRouteSource, workbenchRouteSource]) {
     assert.doesNotMatch(source, /window\.location\.href\s*=/);
   }
 

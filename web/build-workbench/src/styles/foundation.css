@@ -1,0 +1,115 @@
+.confirm-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  background: var(--overlay-backdrop);
+  padding: var(--sp-4)
+}
+.confirm-dialog {
+  display: grid;
+  width: min(28rem, 100%);
+  gap: var(--sp-4);
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-5)
+}
+.confirm-dialog > header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2)
+}
+.confirm-dialog > p {
+  margin: 0
+}
+.confirm-dialog > header h2 {
+  margin: 0;
+  font-family: var(--font-doc);
+  font-size: var(--fs-panel)
+}
+.confirm-dialog.is-destructive > header {
+  color: var(--vermilion)
+}
+.confirm-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2)
+}
+.toast-region {
+  position: fixed;
+  top: var(--sp-4);
+  right: var(--sp-4);
+  z-index: var(--z-toast);
+  display: grid;
+  width: min(24rem, calc(100vw - (2 * var(--sp-4))));
+  gap: var(--sp-2);
+  pointer-events: none
+}
+.toast-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-2);
+  border: var(--line-w) solid var(--line-strong);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--r-s);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  color: var(--ink);
+  padding: var(--sp-3);
+  pointer-events: auto
+}
+.toast-item.is-success { border-left-color: var(--bamboo)
+}
+.toast-item.is-error { border-left-color: var(--vermilion)
+}
+.toast-item > p { min-width: 0; margin: 0; overflow-wrap: anywhere
+}
+.toast-item > button { border: 0; background: transparent; color: var(--ink-soft); cursor: pointer
+}
+.form-field-hint { margin: 0; font-size: var(--fs-caption); color: var(--ink-faint)
+}
+.detail-view {
+  min-width: 0;
+  margin: 0
+}
+.detail-object {
+  min-width: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--sp-2)
+}
+.detail-object > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(8rem, 28%) minmax(0, 1fr);
+  gap: var(--sp-3);
+  border-bottom: var(--line-w) solid var(--line);
+  padding-bottom: var(--sp-2)
+}
+.detail-object dt { color: var(--ink-soft); font-size: var(--fs-caption); overflow-wrap: anywhere
+}
+.detail-object dd { min-width: 0; margin: 0; overflow-wrap: anywhere
+}
+.detail-array {
+  min-width: 0;
+  margin: 0; display: grid; gap: var(--sp-2); padding-inline-start: var(--sp-5)
+}
+.detail-empty { color: var(--ink-faint); font-style: italic
+}
+.detail-null { color: var(--ink-faint); font-style: italic
+}
+.detail-guard { color: var(--ink-faint); font-style: italic
+}
+.detail-number { color: var(--persimmon); font-family: var(--font-mono)
+}
+.detail-boolean { color: var(--amber)
+}
+.detail-boolean.is-true { color: var(--bamboo)
+}
+.detail-string { white-space: pre-wrap; overflow-wrap: anywhere
+}

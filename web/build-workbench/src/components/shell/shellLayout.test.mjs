@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveShellLayout, switchMobilePane } from "./shellLayout.ts";
+import { readFile } from "node:fs/promises";
+import { switchMobilePane } from "./shellLayout.ts";
 
-test("resolveShellLayout classifies desktop, compact, and mobile widths", () => {
-  assert.deepEqual(resolveShellLayout(1440), { mode: "desktop", showBottomTabs: false });
-  assert.deepEqual(resolveShellLayout(1000), { mode: "compact", showBottomTabs: false });
-  assert.deepEqual(resolveShellLayout(375), { mode: "mobile", showBottomTabs: true });
+test("shell layout keeps no JavaScript viewport breakpoint classifier", async () => {
+  const source = await readFile(new URL("./shellLayout.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /resolveShellLayout|width\s*[<>]=?\s*\d+/);
 });
 
 test("switchMobilePane only accepts chat and workspace panes", () => {

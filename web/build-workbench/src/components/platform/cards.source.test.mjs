@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 
 const platformDirectory = new URL(".", import.meta.url);
@@ -10,9 +11,9 @@ const platformPath = fileURLToPath(platformDirectory);
 const readOptional = (url) => existsSync(url) ? readFileSync(url, "utf8") : "";
 const pageSource = readOptional(new URL("./CardLibraryPage.tsx", import.meta.url));
 const apiSource = readOptional(new URL("../../api/platformCards.ts", import.meta.url));
-const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
-const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+const stylesSource = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 
@@ -37,8 +38,8 @@ function tsxFiles(directory) {
 
 
 test("App exposes the authenticated card library route and navigation unconditionally", () => {
-  assert.match(appSource, /import CardLibraryPage from "\.\/components\/platform\/CardLibraryPage"/);
-  assert.match(appSource, /path:\s*"cards",\s*element:\s*<PlatformCardsRoute \/>/);
+  assert.match(appSource, /import CardLibraryPage from "\.\.\/components\/platform\/CardLibraryPage/);
+  assert.match(appSource, /route\.page === "cards"/);
   assert.match(appSource, /return <CardLibraryPage onLoggedOut=\{loggedOut\} \/>/);
 
   const cardNavigation = appSource.match(/<Link to="\/platform\/cards">\{copy\.nav\.cards\}<\/Link>/)?.[0] ?? "";
@@ -158,11 +159,11 @@ test("card-library CSS contains long metadata and control labels", () => {
   assert.match(pageSource, /className="platform-card-library-select"/);
   assert.match(
     stylesSource,
-    /\.platform-card-library-card-meta\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s,
+    /\.platform-card-library-card-meta\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;?/s,
   );
   assert.match(
     stylesSource,
-    /\.platform-card-library-select\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s,
+    /\.platform-card-library-select\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;?/s,
   );
 });
 

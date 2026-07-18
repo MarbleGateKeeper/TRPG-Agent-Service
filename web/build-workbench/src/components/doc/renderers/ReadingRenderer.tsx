@@ -122,7 +122,7 @@ function ReadableValue({
   annotationCapabilities: AnnotationCapabilities;
 }) {
   if (value === null || value === undefined) {
-    return <p className="document-muted">未填写</p>;
+    return <p className="document-muted">{workbenchCopy.doc.missingValue}</p>;
   }
   if (typeof value === "string") {
     return <ReactMarkdown remarkPlugins={[remarkGfm]}>{value}</ReactMarkdown>;
@@ -182,7 +182,7 @@ function stableKey(value: unknown, index: number): string {
   return String(index);
 }
 
-// 顶层标题字段与文档头 h2 同文时隐藏,避免每节开头出现重复的"标题:同一句话"。
+// Hide a top-level identity field when it repeats the document heading.
 function topHiddenIdentityKey(payload: Record<string, unknown>, nodeTitle: string): string | undefined {
   const identity = identityFieldKey(payload);
   if (!identity) {

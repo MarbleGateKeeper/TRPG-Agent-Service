@@ -1,6 +1,6 @@
 import { FileCode2, FileText, Network, Table2 } from "lucide-react";
 
-import { reviewStatusLabel } from "../../copy.ts";
+import { reviewStatusLabel, workbenchCopy } from "../../copy.ts";
 import type { DocumentOutlineNode, DocumentSearchResult, ReviewUnit } from "../../types.ts";
 import { reviewDotStatus } from "./documentState.ts";
 import VirtualList from "./VirtualList.tsx";
@@ -35,15 +35,15 @@ export default function DocumentOutline({
       </button>
     );
     return (
-      <nav className="document-outline" aria-label={`${title}搜索结果`}>
-        {searchResults.length === 0 && <p className="document-empty">没有匹配的内容。</p>}
+      <nav className="document-outline" aria-label={workbenchCopy.doc.searchResultsLabel(title)}>
+        {searchResults.length === 0 && <p className="document-empty">{workbenchCopy.doc.noSearchResults}</p>}
         {searchResults.length > 20 ? (
           <VirtualList
             items={searchResults}
             itemHeight={48}
             getKey={(result) => result.nodeId}
             renderItem={renderSearchResult}
-            ariaLabel={`${title}搜索结果列表`}
+            ariaLabel={workbenchCopy.doc.searchResultsListLabel(title)}
           />
         ) : searchResults.map((result) => (
           <div key={result.nodeId}>{renderSearchResult(result)}</div>
@@ -53,7 +53,7 @@ export default function DocumentOutline({
   }
 
   return (
-    <nav className="document-outline" aria-label={`${title}目录`}>
+    <nav className="document-outline" aria-label={workbenchCopy.doc.outlineLabel(title)}>
       {nodes.map((node) => {
         const status = reviewDotStatus(node, reviewUnits);
         return (

@@ -57,7 +57,7 @@ export default function PendingDecisionsBlock({
         try {
           await onRefreshAttention();
         } catch {
-          // 刷新失败不阻断冲突恢复;条目会在下次刷新时对齐。
+          // Refresh failure does not block conflict recovery; the next refresh reconciles items.
         }
         return;
       }

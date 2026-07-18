@@ -1,5 +1,6 @@
 import { createElement, lazy, Suspense } from "react";
 
+import { workbenchCopy } from "../../../copy.ts";
 import type { DocumentNode, SourceAnchor } from "../../../types.ts";
 import { rendererName } from "./rendererRegistryModel.ts";
 
@@ -21,16 +22,16 @@ export default function RendererRegistry(props: DocumentRendererProps) {
   let component;
   let forceGeneric = false;
   if (props.viewMode === "structure") {
-    // 结构模式 = 文件形态:呈现封包时的原始内容;源码文件保留带行级批注的代码视图。
+    // Structure mode shows the package file form; code keeps line annotations.
     component = props.node.renderer === "code" ? StructureRenderer : FileRenderer;
   } else {
-    // 阅读模式 = wiki:散文走阅读渲染,结构化数据走各自的语义组件(表/图/条目...)。
+    // Reading mode uses prose or the matching semantic structure renderer.
     component = kind === "structure" ? StructureRenderer : ReadingRenderer;
     forceGeneric = kind === "generic";
   }
   return createElement(
     Suspense,
-    { fallback: createElement("p", { className: "document-loading" }, "正在整理视图...") },
+    { fallback: createElement("p", { className: "document-loading" }, workbenchCopy.doc.rendererLoading) },
     createElement(component, { ...props, forceGeneric }),
   );
 }

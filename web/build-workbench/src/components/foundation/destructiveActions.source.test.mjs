@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const files = {
-  app: "../../App.tsx",
+  app: "../../routes/WorkbenchRoute.tsx",
+  interactionRoot: "../../App.tsx",
   tables: "../platform/TableConsolePage.tsx",
   canon: "../platform/CanonTreePage.tsx",
   achievements: "../platform/AchievementsPage.tsx",
@@ -56,7 +57,7 @@ test("destructive action failures retain page errors and also emit toast feedbac
   assert.match(source.materials, /actionError\s*\?\s*\(?\s*<p className="document-error" role="alert">\{actionError\}<\/p>/);
   const removeHandler = source.materials.match(/async function removeMaterial[\s\S]*?\n  \}/)?.[0] ?? "";
   assert.doesNotMatch(removeHandler, /setMessage/);
-  assert.match(source.app, /<InteractionProviders/);
+  assert.match(source.interactionRoot, /<InteractionProviders/);
 });
 
 test("material removal blocks duplicate submissions until the action settles", async () => {

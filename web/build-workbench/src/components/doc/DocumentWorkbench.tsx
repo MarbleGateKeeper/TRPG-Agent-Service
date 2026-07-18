@@ -186,7 +186,7 @@ export default function DocumentWorkbench({
   }, [closeOutline, outlineOpen]);
 
   if (!catalog || !product) {
-    return <p className="document-empty">当前还没有可阅读的制品。</p>;
+    return <p className="document-empty">{workbenchCopy.doc.noReadableArtifact}</p>;
   }
 
   function selectNode(nodeId: string) {
@@ -214,7 +214,7 @@ export default function DocumentWorkbench({
         onOpenDecisions={openDecisions}
       />
       <header className="document-toolbar">
-        <div className="document-product-tabs" role="tablist" aria-label="制品">
+        <div className="document-product-tabs" role="tablist" aria-label={workbenchCopy.doc.productTabsLabel}>
           {catalog.products.map((item) => (
             <button
               key={`${item.productType}:${item.sealedArtifactId ?? "draft"}`}
@@ -228,21 +228,21 @@ export default function DocumentWorkbench({
             </button>
           ))}
         </div>
-        <div className="document-mode-switch" role="group" aria-label="文档模式">
+        <div className="document-mode-switch" role="group" aria-label={workbenchCopy.doc.modeLabel}>
           <button type="button" className={documentState.viewMode === "reading" ? "is-active" : ""} onClick={() => onModeChange("reading")}>
-            <BookOpen aria-hidden="true" size={16} />阅读
+            <BookOpen aria-hidden="true" size={16} />{workbenchCopy.doc.readingMode}
           </button>
           <button type="button" className={documentState.viewMode === "structure" ? "is-active" : ""} onClick={() => onModeChange("structure")}>
-            <Network aria-hidden="true" size={16} />结构
+            <Network aria-hidden="true" size={16} />{workbenchCopy.doc.structureMode}
           </button>
         </div>
         <label className="document-search">
           <Search aria-hidden="true" size={16} />
-          <span className="sr-only">搜索文档</span>
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索文档" />
+          <span className="sr-only">{workbenchCopy.doc.search}</span>
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={workbenchCopy.doc.search} />
         </label>
         <button ref={outlineOpenerRef} type="button" className="document-outline-button" onClick={() => setOutlineOpen(true)}>
-          <ListTree aria-hidden="true" size={16} />目录
+          <ListTree aria-hidden="true" size={16} />{workbenchCopy.doc.outline}
         </button>
         <button ref={decisionOpenerRef} type="button" className="document-decisions-button" onClick={openDecisions}>
           <Inbox aria-hidden="true" size={16} />{workbenchCopy.decision.title}
@@ -251,7 +251,7 @@ export default function DocumentWorkbench({
       </header>
       <div className="document-main">
         <div className={`document-outline-sheet ${outlineOpen ? "is-open" : ""}`}>
-          <header><h2>{product.title}目录</h2><button type="button" aria-label="关闭目录" onClick={closeOutline}><X aria-hidden="true" size={18} /></button></header>
+          <header><h2>{workbenchCopy.doc.outlineTitle(product.title)}</h2><button type="button" aria-label={workbenchCopy.doc.closeOutline} onClick={closeOutline}><X aria-hidden="true" size={18} /></button></header>
           <DocumentOutline
             title={product.title}
             nodes={visibleOutline}
@@ -262,12 +262,12 @@ export default function DocumentWorkbench({
           />
         </div>
         <main className="document-scroll" aria-live="polite">
-          {searching && <p className="document-loading">正在搜索...</p>}
-          {!searching && !node && !nodeError && activeNodeId && <p className="document-loading">正在读取正文...</p>}
+          {searching && <p className="document-loading">{workbenchCopy.doc.searching}</p>}
+          {!searching && !node && !nodeError && activeNodeId && <p className="document-loading">{workbenchCopy.doc.loadingBody}</p>}
           {nodeError && (
             <div className="document-error" role="alert">
-              <p>读取失败：{nodeError}</p>
-              <button type="button" onClick={() => activeNodeId && selectNode(activeNodeId)}><RefreshCcw aria-hidden="true" size={16} />重试</button>
+              <p>{workbenchCopy.doc.loadFailed(nodeError)}</p>
+              <button type="button" onClick={() => activeNodeId && selectNode(activeNodeId)}><RefreshCcw aria-hidden="true" size={16} />{workbenchCopy.doc.retry}</button>
             </div>
           )}
           {node && (
@@ -295,7 +295,7 @@ export default function DocumentWorkbench({
                       {workbenchCopy.doc.confirmSection}
                     </button>
                   )}
-                {(readOnly || node.capabilities.readOnlyReason) && <em title={node.capabilities.readOnlyReason}>只读</em>}
+                {(readOnly || node.capabilities.readOnlyReason) && <em title={node.capabilities.readOnlyReason}>{workbenchCopy.doc.readOnly}</em>}
               </header>
               <RendererRegistry
                 node={node}
@@ -305,8 +305,8 @@ export default function DocumentWorkbench({
               />
             </article>
           )}
-          {!activeNodeId && <p className="document-empty">当前模式没有可显示的节点。</p>}
-          {busy && <span className="document-busy" aria-live="polite">正在更新文档</span>}
+          {!activeNodeId && <p className="document-empty">{workbenchCopy.doc.noVisibleNodes}</p>}
+          {busy && <span className="document-busy" aria-live="polite">{workbenchCopy.doc.updating}</span>}
         </main>
       </div>
       <DecisionDrawer

@@ -53,7 +53,7 @@ export default function AnchoredEditDialog({
         if (current.status === "ready" || current.status === "validated") {
           setPhase("ready");
         } else if (current.status === "validation-failed" || current.status === "stale") {
-          setError(current.status === "stale" ? "source_changed" : "补丁检查未通过");
+          setError(current.status === "stale" ? "source_changed" : workbenchCopy.anchor.patchValidationFailed);
           setPhase("editing");
         }
       }).catch(() => undefined);
@@ -97,12 +97,12 @@ export default function AnchoredEditDialog({
       <section className="anchored-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="anchored-edit-title">
         <header>
           <h2 id="anchored-edit-title">{workbenchCopy.anchor.editTitle(title)}</h2>
-          <button type="button" aria-label="关闭" onClick={onClose}><X aria-hidden="true" size={18} /></button>
+          <button type="button" aria-label={workbenchCopy.anchor.close} onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <textarea value={authorEditedText} onChange={(event) => setAuthorEditedText(event.target.value)} rows={12} disabled={phase !== "editing"} />
         {proposal && phase === "ready" && (
           <div className="anchored-edit-diff">
-            <h3>修改预览</h3>
+            <h3>{workbenchCopy.anchor.editPreview}</h3>
             <pre className="anchored-diff">
               {diffLines.map((line, index, lines) => (
                 <span className={`diff-line is-${line.kind}`} key={`${line.kind}:${index}`}>
@@ -118,13 +118,13 @@ export default function AnchoredEditDialog({
             </details>
           </div>
         )}
-        {error && <p className="document-error" role="alert">{error === "source_changed" ? "原文已经变化。你的改写仍保留，请对照新内容后再次提交。" : error}</p>}
+        {error && <p className="document-error" role="alert">{error === "source_changed" ? workbenchCopy.anchor.sourceChanged : error}</p>}
         <footer>
-          <button type="button" onClick={onClose}>取消</button>
-          {phase === "editing" && <button type="button" onClick={() => void submitEdit()} disabled={!authorEditedText.trim()}>生成修改预览</button>}
-          {phase === "mapping" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />正在映射</button>}
-          {phase === "ready" && <button type="button" onClick={() => void apply()}><Check aria-hidden="true" size={16} />应用</button>}
-          {phase === "applying" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />正在应用</button>}
+          <button type="button" onClick={onClose}>{workbenchCopy.anchor.cancel}</button>
+          {phase === "editing" && <button type="button" onClick={() => void submitEdit()} disabled={!authorEditedText.trim()}>{workbenchCopy.anchor.generatePreview}</button>}
+          {phase === "mapping" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />{workbenchCopy.anchor.mapping}</button>}
+          {phase === "ready" && <button type="button" onClick={() => void apply()}><Check aria-hidden="true" size={16} />{workbenchCopy.anchor.apply}</button>}
+          {phase === "applying" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />{workbenchCopy.anchor.applying}</button>}
         </footer>
       </section>
     </div>

@@ -4,7 +4,7 @@ import test from "node:test";
 
 const worksSource = readFileSync(new URL("./WorksPage.tsx", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
-const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 const tablesSource = readFileSync(new URL("./TablesPage.tsx", import.meta.url), "utf8");
 const consoleSource = readFileSync(new URL("./TableConsolePage.tsx", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
-const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
-const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+const stylesSource = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 test("TablesPage covers invitations, minimal cards, assignment, and readiness", () => {
@@ -109,7 +110,7 @@ test("platform table API client covers every Phase 3a endpoint", () => {
 });
 
 test("App routes table list and detail and exposes table navigation", () => {
-  assert.match(appSource, /platform\/tables/);
+  assert.match(appSource, /to="\/platform\/tables"/);
   assert.match(appSource, /<TablesPage/);
   assert.match(appSource, /copy\.nav\.tables/);
   assert.doesNotMatch(appSource, HARDCODED_CJK);

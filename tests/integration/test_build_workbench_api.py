@@ -4309,7 +4309,9 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         for path in (frontend_root / "api").glob("*.ts")
     }
     api_source = "\n".join(api_sources.values())
-    app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    workbench_route_source = (
+        frontend_root / "routes" / "WorkbenchRoute.tsx"
+    ).read_text(encoding="utf-8")
     state_source = (frontend_root / "state" / "useWorkbench.ts").read_text(
         encoding="utf-8"
     )
@@ -4325,7 +4327,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     seal_model_source = (
         frontend_root / "components" / "doc" / "sealModel.ts"
     ).read_text(encoding="utf-8")
-    styles_source = (frontend_root / "styles.css").read_text(encoding="utf-8")
+    styles_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (frontend_root / "styles").glob("*.css")
+    )
 
     expected_api_exports = [
         "export async function sendWorkbenchMessage",
@@ -4381,7 +4386,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "registerWorkbenchUrlMaterial(",
         "attachWorkbenchMaterialToMessage(",
         "deselectWorkbenchMaterial(",
-        "removeWorkbenchMaterial(",
+        "executeMaterialRemovalFlow(",
         "fetchDocumentCatalog(",
         "fetchAttentionItems(",
         "fetchReviewUnits(",
@@ -4399,6 +4404,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     ]
     for call in expected_state_calls:
         assert call in state_source
+    assert "deleteMaterial: removeWorkbenchMaterial" in state_source
     assert "postSeal: sealWorkbench" in state_source
     assert "remapPatch" in state_source
 
@@ -4426,10 +4432,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "onRemove" in material_source
     assert "workbenchCopy.doc.deselectMaterial" in material_source
     assert "workbenchCopy.doc.removeMaterial" in material_source
-    assert "onSendMessage={workbench.sendMessage}" in app_source
-    assert "onSeal={workbench.seal}" in app_source
+    assert "onSendMessage={workbench.sendMessage}" in workbench_route_source
+    assert "onSeal={workbench.seal}" in workbench_route_source
     assert "grid-template-columns: minmax(var(--shell-chat-min), 42%) minmax(var(--shell-doc-min), 1fr);" in styles_source
-    assert "grid-template-columns: minmax(var(--shell-chat-compact-min), 38%) minmax(var(--shell-doc-min), 1fr);" in styles_source
+    assert "grid-template-columns: minmax(var(--shell-chat-compact-min), 38%) minmax(var(--shell-doc-min), 1fr)" in styles_source
     assert "grid-template-rows: minmax(0, 1fr) auto;" in styles_source
     assert "flex: 1 1 auto;" in styles_source
     assert "min-height: var(--control-h);" in styles_source
@@ -4442,6 +4448,9 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
         for path in (frontend_root / "api").glob("*.ts")
     )
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    workbench_route_source = (
+        frontend_root / "routes" / "WorkbenchRoute.tsx"
+    ).read_text(encoding="utf-8")
     copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
     tsx_sources = {
         path.relative_to(frontend_root).as_posix(): path.read_text(encoding="utf-8")
@@ -4470,9 +4479,9 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     assert "samplePreview" not in api_source
     assert "欢迎来到手稿工坊" in copy_source
     assert "把想创作的世界、剧本或规则告诉我" in copy_source
-    assert "当前阶段还没有足够的 worldLayers" not in app_source
+    assert "当前阶段还没有足够的 worldLayers" not in workbench_route_source
     assert 'pathname.startsWith("/workbench")' not in app_source
-    assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in app_source
+    assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in workbench_route_source
     assert 'href="/workbench"' not in home_source
     assert "RendererRegistry" in document_source
     assert "function GenericValue" in structure_source
@@ -4480,8 +4489,8 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     assert "<code key={patch.id}" not in seal_source
     assert "<code>{(patch.structuredPatch" not in seal_source
 
-    assert "function pendingLaunchIntentText(" in app_source
-    assert "pendingLaunchIntent={pendingLaunchIntent}" in app_source
+    assert "function pendingLaunchIntentText(" in workbench_route_source
+    assert "pendingLaunchIntent={pendingLaunchIntent}" in workbench_route_source
     assert "const initialText = entries.length === 0 ? pendingLaunchIntent : \"\";" in conversation_source
     assert "disabled={readOnly || disabled || !text.trim()}" in composer_source
     assert "disabled={readOnly}" in composer_source

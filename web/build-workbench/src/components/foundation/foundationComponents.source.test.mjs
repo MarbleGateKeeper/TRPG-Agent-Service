@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 async function source(name) {
   try {
@@ -46,7 +47,7 @@ test("route scope changes cancel pending confirmations without capturing dialog 
 });
 
 test("foundation styles source overlay colors from the theme token", async () => {
-  const styles = await source("../../styles.css");
+  const styles = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
   const theme = await source("../../theme.css");
   const backdrop = styles.match(/\.confirm-dialog-backdrop\s*\{([\s\S]*?)\}/)?.[1] ?? "";
   assert.match(theme, /--overlay-backdrop:\s*[^;]+;/);

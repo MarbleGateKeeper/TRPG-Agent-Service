@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 const loginSource = readFileSync(
   new URL("./LoginPage.tsx", import.meta.url),
@@ -15,11 +16,14 @@ const authSource = readFileSync(
   "utf8",
 );
 const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
+let platformRouteSource = "";
+try {
+  platformRouteSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
+} catch {
+  // The red phase intentionally starts before the route module exists.
+}
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
-const stylesSource = readFileSync(
-  new URL("../../styles.css", import.meta.url),
-  "utf8",
-);
+const stylesSource = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 const viteSource = readFileSync(new URL("../../../vite.config.ts", import.meta.url), "utf8");
 
 test("platform auth client exposes cookie-backed account operations", () => {
@@ -59,14 +63,23 @@ test("AccountPage treats lost sessions as logged out instead of surfacing form e
   assert.match(accountSource, /logoutFailed/);
 });
 
-test("App routes platform paths through the platform auth surface", () => {
+test("platform authentication forms use the shared structured field component", () => {
+  for (const source of [loginSource, accountSource]) {
+    assert.match(source, /foundation\/FormField/);
+    assert.match(source, /<FormField\b/);
+    assert.doesNotMatch(source, /className="platform-field"/);
+  }
+});
+
+test("App routes platform paths through the lazy platform auth surface", () => {
   assert.match(appSource, /createBrowserRouter/);
-  assert.match(appSource, /path:\s*"\/platform"/);
-  assert.match(appSource, /<Outlet/);
-  assert.match(appSource, /<LoginPage/);
-  assert.match(appSource, /<AccountPage/);
-  assert.match(appSource, /platformAuth\.me/);
+  assert.match(appSource, /path:\s*"\/platform\/\*"/);
+  assert.match(appSource, /import\("\.\/routes\/PlatformRoutes/);
+  assert.match(platformRouteSource, /<LoginPage/);
+  assert.match(platformRouteSource, /<AccountPage/);
+  assert.match(platformRouteSource, /platformAuth\.me/);
   assert.doesNotMatch(appSource, HARDCODED_CJK);
+  assert.doesNotMatch(platformRouteSource, HARDCODED_CJK);
 });
 
 test("platform user-facing copy is centralized", () => {
@@ -98,10 +111,10 @@ test("platform works workspace and import controls shrink on mobile", () => {
   );
   assert.match(
     stylesSource,
-    /\.platform-import-card\s*>\s*\*\s*\{[^}]*min-width:\s*0;/s,
+    /\.platform-import-card\s*>\s*\*\s*\{[^}]*min-width:\s*0\s*;?/s,
   );
   assert.match(
     stylesSource,
-    /\.platform-field input\[type="file"\]\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s,
+    /\.platform-field input\[type="file"\]\s*\{[^}]*width:\s*100%\s*;?[^}]*min-width:\s*0\s*;?[^}]*max-width:\s*100%\s*;?/s,
   );
 });

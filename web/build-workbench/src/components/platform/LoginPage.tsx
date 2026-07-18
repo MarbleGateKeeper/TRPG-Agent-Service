@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { KeyRound, LogIn } from "lucide-react";
 
 import { PlatformAuthError, platformAuth, type PlatformAccount } from "../../api/platformAuth";
+import FormField from "../foundation/FormField";
 import { workbenchCopy } from "../../copy";
 
 type LoginPageProps = {
@@ -55,8 +56,7 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
           <span>{copy.loginBody}</span>
         </header>
         <form className="platform-form" onSubmit={submit}>
-          <label className="platform-field">
-            <span>{copy.usernameLabel}</span>
+          <FormField label={copy.usernameLabel} required>
             <input
               autoComplete="username"
               inputMode="numeric"
@@ -64,9 +64,8 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
               onChange={(event) => setUsername(event.target.value)}
               required
             />
-          </label>
-          <label className="platform-field">
-            <span>{copy.passwordLabel}</span>
+          </FormField>
+          <FormField label={copy.passwordLabel} required>
             <input
               autoComplete="current-password"
               type="password"
@@ -74,7 +73,7 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
               onChange={(event) => setPassword(event.target.value)}
               required
             />
-          </label>
+          </FormField>
           {errorCopy ? <p className="platform-error" role="alert">{errorCopy}</p> : null}
           <button className="platform-primary-button" disabled={busy} type="submit">
             <LogIn aria-hidden="true" size={18} />

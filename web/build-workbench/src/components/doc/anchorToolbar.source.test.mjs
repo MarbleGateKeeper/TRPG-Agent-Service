@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 test("annotation toolbars use compact copy-driven controls and hide in read-only", async () => {
   const toolbar = await readFile(new URL("./AnchorToolbar.tsx", import.meta.url), "utf8");
   const reading = await readFile(new URL("./renderers/ReadingRenderer.tsx", import.meta.url), "utf8");
   const structure = await readFile(new URL("./renderers/StructureRenderer.tsx", import.meta.url), "utf8");
-  const styles = await readFile(new URL("../../styles.css", import.meta.url), "utf8");
+  const styles = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 
   assert.match(toolbar, /variant\?: "full" \| "compact"/);
   assert.match(toolbar, /workbenchCopy\.anchor\./);

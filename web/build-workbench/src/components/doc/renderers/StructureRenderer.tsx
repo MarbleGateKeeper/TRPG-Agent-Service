@@ -79,11 +79,11 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
   return (
     <div className="structure-graph">
       <label className="document-filter">
-        <span>搜索节点或连线</span>
+        <span>{workbenchCopy.doc.graphSearch}</span>
         <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" />
       </label>
       {nodes.length > 0 && (
-        <svg className="graph-canvas" viewBox="0 0 800 420" role="img" aria-label="关系图">
+        <svg className="graph-canvas" viewBox="0 0 800 420" role="img" aria-label={workbenchCopy.doc.relationGraph}>
           {edges.map((edge, index) => {
             const item = asRecord(edge);
             const from = String(item?.from ?? item?.source ?? "");
@@ -107,12 +107,12 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
       )}
       <div className="graph-text-list">
         <section>
-          <h3>节点 ({visibleNodes.length})</h3>
-          <ul>{visibleNodes.map((node, index) => <li key={itemIdentity(node, index)}><GenericValue value={node} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(node, index))} title={`节点 ${semanticItemTitle(node, index)}`} /></li>)}</ul>
+          <h3>{workbenchCopy.doc.graphNodes(visibleNodes.length)}</h3>
+          <ul>{visibleNodes.map((node, index) => <li key={itemIdentity(node, index)}><GenericValue value={node} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(node, index))} title={workbenchCopy.doc.graphNodeAnchor(semanticItemTitle(node, index))} /></li>)}</ul>
         </section>
         <section>
-          <h3>连线 ({visibleEdges.length})</h3>
-          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={graphEdgeForReading(edge, nodeLabels)} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={`连线 ${semanticItemTitle(edge, index)}`} /></li>)}</ul>
+          <h3>{workbenchCopy.doc.graphEdges(visibleEdges.length)}</h3>
+          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={graphEdgeForReading(edge, nodeLabels)} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={workbenchCopy.doc.graphEdgeAnchor(semanticItemTitle(edge, index))} /></li>)}</ul>
         </section>
       </div>
     </div>
@@ -146,14 +146,14 @@ function TableView({
         </div>
       ))}
       {columns.length === 0 && <div role="cell">{semanticCellText(row) || workbenchCopy.doc.itemFallback(index + 1)}</div>}
-      <TargetButton context={context} anchor={tableRowAnchor(context.node.anchor, itemIdentity(row, index))} title={`表格行 ${semanticItemTitle(row, index)}`} />
+      <TargetButton context={context} anchor={tableRowAnchor(context.node.anchor, itemIdentity(row, index))} title={workbenchCopy.doc.tableRowAnchor(semanticItemTitle(row, index))} />
     </div>
   );
 
   return (
     <div className="structure-table-shell">
       <label className="document-filter">
-        <span>搜索目录</span>
+        <span>{workbenchCopy.doc.tableSearch}</span>
         <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" />
       </label>
       <div className="structure-table" role="table">
@@ -164,7 +164,7 @@ function TableView({
         )}
         {filtered.length > 100 ? (
           <VirtualList
-            ariaLabel="目录结果"
+            ariaLabel={workbenchCopy.doc.catalogResults}
             items={filtered}
             itemHeight={56}
             getKey={itemIdentity}
@@ -195,7 +195,7 @@ function EntityView({
           <article className="entity-item" key={itemIdentity(entity, index)}>
             <h3>{title}</h3>
             {semanticFields(entity, hideTechnicalFields)}
-            <TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(entity, index))} title={`实体 ${title}`} />
+            <TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(entity, index))} title={workbenchCopy.doc.entityAnchor(title)} />
           </article>
         );
       })}
@@ -252,9 +252,9 @@ function CodeView({ context }: { context: DocumentRendererProps }) {
       const anchor = line.trim() ? lineSelectionAnchor(node.anchor, lines, index + 1, index + 1) : node.anchor;
       return (
       <span className="code-line" key={index} data-line={index + 1}>
-        {!readOnly && onAnchor && <button type="button" aria-label={`批注第 ${index + 1} 行`} onClick={() => onAnchor(anchor, `${node.title} 第 ${index + 1} 行`, "discussion")}>{index + 1}</button>}
+        {!readOnly && onAnchor && <button type="button" aria-label={workbenchCopy.doc.annotateLine(index + 1)} onClick={() => onAnchor(anchor, workbenchCopy.doc.lineAnchor(node.title, index + 1), "discussion")}>{index + 1}</button>}
         <span>{line || " "}</span>
-        {!readOnly && node.capabilities.directPatch && <button type="button" className="code-edit-line" aria-label={`改写第 ${index + 1} 行`} onClick={() => setEditingAnchor(anchor)}>改</button>}
+        {!readOnly && node.capabilities.directPatch && <button type="button" className="code-edit-line" aria-label={workbenchCopy.doc.rewriteLine(index + 1)} onClick={() => setEditingAnchor(anchor)}>{workbenchCopy.doc.rewriteLineShort}</button>}
         {index < lines.length - 1 ? "\n" : ""}
       </span>
     );})}</code></pre>
@@ -268,11 +268,11 @@ function ValidationView({ payload, context }: { payload: unknown; context: Docum
   const grouped = groupIssues(issues);
   return (
     <div className="validation-view">
-      {typeof record?.ok === "boolean" && <p className={record.ok ? "validation-ok" : "validation-failed"}>{record.ok ? "检查通过" : "检查未通过"}</p>}
+      {typeof record?.ok === "boolean" && <p className={record.ok ? "validation-ok" : "validation-failed"}>{record.ok ? workbenchCopy.doc.validationPassed : workbenchCopy.doc.validationFailed}</p>}
       {[...grouped.entries()].map(([severity, entries]) => (
         <section key={severity}>
           <h3>{severity} ({entries.length})</h3>
-          <ul>{entries.map((issue, index) => <li key={itemIdentity(issue, index)}><GenericValue value={issue} /><TargetButton context={context} anchor={validationIssueAnchor(context.node.anchor, itemIdentity(issue, index), index)} title={`验证问题 ${itemLabel(issue)}`} /></li>)}</ul>
+          <ul>{entries.map((issue, index) => <li key={itemIdentity(issue, index)}><GenericValue value={issue} /><TargetButton context={context} anchor={validationIssueAnchor(context.node.anchor, itemIdentity(issue, index), index)} title={workbenchCopy.doc.validationIssueAnchor(itemLabel(issue))} /></li>)}</ul>
         </section>
       ))}
       {issues.length === 0 && <GenericValue value={payload} />}
@@ -365,7 +365,7 @@ function GenericValue({
 
 function TargetButton({ context, anchor, title }: { context: DocumentRendererProps; anchor: import("../../../types.ts").SourceAnchor; title: string }) {
   if (!context.onAnchor || context.readOnly) return null;
-  return <button type="button" className="anchor-target-button" aria-label={`批注${title}`} onClick={() => context.onAnchor?.(anchor, title, "discussion")}><MessageSquareText aria-hidden="true" size={14} /></button>;
+  return <button type="button" className="anchor-target-button" aria-label={workbenchCopy.doc.annotateTarget(title)} onClick={() => context.onAnchor?.(anchor, title, "discussion")}><MessageSquareText aria-hidden="true" size={14} /></button>;
 }
 
 function graphPositions(count: number): Array<{ x: number; y: number }> {

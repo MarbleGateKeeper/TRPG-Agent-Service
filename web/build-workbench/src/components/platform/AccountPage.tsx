@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { KeyRound, LogOut, ShieldCheck, UserRound } from "lucide-react";
 
 import { PlatformAuthError, platformAuth, type PlatformAccount } from "../../api/platformAuth";
+import FormField from "../foundation/FormField";
 import { workbenchCopy } from "../../copy";
 
 type AccountPageProps = {
@@ -85,8 +86,7 @@ export default function AccountPage({
         ) : null}
         <form className="platform-form" onSubmit={submit}>
           <h2>{copy.changePasswordTitle}</h2>
-          <label className="platform-field">
-            <span>{copy.currentPasswordLabel}</span>
+          <FormField label={copy.currentPasswordLabel} required>
             <input
               autoComplete="current-password"
               type="password"
@@ -94,9 +94,8 @@ export default function AccountPage({
               onChange={(event) => setCurrentPassword(event.target.value)}
               required
             />
-          </label>
-          <label className="platform-field">
-            <span>{copy.newPasswordLabel}</span>
+          </FormField>
+          <FormField label={copy.newPasswordLabel} required>
             <input
               autoComplete="new-password"
               minLength={10}
@@ -105,7 +104,7 @@ export default function AccountPage({
               onChange={(event) => setNewPassword(event.target.value)}
               required
             />
-          </label>
+          </FormField>
           {success ? <p className="platform-success" role="status">{copy.changePasswordSuccess}</p> : null}
           {error === "change" ? (
             <p className="platform-error" role="alert">{copy.changePasswordFailed}</p>

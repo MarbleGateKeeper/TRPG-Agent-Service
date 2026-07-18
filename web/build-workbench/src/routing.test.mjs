@@ -44,6 +44,7 @@ test("parseAppRoute sends malformed and unknown paths to their existing fallback
     "/build-workbench",
     "/build-workbench/api",
     "/build-workbench/assets",
+    "/build-workbench/%E0%A4%A",
     "/build-workbench/session_1/extra",
   ]) {
     assert.deepEqual(parseAppRoute(pathname), { kind: "home" }, pathname);

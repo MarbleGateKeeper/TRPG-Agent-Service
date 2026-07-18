@@ -11,6 +11,6 @@ test("annotation copy has no dead keys or hardcoded TSX labels", async () => {
   const deadKey = ["attention", "ZoneTitle"].join("");
   assert.equal(copy.includes(deadKey), false);
   assert.doesNotMatch(`${anchorToolbar}\n${editDialog}`, /提出想法|建议修改|精确改写/);
-  assert.match(workbench, /<span className="sr-only">搜索文档<\/span>/);
-  assert.match(workbench, /placeholder="搜索文档"/);
+  assert.match(workbench, /<span className="sr-only">\{workbenchCopy\.doc\.search\}<\/span>/);
+  assert.match(workbench, /placeholder=\{workbenchCopy\.doc\.search\}/);
 });

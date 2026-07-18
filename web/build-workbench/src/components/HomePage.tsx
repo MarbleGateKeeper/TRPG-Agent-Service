@@ -11,7 +11,7 @@ export default function HomePage() {
   return (
     <main className="home-page">
       <section className="home-hero" aria-labelledby="home-title">
-        <nav className="home-nav" aria-label="公开导航">
+        <nav className="home-nav" aria-label={home.publicNavigation}>
           <Link className="home-brand" to="/">
             <FileText aria-hidden="true" size={18} />
             <span>{home.title}</span>
@@ -24,7 +24,7 @@ export default function HomePage() {
         <div className="home-hero-copy">
           <h1 id="home-title">{home.title}</h1>
           <p>{home.hero}</p>
-          <div className="home-command-strip" aria-label="机器人指令示例">
+          <div className="home-command-strip" aria-label={home.commandExamplesLabel}>
             {home.commandExamples.map((command) => (
               <code key={command}>{command}</code>
             ))}

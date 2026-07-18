@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { aggregateStyleSource, loadStyleGraph } from "../../styles.test-helpers.mjs";
 
 const platformDirectory = new URL(".", import.meta.url);
 const platformPath = fileURLToPath(platformDirectory);
@@ -13,7 +14,7 @@ const worksSource = source("WorksPage.tsx");
 const authorApiSource = readFileSync(new URL("../../api/platformAuthor.ts", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
-const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+const stylesSource = aggregateStyleSource(await loadStyleGraph(new URL("../../styles.css", import.meta.url)));
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 function componentFunction(name) {
@@ -105,10 +106,15 @@ test("version spectrum styles contain long author-controlled tokens", () => {
     stylesSource,
     /\.platform-version-spectrum\s*\{[^}]*min-width:\s*0;/s,
   );
-  assert.match(
-    stylesSource,
-    /\.platform-version-spectrum span,\s*\.platform-version-spectrum strong\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/s,
-  );
+  for (const selector of ["span", "strong"]) {
+    assert.match(
+      stylesSource,
+      new RegExp(
+        `\\.platform-version-spectrum ${selector}\\s*\\{[^}]*min-width:\\s*0;[^}]*max-width:\\s*100%;[^}]*overflow-wrap:\\s*anywhere;?`,
+        "s",
+      ),
+    );
+  }
 });
 
 test("platform TSX sources contain no hardcoded CJK text", () => {
