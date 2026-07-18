@@ -508,6 +508,19 @@
 }
 .platform-card-library-card-meta strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere
 }
+.platform-card-library-meta-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1)
+}
+.platform-card-library-meta-actions input {
+  width: min(14rem, 100%);
+  min-width: 8rem;
+  max-width: 100%
+}
 .platform-card-library-card-meta small { min-width: 0; max-width: 100%; overflow-wrap: anywhere
 }
 .platform-card-library-select { width: 100%; min-width: 0; max-width: 100%

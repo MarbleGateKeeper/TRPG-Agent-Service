@@ -41,6 +41,11 @@ export type ForkCardInput = {
   sheet: Record<string, unknown>;
 };
 
+export type CardMetadataUpdateInput = {
+  name?: string;
+  retired?: boolean;
+};
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
@@ -105,4 +110,19 @@ export function fork(
 }
 
 
-export const platformCards = { list, visibleScenarios, scenario, fork };
+export function updateMetadata(
+  cardId: string,
+  payload: CardMetadataUpdateInput,
+): Promise<{ card: CharacterCard }> {
+  return request<{ card: CharacterCard }>(
+    `/platform/api/cards/${encodeURIComponent(cardId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+
+export const platformCards = { list, visibleScenarios, scenario, fork, updateMetadata };

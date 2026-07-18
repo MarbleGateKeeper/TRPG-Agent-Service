@@ -233,6 +233,7 @@ def _setup(tmp_path: Path):
         "foreign_client": _client(app, foreign.qq_user_id, foreign_password),
         "source": source,
         "foreign_source": foreign_source,
+        "table": table,
         "snapshot": snapshot,
         "invisible_version": invisible_version,
         **target,
@@ -325,6 +326,73 @@ def test_list_returns_only_owner_cards_including_retired_lineage(tmp_path):
     }
     assert payload["cards"][1]["forkedFrom"] == source.id
     assert setup["foreign_source"].id not in {card["id"] for card in payload["cards"]}
+
+
+def test_owner_can_rename_and_retire_card_without_mutating_history(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    source = setup["source"]
+    tree_before = _tree_state(app.state.card_node_store.tree_for_card(source.id))
+    snapshot_before = app.state.card_snapshot_store.get(setup["snapshot"].id)
+    assert snapshot_before is not None
+    snapshot_before = {
+        "card_id": snapshot_before.card_id,
+        "table_id": snapshot_before.table_id,
+        "sheet": deepcopy(snapshot_before.sheet),
+        "taken_at": snapshot_before.taken_at,
+    }
+
+    renamed = setup["owner_client"].patch(
+        f"/platform/api/cards/{source.id}",
+        json={"name": "  Renamed Hero  "},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["card"]["name"] == "Renamed Hero"
+
+    retired = setup["owner_client"].patch(
+        f"/platform/api/cards/{source.id}",
+        json={"retired": True},
+    )
+    assert retired.status_code == 200
+    assert retired.json()["card"]["retired"] is True
+    assert source.id not in {card.id for card in app.state.card_service.usable_cards(setup["owner"].id, setup["table"].id)}
+    assert source.id not in {item.card.id for item in app.state.card_service.usable_nodes(setup["owner"].id, setup["table"].id)}
+
+    tree_after = _tree_state(app.state.card_node_store.tree_for_card(source.id))
+    snapshot_after_record = app.state.card_snapshot_store.get(setup["snapshot"].id)
+    assert snapshot_after_record is not None
+    snapshot_after = {
+        "card_id": snapshot_after_record.card_id,
+        "table_id": snapshot_after_record.table_id,
+        "sheet": deepcopy(snapshot_after_record.sheet),
+        "taken_at": snapshot_after_record.taken_at,
+    }
+    assert tree_after == tree_before
+    assert snapshot_after == snapshot_before
+
+    restored = setup["owner_client"].patch(
+        f"/platform/api/cards/{source.id}",
+        json={"retired": False},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["card"]["retired"] is False
+
+
+def test_card_metadata_update_hides_foreign_cards_and_rejects_unknown_fields(tmp_path):
+    setup = _setup(tmp_path)
+
+    foreign = setup["foreign_client"].patch(
+        f"/platform/api/cards/{setup['source'].id}",
+        json={"name": "Stolen"},
+    )
+    assert foreign.status_code == 404
+    assert foreign.json() == {"detail": "not_found"}
+
+    unknown = setup["owner_client"].patch(
+        f"/platform/api/cards/{setup['source'].id}",
+        json={"sheet": {"resolve": 99}},
+    )
+    assert unknown.status_code == 422
 
 
 def test_card_library_requires_authentication(tmp_path):

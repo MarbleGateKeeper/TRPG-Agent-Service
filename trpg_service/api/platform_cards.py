@@ -25,6 +25,13 @@ class ForkCardRequest(BaseModel):
     sheet: dict
 
 
+class CardMetadataUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=200)
+    retired: bool | None = None
+
+
 def _card_payload(card: CharacterCardRecord) -> dict:
     return {
         "id": card.id,
@@ -57,6 +64,28 @@ def list_cards(request: Request, account: PlatformAccount):
             for card in request.app.state.character_card_store.list_by_owner(account.id)
         ]
     }
+
+
+@router.patch("/{card_id}")
+def update_card_metadata(
+    card_id: str,
+    payload: CardMetadataUpdateRequest,
+    request: Request,
+    account: PlatformAccount,
+):
+    try:
+        card = request.app.state.character_card_store.update_metadata(
+            card_id,
+            owner_account_id=account.id,
+            name=payload.name,
+            retired=payload.retired,
+            now=platform_now(request),
+        )
+    except ValueError as error:
+        if str(error) == "card_owner_mismatch":
+            _not_found(error)
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"card": _card_payload(card)}
 
 
 @router.post("/{source_card_id}/fork", status_code=status.HTTP_201_CREATED)

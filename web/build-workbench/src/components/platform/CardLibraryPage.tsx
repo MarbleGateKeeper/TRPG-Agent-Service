@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { GitFork, Library } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { Archive, ArchiveRestore, GitFork, Library, Pencil } from "lucide-react";
 
 import {
   platformCards,
@@ -10,6 +10,8 @@ import {
 } from "../../api/platformCards";
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
+import ConfirmDialog from "../foundation/ConfirmDialog";
+import { useToast } from "../foundation/ToastProvider";
 
 
 type CardLibraryPageProps = {
@@ -56,6 +58,10 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [pendingRetire, setPendingRetire] = useState<CharacterCard | null>(null);
+  const retireOpenerRef = useRef<HTMLElement | null>(null);
+  const { showToast } = useToast();
 
   const selectedSource = cards.find((card) => card.id === selectedSourceId) ?? null;
   const selectedVersion = scenarioDetail?.versions.find((version) => version.id === targetScenarioVersionId) ?? null;
@@ -80,6 +86,48 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
   function prefillSource(card: CharacterCard) {
     setName(card.name);
     setSheetText(JSON.stringify(card.sheet, null, 2));
+  }
+
+  function reconcileMetadata(card: CharacterCard) {
+    setCards((current) => reconcileCards(current, card));
+    setRenameDrafts((current) => ({ ...current, [card.id]: card.name }));
+  }
+
+  async function updateCardMetadata(card: CharacterCard, payload: { name?: string; retired?: boolean }) {
+    setError(null);
+    try {
+      const result = await platformCards.updateMetadata(card.id, payload);
+      reconcileMetadata(result.card);
+      showToast({
+        tone: "success",
+        message: payload.retired === true
+          ? copy.retireSuccess
+          : payload.retired === false
+            ? copy.unretireSuccess
+            : copy.renameSuccess,
+      });
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError(copy.errors.metadataFailed);
+      showToast({ tone: "error", message: copy.errors.metadataFailed });
+    }
+  }
+
+  async function renameCard(event: FormEvent<HTMLFormElement>, card: CharacterCard) {
+    event.preventDefault();
+    const name = (renameDrafts[card.id] ?? card.name).trim();
+    if (!name || name === card.name || busy) {
+      return;
+    }
+    await updateCardMetadata(card, { name });
+  }
+
+  function requestRetire(card: CharacterCard, event: MouseEvent<HTMLButtonElement>) {
+    retireOpenerRef.current = event.currentTarget;
+    setPendingRetire(card);
   }
 
   async function load() {
@@ -255,6 +303,27 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
                     <small>{copy.cardId(card.id)}</small>
                     <small>{copy.forkedFrom(card.forkedFrom)}</small>
                   </span>
+                  <form className="platform-card-library-meta-actions" onSubmit={(event) => void renameCard(event, card)}>
+                    <input
+                      aria-label={`${copy.rename}: ${card.name}`}
+                      disabled={busy}
+                      onChange={(event) => setRenameDrafts((current) => ({ ...current, [card.id]: event.target.value }))}
+                      placeholder={copy.renamePlaceholder}
+                      value={renameDrafts[card.id] ?? card.name}
+                    />
+                    <button aria-label={`${copy.rename}: ${card.name}`} className="platform-icon-button" disabled={busy || (renameDrafts[card.id] ?? card.name).trim() === card.name} type="submit">
+                      <Pencil aria-hidden="true" size={16} />
+                    </button>
+                    {card.retired ? (
+                      <button aria-label={`${copy.unretire}: ${card.name}`} className="platform-icon-button" disabled={busy} onClick={() => void updateCardMetadata(card, { retired: false })} type="button">
+                        <ArchiveRestore aria-hidden="true" size={16} />
+                      </button>
+                    ) : (
+                      <button aria-label={`${copy.retire}: ${card.name}`} className="platform-icon-button" disabled={busy} onClick={(event) => requestRetire(card, event)} type="button">
+                        <Archive aria-hidden="true" size={16} />
+                      </button>
+                    )}
+                  </form>
                   {card.retired ? <em className="platform-status-badge">{copy.retired}</em> : null}
                 </li>
               ))}
@@ -307,6 +376,22 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
           </button>
         </form>
       </div>
+      <ConfirmDialog
+        open={pendingRetire !== null}
+        title={copy.retireConfirmTitle}
+        body={copy.retireConfirmBody(pendingRetire?.name ?? "")}
+        confirmLabel={copy.retireConfirmAction}
+        cancelLabel={workbenchCopy.interactions.cancelAction}
+        destructive
+        openerRef={retireOpenerRef}
+        onCancel={() => setPendingRetire(null)}
+        onConfirm={() => {
+          if (pendingRetire) {
+            void updateCardMetadata(pendingRetire, { retired: true });
+          }
+          setPendingRetire(null);
+        }}
+      />
     </section>
   );
 }

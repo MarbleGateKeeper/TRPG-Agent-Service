@@ -85,6 +85,18 @@ test("CardLibraryPage exposes lineage and every manual fork control", () => {
 });
 
 
+test("CardLibraryPage exposes owner metadata actions with destructive confirmation", () => {
+  assert.match(pageSource, /ConfirmDialog/);
+  assert.match(pageSource, /platformCards\.updateMetadata/);
+  assert.match(pageSource, /copy\.rename/);
+  assert.match(pageSource, /copy\.retire/);
+  assert.match(pageSource, /copy\.unretire/);
+  assert.match(pageSource, /destructive/);
+  assert.match(apiSource, /export function updateMetadata/);
+  assert.match(apiSource, /method: "PATCH"/);
+});
+
+
 test("CardLibraryPage parses object-only JSON and submits exact target context", () => {
   assert.match(pageSource, /const parsed: unknown = JSON\.parse\(value\)/);
   assert.match(pageSource, /parsed === null/);

@@ -132,6 +132,39 @@ class CharacterCardStore:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(CharacterCardRecord, card_id))
 
+    def update_metadata(
+        self,
+        card_id: str,
+        *,
+        owner_account_id: str,
+        name: str | None = None,
+        retired: bool | None = None,
+        now: datetime,
+    ) -> CharacterCardRecord:
+        """Update the intentionally narrow, owner-controlled card metadata surface."""
+        if name is None and retired is None:
+            raise ValueError("card_metadata_required")
+        normalized_name: str | None = None
+        if name is not None:
+            normalized_name = name.strip()
+            if not normalized_name or len(normalized_name) > 200:
+                raise ValueError("invalid_card_name")
+        if retired is not None and not isinstance(retired, bool):
+            raise ValueError("invalid_card_retired")
+        with session_scope(self.engine) as session:
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+            record = session.get(CharacterCardRecord, card_id)
+            if record is None or record.owner_account_id != owner_account_id:
+                raise ValueError("card_owner_mismatch")
+            if normalized_name is not None:
+                record.name = normalized_name
+            if retired is not None:
+                record.retired = retired
+            record.updated_at = now
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
     def list_by_owner(self, owner_account_id: str) -> list[CharacterCardRecord]:
         return self._list(CharacterCardRecord.owner_account_id == owner_account_id)
 

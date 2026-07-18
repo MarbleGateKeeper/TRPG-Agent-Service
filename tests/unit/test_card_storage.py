@@ -113,6 +113,45 @@ def test_character_cards_store_json_by_value_and_list_by_owner_and_series(tmp_pa
     ]
 
 
+def test_character_cards_store_updates_only_name_and_retired_metadata(tmp_path):
+    cards, _, _, player, series, rule_version, _ = _domain(tmp_path)
+    card = cards.create(
+        owner_account_id=player.id,
+        series_id=series.id,
+        name="Lin",
+        sheet={"stats": {"resolve": 3}},
+        rule_version_ref=rule_version.id,
+        forked_from=None,
+        now=NOW,
+    )
+
+    renamed = cards.update_metadata(
+        card.id,
+        owner_account_id=player.id,
+        name="  Lin of the North  ",
+        now=NOW + timedelta(minutes=1),
+    )
+    retired = cards.update_metadata(
+        card.id,
+        owner_account_id=player.id,
+        retired=True,
+        now=NOW + timedelta(minutes=2),
+    )
+
+    assert renamed.name == "Lin of the North"
+    assert retired.retired is True
+    assert retired.sheet == {"stats": {"resolve": 3}}
+    assert retired.rule_version_ref == rule_version.id
+
+    with pytest.raises(ValueError, match="card_owner_mismatch"):
+        cards.update_metadata(
+            card.id,
+            owner_account_id="account_foreign",
+            name="Nope",
+            now=NOW + timedelta(minutes=3),
+        )
+
+
 def test_card_snapshots_are_deep_copies_and_unique_per_card_table(tmp_path):
     cards, snapshots, _, player, series, rule_version, table = _domain(tmp_path)
     card = cards.create(
