@@ -151,6 +151,35 @@ export async function works(): Promise<AuthorWorks> {
   return request<AuthorWorks>("/platform/api/author/works");
 }
 
+export async function createSeries(payload: {
+  name: string;
+  summary: string | null;
+}): Promise<void> {
+  await jsonRequest("/platform/api/author/series", "POST", payload);
+}
+
+export async function createScenario(payload: {
+  name: string;
+  summary: string | null;
+  seriesId: string;
+}): Promise<void> {
+  await jsonRequest("/platform/api/author/scenarios", "POST", payload);
+}
+
+export async function createContentPackage(payload: {
+  kind: "rule" | "background";
+  overlay: boolean;
+  name: string;
+  summary: string | null;
+  seriesId: string | null;
+}): Promise<void> {
+  await jsonRequest(
+    "/platform/api/author/content-packages",
+    "POST",
+    payload,
+  );
+}
+
 export async function setPublishLevel(
   subjectKind: SubjectKind,
   subjectId: string,
@@ -290,6 +319,9 @@ export async function archiveEvolutionProposal(proposalId: string): Promise<void
 
 export const platformAuthor = {
   works,
+  createSeries,
+  createScenario,
+  createContentPackage,
   setPublishLevel,
   grantSubject,
   revokeSubject,

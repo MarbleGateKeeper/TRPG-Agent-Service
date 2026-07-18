@@ -190,6 +190,43 @@
   margin: 0;
   color: var(--ink-soft)
 }
+.platform-create-section {
+  display: grid;
+  gap: var(--sp-4);
+  border-block: var(--line-w) solid var(--line);
+  padding-block: var(--sp-4)
+}
+.platform-create-section > header {
+  display: grid;
+  gap: var(--sp-1)
+}
+.platform-create-section > header h2 {
+  margin: 0;
+  font-family: var(--font-doc)
+}
+.platform-create-section > header p {
+  margin: 0;
+  color: var(--ink-soft)
+}
+.platform-create-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  align-items: end;
+  gap: var(--sp-3)
+}
+.platform-create-form > * {
+  min-width: 0
+}
+.platform-create-summary {
+  align-self: stretch
+}
+.platform-create-overlay {
+  min-height: var(--control-h)
+}
+.platform-create-actions {
+  display: flex;
+  align-items: end
+}
 .platform-work-card p {
   margin: 0;
   color: var(--ink-soft)

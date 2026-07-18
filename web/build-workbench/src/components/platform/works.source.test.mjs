@@ -31,6 +31,9 @@ test("WorksPage exposes works, versions, grants, import, export, and workbench e
 test("platform author client covers works management and targeted workbench sessions", () => {
   for (const operation of [
     "works",
+    "createSeries",
+    "createScenario",
+    "createContentPackage",
     "setPublishLevel",
     "grantSubject",
     "revokeSubject",
@@ -73,9 +76,27 @@ test("works copy is centralized", () => {
     "actionFailed",
     "importTooLarge",
     "importInvalid",
+    "createTitle",
+    "createType",
+    "createSuccess",
+    "seriesRequired",
+    "invalidOverlay",
   ]) {
     assert.match(copySource, new RegExp(`${key}:`));
   }
+});
+
+test("WorksPage creates every approved author entity with shared form feedback", () => {
+  assert.match(worksSource, /<FormField/);
+  assert.match(worksSource, /buildWorkCreationRequest/);
+  assert.match(worksSource, /platformAuthor\.createSeries/);
+  assert.match(worksSource, /platformAuthor\.createScenario/);
+  assert.match(worksSource, /platformAuthor\.createContentPackage/);
+  assert.match(worksSource, /creationSupportsOverlay/);
+  assert.match(worksSource, /showToast/);
+  assert.match(worksSource, /await load\(\)/);
+  assert.match(worksSource, /loadGeneration/);
+  assert.doesNotMatch(worksSource, HARDCODED_CJK);
 });
 
 test("WorksPage guards double submits and distinguishes failure copy", () => {
