@@ -395,6 +395,60 @@ def test_card_metadata_update_hides_foreign_cards_and_rejects_unknown_fields(tmp
     assert unknown.status_code == 422
 
 
+def test_card_detail_returns_read_only_sheet_lineage_and_experience(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    source = setup["source"]
+    root = app.state.card_node_store.tree_for_card(source.id)[0]
+    child = app.state.card_node_store.create_child(
+        card_id=source.id,
+        parent_id=root.id,
+        sheet={"resolve": 8, "trpgProvenance": {"kind": "created", "source": "pregen"}},
+        rule_version_ref=None,
+        kind="settled",
+        source_table_id=setup["table"].id,
+        experience=[{"summary": "The crossing changed them."}],
+        now=NOW + timedelta(minutes=7),
+    )
+    with session_scope(app.state.engine) as session:
+        session.execute(
+            update(CharacterCardRecord)
+            .where(CharacterCardRecord.id == source.id)
+            .values(experience_chapters=[{"summary": "A remembered chapter", "tableId": setup["table"].id}])
+        )
+
+    response = setup["owner_client"].get(f"/platform/api/cards/{source.id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["card"]["id"] == source.id
+    assert payload["card"]["sheet"] == source.sheet
+    assert payload["experienceChapters"] == [{"summary": "A remembered chapter", "tableId": setup["table"].id}]
+    node_ids = [node["id"] for node in payload["nodes"]]
+    assert node_ids[0] == root.id
+    assert child.id in node_ids
+    detail_node = next(node for node in payload["nodes"] if node["id"] == child.id)
+    assert detail_node == {
+        "id": child.id,
+        "cardId": source.id,
+        "parentId": root.id,
+        "kind": "settled",
+        "sheet": child.sheet,
+        "ruleVersionRef": None,
+        "scenarioVersionId": None,
+        "sourceTableId": setup["table"].id,
+        "experience": child.experience,
+        "childIds": [],
+    }
+
+
+def test_card_detail_hides_foreign_and_missing_cards(tmp_path):
+    setup = _setup(tmp_path)
+
+    assert setup["foreign_client"].get(f"/platform/api/cards/{setup['source'].id}").status_code == 404
+    assert setup["owner_client"].get("/platform/api/cards/card_missing").status_code == 404
+
+
 def test_card_library_requires_authentication(tmp_path):
     setup = _setup(tmp_path)
     client = TestClient(setup["app"])

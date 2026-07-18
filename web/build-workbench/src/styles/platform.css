@@ -1129,6 +1129,36 @@
   border-left: 3px solid var(--amber-wash);
   padding: var(--sp-2) var(--sp-3)
 }
+.platform-card-detail-page .platform-records-hero .platform-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end
+}
+.platform-card-detail-provenance {
+  display: grid;
+  gap: var(--sp-2);
+  border-left: 3px solid var(--bamboo);
+  background: var(--bamboo-wash);
+  padding: var(--sp-3)
+}
+.platform-card-detail-lineage {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none
+}
+.platform-card-detail-lineage li {
+  display: grid;
+  gap: var(--sp-1);
+  border-left: 3px solid var(--amber-wash);
+  background: var(--paper-inset);
+  padding: var(--sp-3)
+}
+.platform-card-detail-lineage small {
+  color: var(--ink-soft)
+}
 .platform-author-terminal-record {
   display: grid;
   gap: var(--sp-3);

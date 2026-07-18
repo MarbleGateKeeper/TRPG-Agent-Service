@@ -10,6 +10,7 @@ const platformDirectory = new URL(".", import.meta.url);
 const platformPath = fileURLToPath(platformDirectory);
 const readOptional = (url) => existsSync(url) ? readFileSync(url, "utf8") : "";
 const pageSource = readOptional(new URL("./CardLibraryPage.tsx", import.meta.url));
+const detailPageSource = readOptional(new URL("./CardDetailPage.tsx", import.meta.url));
 const apiSource = readOptional(new URL("../../api/platformCards.ts", import.meta.url));
 const appSource = readFileSync(new URL("../../routes/PlatformRoutes.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
@@ -94,6 +95,17 @@ test("CardLibraryPage exposes owner metadata actions with destructive confirmati
   assert.match(pageSource, /destructive/);
   assert.match(apiSource, /export function updateMetadata/);
   assert.match(apiSource, /method: "PATCH"/);
+});
+
+
+test("CardDetailPage is read-only, renders lineage and keeps fork navigation", () => {
+  assert.ok(detailPageSource, "CardDetailPage.tsx must exist");
+  assert.match(detailPageSource, /platformCards\.detail/);
+  assert.match(detailPageSource, /DetailView/);
+  assert.match(detailPageSource, /experienceChapters/);
+  assert.match(detailPageSource, /nodes/);
+  assert.match(detailPageSource, /to="\/platform\/cards"/);
+  assert.doesNotMatch(detailPageSource, /<textarea|<input|onChange=|updateMetadata/);
 });
 
 

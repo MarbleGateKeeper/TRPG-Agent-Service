@@ -41,6 +41,25 @@ export type ForkCardInput = {
   sheet: Record<string, unknown>;
 };
 
+export type CardDetailNode = {
+  id: string;
+  cardId: string;
+  parentId: string | null;
+  kind: string;
+  sheet: Record<string, unknown>;
+  ruleVersionRef: string | null;
+  scenarioVersionId: string | null;
+  sourceTableId: string | null;
+  experience: unknown[];
+  childIds: string[];
+};
+
+export type CardDetail = {
+  card: CharacterCard;
+  experienceChapters: unknown[];
+  nodes: CardDetailNode[];
+};
+
 export type CardMetadataUpdateInput = {
   name?: string;
   retired?: boolean;
@@ -110,6 +129,11 @@ export function fork(
 }
 
 
+export function detail(cardId: string): Promise<CardDetail> {
+  return request<CardDetail>(`/platform/api/cards/${encodeURIComponent(cardId)}`);
+}
+
+
 export function updateMetadata(
   cardId: string,
   payload: CardMetadataUpdateInput,
@@ -125,4 +149,4 @@ export function updateMetadata(
 }
 
 
-export const platformCards = { list, visibleScenarios, scenario, fork, updateMetadata };
+export const platformCards = { list, detail, visibleScenarios, scenario, fork, updateMetadata };

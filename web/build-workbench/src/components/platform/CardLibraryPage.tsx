@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Archive, ArchiveRestore, GitFork, Library, Pencil } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import {
   platformCards,
@@ -299,7 +300,7 @@ export default function CardLibraryPage({ onLoggedOut }: CardLibraryPageProps) {
               {cards.map((card) => (
                 <li key={card.id}>
                   <span className="platform-card-library-card-meta">
-                    <strong>{card.name}</strong>
+                    <Link to={`/platform/cards/${encodeURIComponent(card.id)}`}><strong>{card.name}</strong></Link>
                     <small>{copy.cardId(card.id)}</small>
                     <small>{copy.forkedFrom(card.forkedFrom)}</small>
                   </span>

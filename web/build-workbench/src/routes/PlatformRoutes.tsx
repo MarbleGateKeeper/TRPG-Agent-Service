@@ -6,6 +6,7 @@ import AccountPage from "../components/platform/AccountPage.tsx";
 import AchievementsPage from "../components/platform/AchievementsPage.tsx";
 import AuthorRecordsPage from "../components/platform/AuthorRecordsPage.tsx";
 import CardLibraryPage from "../components/platform/CardLibraryPage.tsx";
+import CardDetailPage from "../components/platform/CardDetailPage.tsx";
 import CanonTreePage from "../components/platform/CanonTreePage.tsx";
 import LoginPage from "../components/platform/LoginPage.tsx";
 import PersonalRecordPage from "../components/platform/PersonalRecordPage.tsx";
@@ -154,6 +155,9 @@ function PlatformContent({
   }
   if (route.page === "cards") {
     return <CardLibraryPage onLoggedOut={loggedOut} />;
+  }
+  if (route.page === "card-detail") {
+    return <CardDetailPage key={routeInstanceKey(route)} cardId={route.cardId} onLoggedOut={loggedOut} />;
   }
   if (route.page === "record") {
     return <PersonalRecordPage onLoggedOut={loggedOut} />;

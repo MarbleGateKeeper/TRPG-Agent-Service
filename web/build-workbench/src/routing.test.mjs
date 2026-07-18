@@ -26,6 +26,7 @@ test("parseAppRoute recognizes every public, platform, and workbench URL", () =>
     ["/platform/series/series%201", { kind: "platform", page: "series", seriesId: "series 1" }],
     ["/platform/series/series%201/manage", { kind: "platform", page: "series-manage", seriesId: "series 1" }],
     ["/platform/cards", { kind: "platform", page: "cards" }],
+    ["/platform/cards/card%201", { kind: "platform", page: "card-detail", cardId: "card 1" }],
     ["/platform/record", { kind: "platform", page: "record" }],
     [
       "/platform/author/scenarios/scenario%201/records",
@@ -62,7 +63,7 @@ test("parseAppRoute sends malformed and unknown paths to their existing fallback
 });
 
 test("creator access protects works and series management without hiding shared routes", () => {
-  for (const page of ["account", "tables", "table-record", "series", "cards", "record", "author-records"]) {
+  for (const page of ["account", "tables", "table-record", "series", "cards", "card-detail", "record", "author-records"]) {
     assert.equal(canAccessPlatformPage(page, false), true, page);
   }
   for (const page of ["works", "series-manage", "release-confirmation"]) {
@@ -76,6 +77,8 @@ test("route instance keys isolate every parameterized resource and list boundary
   const routeInstanceKey = routing.routeInstanceKey;
   const routes = [
     "/platform/tables",
+    "/platform/cards/card_a",
+    "/platform/cards/card_b",
     "/platform/tables/table_a",
     "/platform/tables/table_b",
     "/platform/tables/table_a/record",

@@ -7,6 +7,7 @@ export type PlatformPage =
   | "series"
   | "series-manage"
   | "cards"
+  | "card-detail"
   | "record"
   | "author-records";
 
@@ -27,6 +28,7 @@ export type AppRoute =
   | { kind: "platform"; page: "series"; seriesId: string }
   | { kind: "platform"; page: "series-manage"; seriesId: string }
   | { kind: "platform"; page: "cards" }
+  | { kind: "platform"; page: "card-detail"; cardId: string }
   | { kind: "platform"; page: "record" }
   | { kind: "platform"; page: "author-records"; scenarioId: string };
 
@@ -60,6 +62,10 @@ export function parseAppRoute(pathname: string): AppRoute {
       if (segments[2] === "tables") return { kind: "platform", page: "tables", tableId: null };
       if (segments[2] === "cards") return { kind: "platform", page: "cards" };
       if (segments[2] === "record") return { kind: "platform", page: "record" };
+    }
+    if (segments.length === 4 && segments[2] === "cards") {
+      const cardId = decodedSegment(segments[3]);
+      if (cardId !== null) return { kind: "platform", page: "card-detail", cardId };
     }
     if (segments.length === 4 && segments[2] === "tables") {
       const tableId = decodedSegment(segments[3]);
@@ -140,6 +146,8 @@ export function routeInstanceKey(route: AppRoute): string {
       return `platform:series-manage:${encodeURIComponent(route.seriesId)}`;
     case "author-records":
       return `platform:author-records:${encodeURIComponent(route.scenarioId)}`;
+    case "card-detail":
+      return `platform:card-detail:${encodeURIComponent(route.cardId)}`;
     case "release-confirmation":
       return `platform:release-confirmation:${encodeURIComponent(route.productType)}:${encodeURIComponent(route.entityId)}:${encodeURIComponent(route.versionId)}`;
     default:

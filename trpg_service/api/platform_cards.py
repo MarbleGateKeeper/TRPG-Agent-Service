@@ -66,6 +66,37 @@ def list_cards(request: Request, account: PlatformAccount):
     }
 
 
+@router.get("/{card_id}")
+def card_detail(card_id: str, request: Request, account: PlatformAccount):
+    card = request.app.state.character_card_store.get(card_id)
+    if card is None or card.owner_account_id != account.id:
+        _not_found()
+    nodes = request.app.state.card_node_store.tree_for_card(card.id)
+    child_ids_by_parent: dict[str, list[str]] = {}
+    for node in nodes:
+        if node.parent_id is not None:
+            child_ids_by_parent.setdefault(node.parent_id, []).append(node.id)
+    return {
+        "card": _card_payload(card),
+        "experienceChapters": card.experience_chapters,
+        "nodes": [
+            {
+                "id": node.id,
+                "cardId": node.card_id,
+                "parentId": node.parent_id,
+                "kind": node.kind,
+                "sheet": node.sheet,
+                "ruleVersionRef": node.rule_version_ref,
+                "scenarioVersionId": node.scenario_version_id,
+                "sourceTableId": node.source_table_id,
+                "experience": node.experience,
+                "childIds": child_ids_by_parent.get(node.id, []),
+            }
+            for node in nodes
+        ],
+    }
+
+
 @router.patch("/{card_id}")
 def update_card_metadata(
     card_id: str,
