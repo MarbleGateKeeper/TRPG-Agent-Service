@@ -356,6 +356,15 @@ def _seat_payload(request: Request, seat: PlayTableSeatRecord, *, audits=None) -
     }
 
 
+def _public_seat_payload(request: Request, seat: PlayTableSeatRecord) -> dict:
+    account = request.app.state.account_store.get_by_id(seat.player_account_id)
+    return {
+        "displayName": account.qq_user_id if account is not None else seat.player_account_id,
+        "inviteStatus": seat.invite_status,
+        "ready": seat.ready,
+    }
+
+
 def _card_payload(card: CharacterCardRecord) -> dict:
     return {
         "id": card.id,
@@ -863,6 +872,7 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
     try:
         cards = request.app.state.card_service.usable_cards(account.id, table.id)
         usable_nodes = request.app.state.card_service.usable_nodes(account.id, table.id)
+        version = request.app.state.table_service.scenario_version_for_table(table)
     except TableError as error:
         _raise_table_http_error(error)
     source = (
@@ -889,6 +899,16 @@ def preparation(table_id: str, request: Request, account: PlatformAccount):
             for item in usable_nodes
         ],
         "workingCopy": _working_copy_payload(request, table, seat, source=source),
+        "publicSeats": sorted(
+            (
+                _public_seat_payload(request, candidate)
+                for candidate in request.app.state.play_table_seat_store.seats_for(table.id)
+            ),
+            key=lambda item: item["displayName"],
+        ),
+        "deadlineAt": table.deadline_at.isoformat(),
+        "minPlayers": version.min_players,
+        "maxPlayers": version.max_players,
     }
 
 

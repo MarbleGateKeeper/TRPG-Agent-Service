@@ -202,3 +202,16 @@ test("casting panel covers pregen confirmation, archetype prefills, and self bui
   assert.match(copySource, /confirmPregenTitle:/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);
 });
+
+test("preparation transparency shows bounded public readiness and deadline progress", () => {
+  assert.match(apiSource, /export type PublicSeatSummary/);
+  assert.match(apiSource, /publicSeats: PublicSeatSummary\[\]/);
+  assert.match(tablesSource, /preparation\.publicSeats/);
+  assert.match(tablesSource, /preparationCountdown\(preparation\.deadlineAt, now\)/);
+  assert.match(tablesSource, /<progress/);
+  assert.match(copySource, /preparationProgressTitle:/);
+  assert.match(copySource, /preparationCountdownLabel:/);
+  assert.match(copySource, /playerRangeLabel:/);
+  assert.match(stylesSource, /\.platform-preparation-progress/);
+  assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});

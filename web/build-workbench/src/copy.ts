@@ -407,6 +407,22 @@ export const workbenchCopy = {
       confirmPregenTitle: "确认选择预设角色",
       confirmPregenBody: (label: string) => `将为你创建一张独立的“${label}”角色卡并直接上座。`,
       confirmPregenAction: "创建并上座",
+      preparationProgressTitle: "筹备进度",
+      preparationDeadlineTitle: "筹备截止",
+      preparationCountdownLabel: (days: number, hours: number, minutes: number) =>
+        `剩余 ${days} 天 ${hours} 小时 ${minutes} 分钟`,
+      preparationExpired: "筹备时间已到",
+      preparationDeadlineUnavailable: "截止时间不可用",
+      playerRangeTitle: "人数要求",
+      playerRangeLabel: (minimum: number | null, maximum: number | null) => {
+        if (minimum !== null && maximum !== null) return `${minimum} 至 ${maximum} 人`;
+        if (minimum !== null) return `至少 ${minimum} 人`;
+        if (maximum !== null) return `最多 ${maximum} 人`;
+        return "人数不限";
+      },
+      acceptedPlayerCount: (count: number) => `已接受 ${count} 人`,
+      readinessCount: (ready: number, total: number) => `${ready} / ${total}`,
+      readinessProgressLabel: "全桌就绪进度",
       invitationPending: "是否接受这次邀请？",
       accept: "接受邀请",
       decline: "拒绝邀请",

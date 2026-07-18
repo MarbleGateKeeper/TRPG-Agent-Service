@@ -2657,3 +2657,76 @@ def test_archetype_template_is_editable_and_undeclared_casting_keeps_old_flow(tm
     )
     assert created.status_code == 201
     assert created.json()["card"]["sheet"] == edited_sheet
+
+
+def test_preparation_exposes_only_public_seat_readiness_and_player_limits(tmp_path):
+    setup = _setup(tmp_path)
+    app = setup["app"]
+    table = setup["table"]
+    host_client = setup["host_client"]
+    player_client = setup["player_client"]
+    host_card = host_client.post(
+        f"/platform/api/tables/{table.id}/cards",
+        json={
+            "name": "OTHER_CARD_NAME_CANARY",
+            "sheet": {"private": "OTHER_WORKING_SHEET_CANARY"},
+            "ruleVersionRef": setup["rule_v1"].id,
+        },
+    )
+    assert host_card.status_code == 201
+    host_seat = app.state.play_table_seat_store.get_by_player(table.id, setup["host"].id)
+    app.state.play_table_seat_store.set_safety_notes(
+        host_seat.id,
+        "OTHER_SAFETY_NOTES_CANARY",
+        now=NOW + timedelta(minutes=2),
+    )
+
+    response = player_client.get(f"/platform/api/tables/{table.id}/preparation")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["deadlineAt"] == table.deadline_at.isoformat()
+    assert payload["minPlayers"] == 2
+    assert payload["maxPlayers"] == 4
+    assert payload["publicSeats"] == [
+        {
+            "displayName": setup["host"].qq_user_id,
+            "inviteStatus": "accepted",
+            "ready": False,
+        },
+        {
+            "displayName": setup["player"].qq_user_id,
+            "inviteStatus": "invited",
+            "ready": False,
+        },
+    ]
+    assert all(
+        set(summary) == {"displayName", "inviteStatus", "ready"}
+        for summary in payload["publicSeats"]
+    )
+    serialized = json.dumps(payload)
+    for forbidden in (
+        "OTHER_CARD_NAME_CANARY",
+        "OTHER_WORKING_SHEET_CANARY",
+        "OTHER_SAFETY_NOTES_CANARY",
+    ):
+        assert forbidden not in serialized
+    for private_field in (
+        "cardId",
+        "cardName",
+        "workingSheet",
+        "sourceNodeId",
+        "workingRuleVersionRef",
+        "safetyNotes",
+    ):
+        assert all(private_field not in summary for summary in payload["publicSeats"])
+
+    console = host_client.get(f"/platform/api/tables/{table.id}/console")
+    assert console.status_code == 200
+    console_host = next(
+        seat
+        for seat in console.json()["seats"]
+        if seat["playerAccountId"] == setup["host"].id
+    )
+    assert console_host["cardId"] == host_card.json()["card"]["id"]
+    assert console_host["cardName"] == "OTHER_CARD_NAME_CANARY"

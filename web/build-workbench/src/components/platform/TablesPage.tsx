@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { BookOpen, Check, DoorOpen, GitFork, PenLine, Save, Send, Sparkles, UserRoundCheck, UserRoundPlus, X } from "lucide-react";
+import { BookOpen, Check, Clock3, DoorOpen, GitFork, PenLine, Save, Send, Sparkles, UserRoundCheck, UserRoundPlus, UsersRound, X } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import {
@@ -15,6 +15,7 @@ import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 import ConfirmDialog from "../foundation/ConfirmDialog";
 import DetailView from "../foundation/DetailView";
+import { preparationCountdown } from "./preparationCountdownModel";
 import TableConsolePage from "./TableConsolePage";
 
 type TablesPageProps = {
@@ -75,6 +76,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const [fitnessIssues, setFitnessIssues] = useState<string[]>([]);
   const [reopenNode, setReopenNode] = useState("");
   const [pendingPregen, setPendingPregen] = useState<CastingOption | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [crossPackageTarget, setCrossPackageTarget] = useState(false);
   const [workingDraftDirty, setWorkingDraftDirty] = useState(false);
   const [safetyDirty, setSafetyDirty] = useState(false);
@@ -197,6 +199,11 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   useEffect(() => {
     void load();
   }, [tableId, reloadToken]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     migrationRequestRef.current += 1;
@@ -381,6 +388,9 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const isHostedTable = Boolean(
     tableId && mine?.hostedTables.some((item) => item.id === tableId),
   );
+  const activePublicSeats = preparation?.publicSeats.filter((seat) => seat.inviteStatus === "invited" || seat.inviteStatus === "accepted") ?? [];
+  const readyPublicSeats = activePublicSeats.filter((seat) => seat.inviteStatus === "accepted" && seat.ready).length;
+  const countdown = preparation ? preparationCountdown(preparation.deadlineAt, now) : null;
   const reopenAcceptControls = tableId && preparation && preparation.table.reopenedFrom ? (
       <>
         <p>{copy.reopenInviteNotice}</p>
@@ -445,6 +455,40 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             </section>)}
           </div>
         </article> : null}
+        <article className="platform-table-card platform-preparation-progress">
+          <header>
+            <UsersRound aria-hidden="true" size={20} />
+            <h2>{copy.preparationProgressTitle}</h2>
+          </header>
+          <div className="platform-preparation-metrics">
+            <section>
+              <Clock3 aria-hidden="true" size={18} />
+              <div>
+                <span>{copy.preparationDeadlineTitle}</span>
+                <strong>{countdown ? countdown.expired ? copy.preparationExpired : copy.preparationCountdownLabel(countdown.days, countdown.hours, countdown.minutes) : copy.preparationDeadlineUnavailable}</strong>
+                <time dateTime={preparation.deadlineAt}>{new Date(preparation.deadlineAt).toLocaleString()}</time>
+              </div>
+            </section>
+            <section>
+              <UsersRound aria-hidden="true" size={18} />
+              <div>
+                <span>{copy.playerRangeTitle}</span>
+                <strong>{copy.playerRangeLabel(preparation.minPlayers, preparation.maxPlayers)}</strong>
+                <small>{copy.acceptedPlayerCount(activePublicSeats.filter((seat) => seat.inviteStatus === "accepted").length)}</small>
+              </div>
+            </section>
+          </div>
+          <div className="platform-readiness-progress">
+            <div><strong>{copy.readinessCount(readyPublicSeats, activePublicSeats.length)}</strong><span>{copy.ready}</span></div>
+            <progress aria-label={copy.readinessProgressLabel} max={Math.max(activePublicSeats.length, 1)} value={readyPublicSeats} />
+          </div>
+          <ul className="platform-public-seat-list">
+            {preparation.publicSeats.map((seat) => <li key={seat.displayName}>
+              <strong>{seat.displayName}</strong>
+              <span>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</span>
+            </li>)}
+          </ul>
+        </article>
         <article className="platform-table-card">
           <h2>{copy.versionSpectrumTitle}</h2>
           <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>

@@ -113,12 +113,22 @@ export type MineTables = {
   hostedTables: TableSummary[];
 };
 
+export type PublicSeatSummary = {
+  displayName: string;
+  inviteStatus: InviteStatus;
+  ready: boolean;
+};
+
 export type TablePreparation = {
   table: TableSummary;
   seat: TableSeat;
   usableCards: CharacterCard[];
   usableNodes: CardNode[];
   workingCopy: WorkingCopy | null;
+  publicSeats: PublicSeatSummary[];
+  deadlineAt: string;
+  minPlayers: number | null;
+  maxPlayers: number | null;
 };
 
 export type TableLobbyEntry = {
