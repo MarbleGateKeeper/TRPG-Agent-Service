@@ -2514,6 +2514,11 @@ async def seal(request: Request):
         if isinstance(sealed_payload, dict)
         else _text(payload.get("draftId"))
     )
+    scenario_fallback_id = None
+    if product_type == "scenario" and isinstance(sealed_payload, dict):
+        manifest = sealed_payload.get("manifest")
+        if isinstance(manifest, dict):
+            scenario_fallback_id = _text(manifest.get("id"))
     # 旧 bundle seal 已成功提交;行式物化失败不再打断 seal,
     # 否则会话停在可重试状态、每次重试都产一份孤儿 artifact(验收 M2)。
     # 降级为 status=failed + 审计事件,由作品库/审计面暴露。
@@ -2523,6 +2528,7 @@ async def seal(request: Request):
             product_type=product_type,
             workspace=context.workspace,
             draft_id=draft_id,
+            scenario_fallback_id=scenario_fallback_id,
             now=request.app.state.platform_clock(),
         )
         row_native = {

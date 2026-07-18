@@ -16,6 +16,7 @@ from trpg_service.ai.providers.base import (
     ModelToolSpec,
 )
 from trpg_service.domain.card_sheet import validate_card_sheet_size
+from trpg_service.library.content import player_safe_content_entries
 from trpg_service.storage.cards import (
     CARD_ASSIST_MAX_USER_ROUNDS,
     CardAssistMessageStore,
@@ -619,16 +620,14 @@ class CardAssistService:
         return summary.value
 
     def _public_content(self, scenario_version_id: str) -> str:
-        entries = self.content_entries.entries_for_version(
-            scenario_version_id,
-            audiences={"public"},
+        entries = player_safe_content_entries(
+            self.content_entries.entries_for_version(scenario_version_id)
         )
         return self._summarize_public_entries(entries)
 
     def _fitness_content(self, scenario_version_id: str) -> str:
-        entries = self.content_entries.entries_for_version(
-            scenario_version_id,
-            audiences={"public"},
+        entries = player_safe_content_entries(
+            self.content_entries.entries_for_version(scenario_version_id)
         )
         entries.sort(key=lambda bound: not _is_fitness_gate_entry(bound))
         return self._summarize_public_entries(entries)

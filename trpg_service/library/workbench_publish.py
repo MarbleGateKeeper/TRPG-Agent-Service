@@ -10,6 +10,10 @@ from typing import Any
 from trpg_service.content_audiences import audience_by_document_key
 from trpg_service.library.content import ContentEntryService
 from trpg_service.library.service import LibraryService
+from trpg_service.stage_sessions.build_bundle_writer import (
+    scenario_lobby,
+    scenario_player_setup,
+)
 from trpg_service.storage.accounts import AccountStore
 
 
@@ -34,6 +38,7 @@ class WorkbenchSealMaterializer:
         product_type: str,
         workspace: dict,
         draft_id: str | None,
+        scenario_fallback_id: str | None = None,
         now: datetime,
     ) -> SealMaterialization:
         account = self.accounts.get_by_qq_user_id(owner_user_id)
@@ -64,7 +69,11 @@ class WorkbenchSealMaterializer:
             entity_id,
             now=now,
         )
-        documents = _documents(product_type, payload)
+        documents = _documents(
+            product_type,
+            payload,
+            fallback_id=scenario_fallback_id or "scenario",
+        )
         for document, document_payload in documents.items():
             self.content.persist_document(
                 version_id,
@@ -167,9 +176,29 @@ def _draft_name(draft: dict, payload: dict, product_type: str) -> str:
     return product_type[:200]
 
 
-def _documents(product_type: str, payload: dict) -> dict[str, Any]:
+def _documents(product_type: str, payload: dict, *, fallback_id: str) -> dict[str, Any]:
     if product_type == "scenario":
-        return {"scenario": payload}
+        documents = {"scenario": payload}
+        lobby = scenario_lobby(payload, fallback_id)
+        player_setup = scenario_player_setup(payload)
+        lobby_content = {
+            key: value
+            for key, value in lobby.items()
+            if key not in {"scenarioId", "contentMode"}
+        }
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        explicit_lobby_meta = {
+            key: meta[key]
+            for key in ("contentMode", "authorityDistribution", "worldGenProtocol")
+            if key in meta
+        }
+        if _has_material_content(lobby_content) or _has_material_content(
+            explicit_lobby_meta
+        ):
+            documents["lobby"] = lobby
+        if _has_material_content(player_setup):
+            documents["player-setup"] = player_setup
+        return documents
     if product_type == "background-package":
         return {"background": payload}
     documents: dict[str, Any] = {}
@@ -251,3 +280,13 @@ def _decode_json_document(path: str, value: Any) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return value
+
+
+def _has_material_content(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_has_material_content(nested) for nested in value.values())
+    if isinstance(value, list):
+        return any(_has_material_content(nested) for nested in value)
+    if isinstance(value, str):
+        return bool(value.strip())
+    return value is not None

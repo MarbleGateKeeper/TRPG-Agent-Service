@@ -9,6 +9,7 @@ import time
 from concurrent.futures import Future
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -3665,6 +3666,68 @@ def test_seal_endpoint_stamps_registered_artifact_source_context(tmp_path):
     assert source["groupId"] == "group-100"
 
 
+@pytest.mark.parametrize(
+    ("bundle_id", "expected_scenario_id"),
+    [
+        (None, "scenario"),
+        ("  Cobalt / Observatory  ", "Cobalt-Observatory"),
+    ],
+)
+def test_seal_uses_same_fallback_scenario_id_for_v2_and_row_native_lobbies(
+    tmp_path,
+    monkeypatch,
+    bundle_id,
+    expected_scenario_id,
+):
+    now = datetime(2042, 3, 4, 5, 6, tzinfo=UTC)
+    client = make_client(tmp_path)
+    client.app.state.platform_clock = lambda: now
+    workspace = ready_scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["activeIdleExpiresAt"] = "2042-03-06T05:06:00+00:00"
+    session_data["artifactRetentionExpiresAt"] = "2042-04-04T05:06:00+00:00"
+    session_data["materialRetentionExpiresAt"] = "2042-04-04T05:06:00+00:00"
+    draft = workspace["draftVersions"][0]
+    draft["content"]["playerSetup"] = {
+        "briefSpoilerFree": "Fallback parity lobby",
+    }
+    _confirm_all_review_units(workspace)
+    _install_current_playability_records(workspace)
+    provision = client.app.state.account_service.provision(
+        "owner-200",
+        now=now - timedelta(minutes=1),
+    )
+    assert provision.initial_password is not None
+    create_stage_session(client, workspace=workspace)
+    freeze_workbench_time(monkeypatch, now)
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+
+    seal_payload = {"productType": "scenario", "draftId": "draft_scn_1"}
+    if bundle_id is not None:
+        seal_payload["bundleId"] = bundle_id
+    response = client.post("/build-workbench/api/seal", json=seal_payload)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["rowNative"]["status"] == "materialized"
+    artifact_id = payload["scenarioBundle"]["artifactId"]
+    download = client.get(f"/build-workbench/api/artifacts/{artifact_id}/download")
+    assert download.status_code == 200
+    with ZipFile(BytesIO(download.content), "r") as archive:
+        v2_lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
+    account = client.app.state.account_store.get_by_qq_user_id("owner-200")
+    [scenario] = client.app.state.library_service.list_works(account.id).scenarios
+    version = client.app.state.scenario_store.latest_version(scenario.id)
+    row_native_lobby = client.app.state.content_entry_service.reassemble(
+        version.id,
+        "lobby",
+    )
+
+    assert v2_lobby["scenarioId"] == expected_scenario_id
+    assert row_native_lobby["scenarioId"] == v2_lobby["scenarioId"]
+
+
 def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
     tmp_path,
     monkeypatch,
@@ -4327,7 +4390,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "validatePatchProposal(",
         "applyPatchProposal(",
         "rejectPatchProposal(",
-        "sealWorkbench(",
+        "executeSealFlow(",
         "loadShell(",
         "loadConversation(",
         "loadCatalog(",
@@ -4336,12 +4399,14 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     ]
     for call in expected_state_calls:
         assert call in state_source
+    assert "postSeal: sealWorkbench" in state_source
     assert "remapPatch" in state_source
 
     assert "preview?: WorkbenchPreview;" in api_sources["api/seal.ts"]
     assert "session?: WorkbenchSession;" in api_sources["api/seal.ts"]
     assert "preview: response.preview ? await normalizePreview(response.preview) : undefined" in api_source
-    assert "runAndRefresh(() => sealWorkbench(productType), loadShell" in state_source
+    assert "return executeSealFlow(productType, {" in state_source
+    assert "refreshPreview: loadShell" in state_source
     assert "loadAll(" not in state_source
 
     assert '"accepted"' in review_source

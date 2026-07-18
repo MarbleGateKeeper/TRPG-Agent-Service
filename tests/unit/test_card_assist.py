@@ -74,6 +74,8 @@ def _bind_entry(
     audience,
     position,
     document_key,
+    document="scenario",
+    document_role=None,
 ):
     if isinstance(value, str):
         payload_kind = "text"
@@ -83,7 +85,9 @@ def _bind_entry(
         payload_kind = "json"
         payload_text = None
         payload_json = value
-    encoded = repr((value, audience, position, document_key)).encode()
+    encoded = repr(
+        (value, audience, position, document, document_key, document_role)
+    ).encode()
     entry = store.ensure_entry(
         content_hash=sha256(encoded).hexdigest(),
         payload_kind=payload_kind,
@@ -92,11 +96,12 @@ def _bind_entry(
     )
     store.bind(
         version_ref=version_ref,
-        document="scenario",
+        document=document,
         document_key=document_key,
         entry_id=entry.id,
         audience=[audience],
         position=position,
+        document_role=document_role,
     )
 
 
@@ -275,9 +280,10 @@ def test_check_fitness_prioritizes_player_gates_over_earlier_public_content(tmp_
         entries,
         table.scenario_version_id,
         {"playerSetup": ["LATE_PLAYER_SETUP_CANARY"]},
-        audience="public",
+        audience="group",
         position=2,
-        document_key="playerSetup",
+        document="player-setup",
+        document_key="setup",
     )
 
     service.check_fitness(game.seats.get_by_player(table.id, game.host_id))
@@ -285,6 +291,42 @@ def test_check_fitness_prioritizes_player_gates_over_earlier_public_content(tmp_
     request_content = provider.requests[0].messages[1]["content"]
     assert "LATE_HARD_CONSTRAINT_CANARY" in request_content
     assert "LATE_PLAYER_SETUP_CANARY" in request_content
+
+
+def test_player_safe_supply_uses_safe_documents_or_public_audience_only(tmp_path):
+    game, table, _, _, entries, service = _service(tmp_path)
+    included = [
+        ("PUBLIC_SCENARIO_CANARY", "scenario", "public"),
+        ("GROUP_LOBBY_CANARY", "lobby", "group"),
+        ("GROUP_PLAYER_SETUP_CANARY", "player-setup", "group"),
+    ]
+    excluded = [
+        ("GROUP_SCENARIO_CANARY", "scenario", "group"),
+        ("GM_CANARY", "scenario", "gm"),
+        ("SEAT_CANARY", "scenario", "seat:seat-private"),
+        ("AUDIT_CANARY", "provenance", "audit"),
+        ("REVEAL_CANARY", "scenario", "reveal-on-settlement"),
+    ]
+    for position, (canary, document, audience) in enumerate(included + excluded):
+        _bind_entry(
+            entries,
+            table.scenario_version_id,
+            canary,
+            audience=audience,
+            position=position,
+            document=document,
+            document_key=f"entry-{position}",
+        )
+
+    assist_content = service._public_content(table.scenario_version_id)
+    fitness_content = service._fitness_content(table.scenario_version_id)
+
+    for canary, _, _ in included:
+        assert canary in assist_content
+        assert canary in fitness_content
+    for canary, _, _ in excluded:
+        assert canary not in assist_content
+        assert canary not in fitness_content
 
 
 def test_ready_releases_sqlite_writer_lock_while_fitness_provider_is_blocked(tmp_path):

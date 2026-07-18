@@ -12,6 +12,18 @@ from trpg_service.storage.content_entries import BoundContentEntry, ContentEntry
 
 _SEARCH_FIELDS = frozenset({"title", "authorText", "summary", "text"})
 _MAX_SEARCH_TEXT = 20_000
+PLAYER_SAFE_DOCUMENTS = frozenset({"lobby", "player-setup"})
+
+
+def player_safe_content_entries(
+    entries: Sequence[BoundContentEntry],
+) -> list[BoundContentEntry]:
+    return [
+        bound
+        for bound in entries
+        if bound.binding.document in PLAYER_SAFE_DOCUMENTS
+        or "public" in bound.binding.audience
+    ]
 
 
 @dataclass(frozen=True)

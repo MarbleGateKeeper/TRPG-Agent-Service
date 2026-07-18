@@ -1,3 +1,5 @@
+import asyncio
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -5,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -20,6 +23,7 @@ def _app(tmp_path: Path):
         settings=Settings(
             _env_file=None,
             model_provider="fake",
+            model_response_cache_enabled=False,
             trpg_db_url=f"sqlite:///{tmp_path / 'seal-rows.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             public_base_url="http://localhost:8000",
@@ -123,6 +127,58 @@ def _patch_seal_dependencies(monkeypatch):
     )
 
 
+def _entry_payload(bound):
+    if bound.entry.payload_kind == "text":
+        return bound.entry.payload_text
+    return bound.entry.payload_json
+
+
+def _capture_player_safe_supply(app, qq_user_id: str, scenario):
+    account = app.state.account_store.get_by_qq_user_id(qq_user_id)
+    group_id = f"safe-supply-{qq_user_id}"
+    app.state.group_whitelist_store.add(group_id)
+    table = app.state.table_service.open_table(
+        account.id,
+        group_id,
+        scenario.share_code,
+        now=NOW,
+    )
+    card = app.state.card_service.create_card(
+        account.id,
+        series_id=scenario.series_id,
+        name="Supply Probe",
+        sheet={"name": "Supply Probe"},
+        rule_version_ref=None,
+        now=NOW,
+    )
+    seat = app.state.card_service.assign_card(account.id, table.id, card.id, now=NOW)
+    provider = app.state.model_provider.inner
+    provider.requests.clear()
+    provider.responses_by_purpose["card-assist"] = "Ask one concise question."
+
+    asyncio.run(
+        app.state.card_assist_service.send(
+            account.id,
+            table.id,
+            "Help with this character.",
+            now=NOW,
+        )
+    )
+    assist_request = provider.requests[-1]
+    provider.responses_by_purpose["card-assist"] = json.dumps(
+        {"fit": True, "issues": []}
+    )
+    fitness = app.state.card_assist_service.check_fitness(seat)
+    fitness_request = provider.requests[-1]
+
+    assert fitness.fit is True
+    return (
+        table,
+        assist_request.messages[0]["content"],
+        fitness_request.messages[1]["content"],
+    )
+
+
 @pytest.mark.parametrize(
     ("product_type", "content", "expected_document"),
     [
@@ -199,6 +255,167 @@ def test_seal_keeps_legacy_artifact_and_materializes_row_native_version(
             if item.binding.document_key == "truth"
         )
         assert truth.binding.audience == ["reveal-on-settlement"]
+
+
+def test_sealed_scenario_derives_group_player_safe_supply_for_card_assist(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    qq_user_id = "74011"
+    client, stage_session_id = _platform_client(app, qq_user_id)
+    draft_id = _install_draft(
+        app,
+        stage_session_id,
+        "scenario",
+        {
+            "meta": {"scenarioId": "scenario.safe-seal", "title": "Safe Seal"},
+            "playerSetup": {
+                "briefSpoilerFree": "SEALED_LOBBY_GROUP_CANARY",
+                "hardConstraints": ["SEALED_PLAYER_SETUP_GROUP_CANARY"],
+            },
+            "privatePlot": "SEALED_SCENARIO_MAIN_GROUP_CANARY",
+            "truth": {
+                "text": "SEALED_REVEAL_CANARY",
+                "revealOnSettlement": True,
+            },
+        },
+    )
+    _patch_seal_dependencies(monkeypatch)
+
+    sealed = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": draft_id},
+    )
+
+    assert sealed.status_code == 200
+    assert sealed.json()["rowNative"]["status"] == "materialized"
+    account = app.state.account_store.get_by_qq_user_id(qq_user_id)
+    [scenario] = app.state.library_service.list_works(account.id).scenarios
+    version = app.state.scenario_store.latest_version(scenario.id)
+    assert app.state.content_entry_store.documents_for_version(version.id) == [
+        "lobby",
+        "player-setup",
+        "scenario",
+    ]
+    _, assist_context, fitness_content = _capture_player_safe_supply(
+        app,
+        qq_user_id,
+        scenario,
+    )
+
+    for canary in (
+        "SEALED_LOBBY_GROUP_CANARY",
+        "SEALED_PLAYER_SETUP_GROUP_CANARY",
+    ):
+        assert canary in assist_context
+        assert canary in fitness_content
+    for canary in (
+        "SEALED_SCENARIO_MAIN_GROUP_CANARY",
+        "SEALED_REVEAL_CANARY",
+    ):
+        assert canary not in assist_context
+        assert canary not in fitness_content
+    lobby_entries = [
+        bound
+        for bound in app.state.content_entry_store.entries_for_version(version.id)
+        if bound.binding.document == "lobby"
+        and "SEALED_LOBBY_GROUP_CANARY"
+        in json.dumps(_entry_payload(bound), ensure_ascii=False)
+    ]
+    assert len(lobby_entries) == 1
+    assert lobby_entries[0].binding.audience == ["group"]
+
+
+def test_v2_group_lobby_import_supplies_card_assist_without_group_scenario(
+    tmp_path,
+):
+    app = _app(tmp_path)
+    qq_user_id = "74012"
+    password = _provision(app, qq_user_id)
+    client = TestClient(app)
+    login = client.post(
+        "/platform/api/auth/login",
+        json={"username": qq_user_id, "password": password},
+    )
+    assert login.status_code == 200
+    source = write_v2_scenario_package(
+        tmp_path / "v2-player-safe",
+        scenario={
+            "meta": {
+                "scenarioId": "V2_LOBBY_GROUP_CANARY",
+                "title": "Imported Safe Supply",
+            },
+            "playerSetup": {
+                "hardConstraints": ["V2_PLAYER_SETUP_GROUP_CANARY"],
+            },
+            "privatePlot": "V2_SCENARIO_MAIN_GROUP_CANARY",
+        },
+    )
+
+    imported = client.post(
+        "/platform/api/author/import",
+        files={"file": (source.name, source.read_bytes(), "application/zip")},
+    )
+
+    assert imported.status_code == 201
+    scenario = app.state.scenario_store.get(imported.json()["entity"]["id"])
+    version = app.state.scenario_store.latest_version(scenario.id)
+    _, assist_context, fitness_content = _capture_player_safe_supply(
+        app,
+        qq_user_id,
+        scenario,
+    )
+    for canary in (
+        "V2_LOBBY_GROUP_CANARY",
+        "V2_PLAYER_SETUP_GROUP_CANARY",
+    ):
+        assert canary in assist_context
+        assert canary in fitness_content
+    assert "V2_SCENARIO_MAIN_GROUP_CANARY" not in assist_context
+    assert "V2_SCENARIO_MAIN_GROUP_CANARY" not in fitness_content
+    lobby_entries = [
+        bound
+        for bound in app.state.content_entry_store.entries_for_version(version.id)
+        if bound.binding.document == "lobby"
+        and "V2_LOBBY_GROUP_CANARY"
+        in json.dumps(_entry_payload(bound), ensure_ascii=False)
+    ]
+    assert len(lobby_entries) == 1
+    assert lobby_entries[0].binding.audience == ["group"]
+
+
+def test_seal_without_player_safe_sections_persists_no_empty_derived_documents(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    qq_user_id = "74013"
+    client, stage_session_id = _platform_client(app, qq_user_id)
+    draft_id = _install_draft(
+        app,
+        stage_session_id,
+        "scenario",
+        {
+            "meta": {"scenarioId": "scenario.no-safe", "title": "No Safe Supply"},
+            "privatePlot": "ONLY_GROUP_SCENARIO_CANARY",
+        },
+    )
+    _patch_seal_dependencies(monkeypatch)
+
+    sealed = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": draft_id},
+    )
+
+    assert sealed.status_code == 200
+    assert sealed.json()["rowNative"]["status"] == "materialized"
+    account = app.state.account_store.get_by_qq_user_id(qq_user_id)
+    [scenario] = app.state.library_service.list_works(account.id).scenarios
+    version = app.state.scenario_store.latest_version(scenario.id)
+    assert app.state.content_entry_store.documents_for_version(version.id) == ["scenario"]
+    assert app.state.card_assist_service._public_content(version.id) == ""
+    assert app.state.card_assist_service._fitness_content(version.id) == ""
 
 
 def test_repeated_seal_reuses_entity_and_appends_version(tmp_path, monkeypatch):
