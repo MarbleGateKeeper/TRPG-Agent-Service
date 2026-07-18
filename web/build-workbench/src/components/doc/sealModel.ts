@@ -1,4 +1,5 @@
 import { productTypeLabel } from "../../copy.ts";
+import type { RowNativeMaterialization } from "../../api/seal.ts";
 import type {
   DownloadableArtifact,
   PatchProposal,
@@ -25,6 +26,25 @@ export interface PatchComparison {
   edited?: string;
 }
 
+export interface SealedProductResult {
+  productType: ProductType;
+  rowNative: RowNativeMaterialization | null;
+}
+
+export type SealResultPresentation =
+  | { kind: "success"; versionId: string }
+  | { kind: "failure" }
+  | null;
+
+export type SealReadinessRefreshPlan =
+  | { kind: "preview"; readiness: Readiness }
+  | { kind: "fetch"; productType: ProductType };
+
+export interface LatestRequestGate {
+  begin: () => number;
+  isCurrent: (requestId: number) => boolean;
+}
+
 export function readinessSummary(readiness: Readiness): ReadinessSummary {
   const warnings = readiness.blockers.filter((blocker) => blocker.severity === "warning").length;
   return {
@@ -44,6 +64,61 @@ export function sealProductChoices(activeProductTypes: ProductType[]): SealProdu
     value: productType,
     label: productTypeLabel(productType),
   }));
+}
+
+export function retainedSealProduct(
+  activeProductTypes: readonly ProductType[],
+  selectedProductType: ProductType,
+  fallbackProductType: ProductType,
+): ProductType {
+  const availableProductTypes = activeProductTypes.length > 0
+    ? activeProductTypes
+    : [fallbackProductType];
+  if (availableProductTypes.includes(selectedProductType)) {
+    return selectedProductType;
+  }
+  if (availableProductTypes.includes(fallbackProductType)) {
+    return fallbackProductType;
+  }
+  return availableProductTypes[0] ?? fallbackProductType;
+}
+
+export function sealReadinessRefreshPlan(
+  previewReadiness: Readiness,
+  selectedProductType: ProductType,
+): SealReadinessRefreshPlan {
+  if (previewReadiness.productType === selectedProductType) {
+    return { kind: "preview", readiness: previewReadiness };
+  }
+  return { kind: "fetch", productType: selectedProductType };
+}
+
+export function createLatestRequestGate(): LatestRequestGate {
+  let latestRequestId = 0;
+  return {
+    begin: () => {
+      latestRequestId += 1;
+      return latestRequestId;
+    },
+    isCurrent: (requestId) => requestId === latestRequestId,
+  };
+}
+
+export function sealResultPresentation(
+  result: SealedProductResult | null,
+  selectedProductType: ProductType,
+): SealResultPresentation {
+  if (!result || result.productType !== selectedProductType || !result.rowNative) {
+    return null;
+  }
+  if (result.rowNative.status === "failed") {
+    return { kind: "failure" };
+  }
+  const versionId = result.rowNative.versionId?.trim();
+  if (result.rowNative.status === "materialized" && versionId) {
+    return { kind: "success", versionId };
+  }
+  return null;
 }
 
 export function dependencyLines(resolvedDependencies: ResolvedDependency[] = []): string[] {

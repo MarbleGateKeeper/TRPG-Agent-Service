@@ -31,7 +31,7 @@ import {
   rejectPatchProposal,
   validatePatchProposal,
 } from "../api/reviews.ts";
-import { sealWorkbench } from "../api/seal.ts";
+import { sealWorkbench, type SealWorkbenchResult } from "../api/seal.ts";
 import {
   pauseWorkbenchTask,
   sendWorkbenchMessage,
@@ -57,6 +57,8 @@ import {
   type DocumentResourceState,
 } from "../components/doc/documentState.ts";
 import { answeredKey, pruneAnswered } from "./answeredAttention.ts";
+import { ReadinessCache, type ReadinessReadOptions } from "./readinessCache.ts";
+import { executeSealFlow } from "./sealFlow.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
@@ -107,8 +109,8 @@ export interface WorkbenchState {
   applyPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
   rejectPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
   remapPatch: (proposalId: string) => Promise<void>;
-  readinessFor: (productType: ProductType) => Promise<Readiness>;
-  seal: (productType: ProductType) => Promise<void>;
+  readinessFor: (productType: ProductType, options?: ReadinessReadOptions) => Promise<Readiness>;
+  seal: (productType: ProductType) => Promise<SealWorkbenchResult>;
   clearOperationError: () => void;
 }
 
@@ -135,15 +137,23 @@ export function useWorkbench(): WorkbenchState {
   const validatingPatchIds = useRef(new Set<string>());
   const sentShownRef = useRef(new Set<string>());
   const staleNodeRefreshRef = useRef(new Set<string>());
-  const readinessCache = useRef(new Map<ProductType, Readiness>());
+  const readinessCache = useRef(new ReadinessCache(fetchWorkbenchReadiness));
 
-  const loadShell = useCallback(async (): Promise<WorkbenchPreview> => {
-    const nextPreview = await loadWorkbenchPreview();
-    readinessCache.current.clear();
-    readinessCache.current.set(nextPreview.readiness.productType, nextPreview.readiness);
+  const applyPreview = useCallback((nextPreview: WorkbenchPreview): WorkbenchPreview => {
+    readinessCache.current.replacePreview(nextPreview.readiness);
     setPreview(nextPreview);
     return nextPreview;
   }, []);
+
+  const applyPreviewReadiness = useCallback((nextReadiness: Readiness) => {
+    readinessCache.current.replacePreview(nextReadiness);
+    setPreview((current) => current ? { ...current, readiness: nextReadiness } : current);
+  }, []);
+
+  const loadShell = useCallback(async (): Promise<WorkbenchPreview> => {
+    const nextPreview = await loadWorkbenchPreview();
+    return applyPreview(nextPreview);
+  }, [applyPreview]);
 
   const loadConversation = useCallback(async (): Promise<ConversationPage> => {
     const nextConversation = await fetchConversation();
@@ -239,14 +249,11 @@ export function useWorkbench(): WorkbenchState {
     dispatchDocument({ type: "node-selected", productType, nodeId });
   }, []);
 
-  const readinessFor = useCallback(async (productType: ProductType): Promise<Readiness> => {
-    const cached = readinessCache.current.get(productType);
-    if (cached) {
-      return cached;
-    }
-    const nextReadiness = await fetchWorkbenchReadiness(productType);
-    readinessCache.current.set(productType, nextReadiness);
-    return nextReadiness;
+  const readinessFor = useCallback((
+    productType: ProductType,
+    options: ReadinessReadOptions = {},
+  ): Promise<Readiness> => {
+    return readinessCache.current.read(productType, options);
   }, []);
 
   const validateMappedProposals = useCallback(async (proposals: PatchProposal[]) => {
@@ -403,15 +410,14 @@ export function useWorkbench(): WorkbenchState {
         const invalidation = invalidationForReviewDecision(result);
         documentNodeClient.invalidateMany(invalidation.nodeIds);
         dispatchDocument({ type: "nodes-invalidated", nodeIds: invalidation.nodeIds });
-        setPreview((current) => current ? { ...current, readiness: result.readiness } : current);
-        readinessCache.current.set(result.readiness.productType, result.readiness);
+        applyPreviewReadiness(result.readiness);
         await Promise.all([loadCatalog(), loadReviewUnits()]);
       } catch (error) {
         setOperationError(errorText(error));
         throw error;
       }
     },
-    [loadCatalog, loadReviewUnits],
+    [applyPreviewReadiness, loadCatalog, loadReviewUnits],
   );
 
   const markReviewShown = useCallback(
@@ -521,8 +527,14 @@ export function useWorkbench(): WorkbenchState {
   }, []);
 
   const seal = useCallback(async (productType: ProductType) => {
-    await runAndRefresh(() => sealWorkbench(productType), loadShell, setOperationError);
-  }, [loadShell]);
+    setOperationError("");
+    return executeSealFlow(productType, {
+      postSeal: sealWorkbench,
+      applyPreview,
+      refreshPreview: loadShell,
+      recordError: (error) => setOperationError(errorText(error)),
+    });
+  }, [applyPreview, loadShell]);
 
   useEffect(() => {
     void consumeOwnerTokenFromUrl()

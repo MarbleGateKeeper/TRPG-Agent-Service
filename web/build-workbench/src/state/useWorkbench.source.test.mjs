@@ -39,3 +39,27 @@ test("terminal refresh clears the locally-answered attention set", async () => {
   assert.match(terminal, /answeredAttentionRef\.current = new Set\(\)/);
   assert.match(terminal, /setAnsweredVersion/);
 });
+
+test("preview mutations share generation-aware readiness invalidation", async () => {
+  const source = await readFile(new URL("./useWorkbench.ts", import.meta.url), "utf8");
+
+  assert.match(source, /new ReadinessCache\(fetchWorkbenchReadiness\)/);
+  assert.match(source, /const applyPreview = useCallback/);
+  assert.match(source, /readinessCache\.current\.replacePreview\(nextPreview\.readiness\)/);
+  assert.match(source, /applyPreviewReadiness\(result\.readiness\)/);
+  assert.match(source, /readinessCache\.current\.read\(productType, options\)/);
+});
+
+test("seal uses its dedicated result-preserving refresh flow", async () => {
+  const source = await readFile(new URL("./useWorkbench.ts", import.meta.url), "utf8");
+  const sealBody = source.match(
+    /const seal = useCallback\((?<body>[\s\S]*?)\n\s*useEffect/,
+  )?.groups?.body;
+
+  assert.ok(sealBody, "seal callback not found");
+  assert.match(source, /executeSealFlow/);
+  assert.match(sealBody, /postSeal: sealWorkbench/);
+  assert.match(sealBody, /applyPreview/);
+  assert.match(sealBody, /refreshPreview: loadShell/);
+  assert.doesNotMatch(sealBody, /runAndRefresh/);
+});

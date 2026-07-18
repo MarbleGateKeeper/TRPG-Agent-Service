@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as sealModel from "./sealModel.ts";
 import {
   artifactDownloadHref,
   artifactLabel,
@@ -136,3 +137,135 @@ test("patchComparison returns original and edited markdown when present", () => 
     {},
   );
 });
+
+test("seal result presentation requires a valid result for the selected product", () => {
+  const present = sealModel.sealResultPresentation;
+  assert.equal(typeof present, "function");
+
+  const materialized = {
+    productType: "rule-package",
+    rowNative: {
+      status: "materialized",
+      entityId: "rule_1",
+      versionId: "version_rule_7",
+      reason: null,
+    },
+  };
+  const failed = {
+    productType: "rule-package",
+    rowNative: {
+      status: "failed",
+      entityId: null,
+      versionId: null,
+      reason: "materialization_error",
+    },
+  };
+
+  assert.deepEqual(present(materialized, "rule-package"), {
+    kind: "success",
+    versionId: "version_rule_7",
+  });
+  assert.deepEqual(present(failed, "rule-package"), { kind: "failure" });
+  assert.equal(present(null, "rule-package"), null);
+  assert.equal(present({ productType: "rule-package", rowNative: null }, "rule-package"), null);
+  assert.equal(present({
+    productType: "rule-package",
+    rowNative: { status: "skipped", entityId: null, versionId: null, reason: "not_supported" },
+  }, "rule-package"), null);
+  assert.equal(present({
+    productType: "rule-package",
+    rowNative: { status: "future-status", entityId: null, versionId: null, reason: null },
+  }, "rule-package"), null);
+  assert.equal(present({
+    productType: "rule-package",
+    rowNative: { status: "materialized", entityId: "rule_1", versionId: null, reason: null },
+  }, "rule-package"), null);
+  assert.equal(present(materialized, "scenario"), null);
+  assert.deepEqual(present(materialized, "rule-package"), {
+    kind: "success",
+    versionId: "version_rule_7",
+  });
+});
+
+test("preview refresh retains an available selected seal product", () => {
+  const retain = sealModel.retainedSealProduct;
+  assert.equal(typeof retain, "function");
+
+  assert.equal(
+    retain(["scenario", "rule-package"], "rule-package", "scenario"),
+    "rule-package",
+  );
+  assert.equal(
+    retain(["scenario"], "rule-package", "scenario"),
+    "scenario",
+  );
+  assert.equal(
+    retain(["background-package"], "rule-package", "scenario"),
+    "background-package",
+  );
+  assert.equal(retain([], "rule-package", "scenario"), "scenario");
+});
+
+test("readiness refresh uses matching preview data or fetches the retained product", () => {
+  const planRefresh = sealModel.sealReadinessRefreshPlan;
+  assert.equal(typeof planRefresh, "function");
+
+  const previewReadiness = {
+    ready: false,
+    productType: "scenario",
+    blockers: [{ reason: "new_blocker" }],
+    counts: {},
+    materials: {},
+  };
+  const matching = planRefresh(previewReadiness, "scenario");
+  assert.equal(matching.kind, "preview");
+  assert.equal(matching.readiness, previewReadiness);
+  assert.deepEqual(planRefresh(previewReadiness, "rule-package"), {
+    kind: "fetch",
+    productType: "rule-package",
+  });
+});
+
+test("latest seal request wins when overlapping promises resolve out of order", async () => {
+  const createGate = sealModel.createLatestRequestGate;
+  assert.equal(typeof createGate, "function");
+
+  const gate = createGate();
+  const oldRequest = deferred();
+  const newRequest = deferred();
+  const updates = [];
+  let sealing = false;
+
+  async function run(request, label) {
+    const requestId = gate.begin();
+    sealing = true;
+    try {
+      const value = await request.promise;
+      if (gate.isCurrent(requestId)) {
+        updates.push(`${label}:${value}`);
+      }
+    } finally {
+      if (gate.isCurrent(requestId)) {
+        sealing = false;
+      }
+    }
+  }
+
+  const oldRun = run(oldRequest, "old");
+  const newRun = run(newRequest, "new");
+  newRequest.resolve("new-result");
+  await newRun;
+  oldRequest.resolve("old-result");
+  await oldRun;
+
+  assert.deepEqual(updates, ["new:new-result"]);
+  assert.equal(sealing, false);
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}

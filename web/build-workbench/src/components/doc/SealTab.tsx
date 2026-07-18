@@ -1,5 +1,7 @@
 import { AlertTriangle, Check, Download, PackageCheck, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { SealWorkbenchResult } from "../../api/seal.ts";
+import type { ReadinessReadOptions } from "../../state/readinessCache.ts";
 import {
   blockerLabel,
   patchStatusLabel,
@@ -27,9 +29,14 @@ import {
   dependencyLines,
   formatArtifactSize,
   patchComparison,
+  createLatestRequestGate,
+  retainedSealProduct,
   readinessSummary,
+  sealReadinessRefreshPlan,
+  sealResultPresentation,
   sealProductChoices,
   pendingReviewUnits,
+  type SealedProductResult,
 } from "./sealModel.ts";
 
 export interface SealTabProps {
@@ -44,8 +51,14 @@ export interface SealTabProps {
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRemapPatch: (proposalId: string) => Promise<void> | void;
   onResolveBlocker: (blocker: ReadinessBlocker) => void;
-  readinessFor: (productType: ProductType) => Promise<Readiness>;
-  onSeal: (productType: ProductType) => Promise<void> | void;
+  readinessFor: (productType: ProductType, options?: ReadinessReadOptions) => Promise<Readiness>;
+  onSeal: (productType: ProductType) => Promise<SealWorkbenchResult>;
+}
+
+interface ReadinessSnapshot {
+  preview: WorkbenchPreview;
+  readiness: Readiness;
+  loading: boolean;
 }
 
 export default function SealTab({
@@ -64,29 +77,73 @@ export default function SealTab({
   onSeal,
 }: SealTabProps) {
   const [message, setMessage] = useState("");
-  const [selectedProductType, setSelectedProductType] = useState<ProductType>(() => initialProductType(preview));
-  const [selectedReadiness, setSelectedReadiness] = useState<Readiness>(preview.readiness);
-  const [loadingReadiness, setLoadingReadiness] = useState(false);
+  const [sealResult, setSealResult] = useState<SealedProductResult | null>(null);
+  const [sealing, setSealing] = useState(false);
+  const [preferredProductType, setPreferredProductType] = useState<ProductType>(() => initialProductType(preview));
+  const [readinessSnapshot, setReadinessSnapshot] = useState<ReadinessSnapshot>(() => ({
+    preview,
+    readiness: preview.readiness,
+    loading: false,
+  }));
   const readinessRequestId = useRef(0);
-  const activeProductTypes = preview.activeProductTypes?.length ? preview.activeProductTypes : [selectedProductType];
+  const sealRequestGate = useRef(createLatestRequestGate());
+  const fallbackProductType = initialProductType(preview);
+  const activeProductTypes = preview.activeProductTypes?.length
+    ? preview.activeProductTypes
+    : [fallbackProductType];
+  const selectedProductType = retainedSealProduct(
+    activeProductTypes,
+    preferredProductType,
+    fallbackProductType,
+  );
   const productChoices = sealProductChoices(activeProductTypes);
-  const readiness = selectedReadiness.productType === selectedProductType
-    ? selectedReadiness
-    : readinessPlaceholder(selectedProductType);
+  const previewReadiness = preview.readiness.productType === selectedProductType
+    ? preview.readiness
+    : null;
+  const currentSnapshot = readinessSnapshot.preview === preview
+    && readinessSnapshot.readiness.productType === selectedProductType
+    ? readinessSnapshot
+    : null;
+  const readiness = previewReadiness
+    ?? currentSnapshot?.readiness
+    ?? readinessPlaceholder(selectedProductType);
+  const loadingReadiness = previewReadiness ? false : currentSnapshot?.loading ?? true;
   const summary = readinessSummary(readiness);
-  const disabled = readOnly || busy || loadingReadiness;
+  const disabled = readOnly || busy || loadingReadiness || sealing;
   const pendingReviews = pendingReviewUnits(reviewUnits);
   const productDescription = productTypeDescription(selectedProductType);
   const resolvedDependencyLines = dependencyLines(readiness.resolvedDependencies);
+  const sealPresentation = sealResultPresentation(sealResult, selectedProductType);
 
   useEffect(() => {
-    readinessRequestId.current += 1;
-    const nextProductType = initialProductType(preview);
-    setSelectedProductType(nextProductType);
-    setSelectedReadiness(preview.readiness);
-    setLoadingReadiness(false);
-    setMessage("");
-  }, [preview]);
+    const requestId = readinessRequestId.current + 1;
+    readinessRequestId.current = requestId;
+    const refresh = sealReadinessRefreshPlan(preview.readiness, selectedProductType);
+    if (refresh.kind === "preview") {
+      setReadinessSnapshot({ preview, readiness: refresh.readiness, loading: false });
+      return;
+    }
+
+    const placeholder = readinessPlaceholder(refresh.productType);
+    setReadinessSnapshot({ preview, readiness: placeholder, loading: true });
+    let cancelled = false;
+    void readinessFor(refresh.productType, { fresh: true }).then(
+      (nextReadiness) => {
+        if (!cancelled && readinessRequestId.current === requestId) {
+          setReadinessSnapshot({ preview, readiness: nextReadiness, loading: false });
+        }
+      },
+      () => {
+        if (!cancelled && readinessRequestId.current === requestId) {
+          setReadinessSnapshot({ preview, readiness: placeholder, loading: false });
+          setMessage(workbenchCopy.doc.operationFailed);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [preview, readinessFor, selectedProductType]);
 
   async function runAction(action: () => Promise<void> | void, success: string) {
     setMessage("");
@@ -99,33 +156,35 @@ export default function SealTab({
   }
 
   async function selectProductType(nextProductType: ProductType) {
-    if (nextProductType === selectedProductType && selectedReadiness.productType === nextProductType) {
+    if (nextProductType === selectedProductType) {
       return;
     }
-    const requestId = readinessRequestId.current + 1;
-    readinessRequestId.current = requestId;
-    setSelectedProductType(nextProductType);
+    setPreferredProductType(nextProductType);
     setMessage("");
+  }
 
-    if (nextProductType === preview.readiness.productType) {
-      setSelectedReadiness(preview.readiness);
-      setLoadingReadiness(false);
-      return;
-    }
-
-    setLoadingReadiness(true);
+  async function sealSelectedProduct() {
+    const requestId = sealRequestGate.current.begin();
+    const sealedProductType = selectedProductType;
+    setSealing(true);
+    setMessage("");
+    setSealResult(null);
     try {
-      const nextReadiness = await readinessFor(nextProductType);
-      if (readinessRequestId.current === requestId) {
-        setSelectedReadiness(nextReadiness);
+      const result = await onSeal(sealedProductType);
+      if (sealRequestGate.current.isCurrent(requestId)) {
+        setSealResult({
+          productType: sealedProductType,
+          rowNative: result.rowNative ?? null,
+        });
+        setMessage(workbenchCopy.doc.sealRequested);
       }
     } catch {
-      if (readinessRequestId.current === requestId) {
+      if (sealRequestGate.current.isCurrent(requestId)) {
         setMessage(workbenchCopy.doc.operationFailed);
       }
     } finally {
-      if (readinessRequestId.current === requestId) {
-        setLoadingReadiness(false);
+      if (sealRequestGate.current.isCurrent(requestId)) {
+        setSealing(false);
       }
     }
   }
@@ -142,7 +201,7 @@ export default function SealTab({
                   type="button"
                   className={choice.value === selectedProductType ? "is-active" : ""}
                   aria-pressed={choice.value === selectedProductType}
-                  disabled={busy || loadingReadiness}
+                  disabled={busy || loadingReadiness || sealing}
                   onClick={() => void selectProductType(choice.value)}
                 >
                   {choice.label}
@@ -246,12 +305,25 @@ export default function SealTab({
 
       {message && <p className={`operation-message ${message === workbenchCopy.doc.operationFailed ? "is-error" : ""}`}>{message}</p>}
 
+      {sealPresentation?.kind === "success" && (
+        <p className="operation-message seal-result" role="status">
+          <Check aria-hidden="true" size={16} />
+          <span>{workbenchCopy.doc.sealMaterialized(sealPresentation.versionId)}</span>
+        </p>
+      )}
+      {sealPresentation?.kind === "failure" && (
+        <p className="operation-message seal-result is-error" role="alert">
+          <AlertTriangle aria-hidden="true" size={16} />
+          <span>{workbenchCopy.doc.sealMaterializationFailed}</span>
+        </p>
+      )}
+
       <section className="seal-action-panel">
         <button
           type="button"
           className="primary-button"
           disabled={disabled || !readiness.ready}
-          onClick={() => runAction(() => onSeal(selectedProductType), workbenchCopy.doc.sealRequested)}
+          onClick={() => void sealSelectedProduct()}
         >
           <PackageCheck aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.sealAction(productTypeLabel(selectedProductType))}</span>

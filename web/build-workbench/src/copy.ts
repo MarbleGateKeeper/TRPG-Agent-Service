@@ -733,6 +733,8 @@ export const workbenchCopy = {
     patchRemapSent: "已请求重新整理修改建议。",
     operationFailed: "操作没有完成。请刷新页面后重试。",
     sealRequested: "已请求封包。",
+    sealMaterialized: (versionId: string) => `作品库版本：${versionId}`,
+    sealMaterializationFailed: "作品库版本生成失败；下载包仍然可用，请先下载包自存，并稍后重试。",
     sealAction: (productLabel: string) => `封包${productLabel}`,
     downloadsTitle: "下载成果",
     noDownloads: "封包完成后,成果会出现在这里。",

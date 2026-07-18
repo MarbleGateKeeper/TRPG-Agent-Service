@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
 import { workbenchCopy } from "../../copy.ts";
+import type { SealWorkbenchResult } from "../../api/seal.ts";
+import type { ReadinessReadOptions } from "../../state/readinessCache.ts";
 import type {
   DocumentNode,
   DocumentSearchPage,
@@ -57,8 +59,8 @@ export interface WorkspacePaneProps {
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRemapPatch: (proposalId: string) => Promise<void> | void;
-  readinessFor: (productType: ProductType) => Promise<Readiness>;
-  onSeal: (productType: ProductType) => Promise<void> | void;
+  readinessFor: (productType: ProductType, options?: ReadinessReadOptions) => Promise<Readiness>;
+  onSeal: (productType: ProductType) => Promise<SealWorkbenchResult>;
 }
 
 const tabs: Array<{ id: WorkspaceTab; label: string }> = [

@@ -2438,6 +2438,12 @@ button:disabled,
   color: var(--vermilion);
 }
 
+.seal-result {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .seal-action-panel {
   border-top: var(--line-w) solid var(--line);
   padding-top: var(--sp-4);

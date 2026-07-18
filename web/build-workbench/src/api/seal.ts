@@ -2,19 +2,25 @@ import type { DownloadableArtifact, ProductType, WorkbenchPreview, WorkbenchPrev
 import { postJson } from "./client.ts";
 import { normalizePreview } from "./preview.ts";
 
-export async function sealWorkbench(productType: ProductType): Promise<{
+export interface RowNativeMaterialization {
+  status: "materialized" | "failed" | "skipped";
+  entityId: string | null;
+  versionId: string | null;
+  reason: string | null;
+}
+
+export interface SealWorkbenchResult {
   ok: boolean;
   artifactIds?: string[];
   preview?: WorkbenchPreview;
   session?: WorkbenchSession;
   downloads?: DownloadableArtifact[];
-}> {
-  const response = await postJson<{
-    ok: boolean;
-    artifactIds?: string[];
+  rowNative?: RowNativeMaterialization;
+}
+
+export async function sealWorkbench(productType: ProductType): Promise<SealWorkbenchResult> {
+  const response = await postJson<Omit<SealWorkbenchResult, "preview"> & {
     preview?: WorkbenchPreviewPayload;
-    session?: WorkbenchSession;
-    downloads?: DownloadableArtifact[];
   }>("/build-workbench/api/seal", {
     productType,
   });
