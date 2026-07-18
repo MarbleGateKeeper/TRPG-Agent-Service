@@ -53,7 +53,10 @@ from trpg_service.library.evolution import EvolutionService
 from trpg_service.library.imports import LibraryImportService
 from trpg_service.library.publishing import LibraryPublishingService
 from trpg_service.library.service import LibraryService
-from trpg_service.library.workbench_publish import WorkbenchSealMaterializer
+from trpg_service.library.workbench_publish import (
+    WorkbenchRevisionLoader,
+    WorkbenchSealMaterializer,
+)
 from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.operational_reports import build_operational_reports
@@ -288,6 +291,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.workbench_seal_materializer = WorkbenchSealMaterializer(
         accounts=app.state.account_store,
+        library=app.state.library_service,
+        content=app.state.content_entry_service,
+    )
+    app.state.workbench_revision_loader = WorkbenchRevisionLoader(
         library=app.state.library_service,
         content=app.state.content_entry_service,
     )

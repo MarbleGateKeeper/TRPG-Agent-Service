@@ -26,6 +26,73 @@ class SealMaterialization:
 
 
 @dataclass(frozen=True)
+class WorkbenchRevisionLoader:
+    library: LibraryService
+    content: ContentEntryService
+
+    def load(self, product_type: str, entity_id: str) -> dict | None:
+        entity, version = self._entity_and_version(product_type, entity_id)
+        if entity is None or version is None:
+            return None
+        payload = self._content(product_type, version.id)
+        if payload is None:
+            return None
+        return {
+            "id": f"draft_revision_{version.id}",
+            "draftType": product_type,
+            "version": 1,
+            "title": entity.name,
+            "content": payload,
+            "sourceEventIds": [],
+            "entityId": entity.id,
+            "sourceVersionId": version.id,
+        }
+
+    def _entity_and_version(self, product_type: str, entity_id: str):
+        if product_type == "scenario":
+            return (
+                self.library.scenarios.get(entity_id),
+                self.library.scenarios.latest_version(entity_id),
+            )
+        if product_type in {"rule-package", "background-package"}:
+            return (
+                self.library.content_packages.get(entity_id),
+                self.library.content_packages.latest_version(entity_id),
+            )
+        return None, None
+
+    def _content(self, product_type: str, version_id: str) -> dict | None:
+        documents = self.content.entries.documents_for_version(version_id)
+        if product_type == "scenario":
+            return self._document(version_id, "scenario", documents)
+        if product_type == "background-package":
+            return self._document(version_id, "background", documents)
+        if product_type != "rule-package" or not documents:
+            return None
+        metadata = self._document(version_id, "rule-package", documents) or {}
+        if not isinstance(metadata, dict):
+            return None
+        file_contents = {
+            document: self.content.reassemble(version_id, document)
+            for document in documents
+            if document != "rule-package"
+        }
+        if not metadata and not file_contents:
+            return None
+        return {**metadata, "fileContents": file_contents}
+
+    def _document(
+        self,
+        version_id: str,
+        document: str,
+        available: Sequence[str],
+    ) -> Any | None:
+        if document not in available:
+            return None
+        return self.content.reassemble(version_id, document)
+
+
+@dataclass(frozen=True)
 class WorkbenchSealMaterializer:
     accounts: AccountStore
     library: LibraryService
@@ -196,8 +263,14 @@ def _draft(workspace: dict, product_type: str, draft_id: str | None) -> dict | N
         if isinstance(draft, dict) and draft.get("draftType") == product_type
     ]
     if draft_id is not None:
-        return next((draft for draft in candidates if draft.get("id") == draft_id), None)
+        matching = [draft for draft in candidates if draft.get("id") == draft_id]
+        return max(matching, key=_draft_version, default=None)
     return candidates[-1] if candidates else None
+
+
+def _draft_version(draft: dict) -> int:
+    value = draft.get("version")
+    return value if isinstance(value, int) else -1
 
 
 def _target_entity_id(workspace: dict, product_type: str) -> str | None:

@@ -697,6 +697,14 @@ def open_workbench_session(
         request.app.state.build_workbench_session_service.set_platform_target(
             entry.stage_session_id,
             target,
+            initial_draft=(
+                request.app.state.workbench_revision_loader.load(
+                    payload.product_type,
+                    payload.entity_id,
+                )
+                if payload is not None
+                else None
+            ),
             now=platform_now(request),
         )
     except LibraryError as error:

@@ -17,6 +17,7 @@ from trpg_service.build_workbench.tokens import (
     IssuedWorkbenchToken,
 )
 from trpg_service.floor.commands import build_workbench_body
+from trpg_service.stage_sessions.workspace_state import append_draft
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import StageSessionRecord, utcnow
 from trpg_service.storage.repositories import (
@@ -369,6 +370,7 @@ class BuildWorkbenchSessionService:
         stage_session_id: str,
         target: dict[str, str] | None,
         *,
+        initial_draft: dict | None = None,
         now: datetime | None = None,
     ) -> None:
         timestamp = _aware_utc(now)
@@ -384,6 +386,11 @@ class BuildWorkbenchSessionService:
             else:
                 workbench["platformTarget"] = dict(target)
             workspace["buildWorkbench"] = workbench
+            drafts = workspace.get("draftVersions")
+            if initial_draft is not None and not (
+                isinstance(drafts, list) and drafts
+            ):
+                append_draft(workspace, initial_draft)
             workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
             stage_session.workspace = workspace
             stage_session.updated_at = timestamp
