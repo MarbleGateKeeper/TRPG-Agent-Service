@@ -91,6 +91,31 @@ def test_structured_and_omitted_modes_keep_existing_five_root_requirements(
     assert "'endingConditions' is a required property" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("malformed_meta", "case_name"),
+    [
+        (None, "null"),
+        ("not-an-object", "string"),
+        ([], "array"),
+    ],
+)
+def test_malformed_meta_cannot_vacuously_select_flexible_branch(
+    tmp_path,
+    malformed_meta,
+    case_name,
+):
+    scenario = _minimal_flexible_scenario()
+    scenario["meta"] = malformed_meta
+
+    result = _validate(tmp_path, scenario, name=f"malformed-meta-{case_name}")
+
+    assert result.ok is False
+    assert "is not of type 'object'" in result.stdout
+    assert "'arc' is a required property" in result.stdout
+    assert "'defaultTimeline' is a required property" in result.stdout
+    assert "'endingConditions' is a required property" in result.stdout
+
+
 @pytest.mark.parametrize("content_mode", FLEXIBLE_MODES)
 @pytest.mark.parametrize("hard_constraints", [None, {"constraint": "not-an-array"}])
 def test_flexible_modes_reject_missing_or_malformed_hard_constraints(

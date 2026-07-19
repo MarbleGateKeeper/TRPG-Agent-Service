@@ -12,6 +12,7 @@
       "if": {
         "properties": {
           "meta": {
+            "type": "object",
             "properties": { "contentMode": { "enum": ["freeform", "toolkit-generator"] } },
             "required": ["contentMode"]
           }
@@ -32,6 +33,7 @@
       "if": {
         "properties": {
           "meta": {
+            "type": "object",
             "properties": { "contentMode": { "enum": ["freeform", "toolkit-generator"] } },
             "required": ["contentMode"]
           }
