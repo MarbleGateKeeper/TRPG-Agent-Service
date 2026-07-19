@@ -33,7 +33,7 @@ export default function MessageCard({
           <div className="message-material-refs" aria-label={workbenchCopy.chat.materialReferencesLabel}>
             {entry.materialRefs.map((material) => (
               <span key={material.id} className="context-chip">
-                {workbenchCopy.chat.materialReference(material.title || material.url || material.id)}
+                {workbenchCopy.chat.materialReference(material.title || material.url || material.fileName || material.id)}
               </span>
             ))}
           </div>

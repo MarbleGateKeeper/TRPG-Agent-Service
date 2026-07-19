@@ -29,12 +29,11 @@ ARTIFACT_MANIFEST_SUMMARY_KEYS = (
 
 
 def build_workbench_preview(stage_session_id, workspace, events) -> dict:
-    del events
     workspace = workspace if isinstance(workspace, dict) else {}
     workbench = _dict_value(workspace.get("buildWorkbench"))
     workspace_build = _dict_value(workspace.get("buildWorkspace"))
     latest_drafts = latest_product_drafts(workspace)
-    materials = _materials(workbench)
+    materials = _materials(workbench, events)
     metadata_by_id = _artifact_metadata_by_id(
         build_workbench=workbench,
         build_workspace=workspace_build,
@@ -79,10 +78,11 @@ def _decision_agendas(workspace: dict) -> dict:
     }
 
 
-def _materials(build_workbench: dict) -> list[dict]:
+def _materials(build_workbench: dict, events) -> list[dict]:
     materials = build_workbench.get("materials")
     if not isinstance(materials, list):
         return []
+    latest_reads = _latest_material_reads(events, materials)
     selected_ids = set()
     for key in ("selectedMaterialIds", "messageAttachments"):
         values = build_workbench.get(key)
@@ -95,9 +95,77 @@ def _materials(build_workbench: dict) -> list[dict]:
         if not isinstance(material, dict):
             continue
         item = _redact_internal_paths(material)
+        material_id = _text(material.get("id"))
+        if material_id in latest_reads:
+            item["lastRead"] = latest_reads[material_id]
         item["selected"] = material.get("id") in selected_ids
         projected.append(item)
     return projected
+
+
+def _latest_material_reads(events, materials: list[dict]) -> dict[str, dict]:
+    known_ids = {
+        material_id
+        for material in materials
+        if isinstance(material, dict)
+        and (material_id := _text(material.get("id"))) is not None
+    }
+    material_id_by_url = {
+        url: material_id
+        for material in materials
+        if isinstance(material, dict)
+        and (material_id := _text(material.get("id"))) is not None
+        and (url := _text(material.get("url"))) is not None
+    }
+    active_material_ids: list[str] = []
+    latest: dict[str, dict] = {}
+    for event in events or []:
+        kind = _event_kind(event)
+        payload = _event_payload(event)
+        if kind == "workbench-task-accepted":
+            active_material_ids = _string_list(payload.get("selectedMaterialIds"))
+            continue
+        if kind != "tool-result" or payload.get("tool") != "read_material":
+            continue
+        result = payload.get("payload")
+        if not isinstance(result, dict):
+            continue
+        material_id = _text(result.get("materialId"))
+        if material_id is None:
+            material_id = material_id_by_url.get(_text(result.get("url")) or "")
+        if material_id is None and len(active_material_ids) == 1:
+            material_id = active_material_ids[0]
+        if material_id not in known_ids:
+            continue
+        last_read = {
+            "requestId": _text(result.get("requestId"))
+            or _text(payload.get("requestId")),
+            "status": _text(result.get("status")),
+            "kind": _text(result.get("kind"))
+            or ("url" if _text(result.get("url")) is not None else None),
+            "truncated": (
+                result.get("truncated")
+                if isinstance(result.get("truncated"), bool)
+                else None
+            ),
+            "artifactId": _text(result.get("artifactId")),
+            "member": _text(result.get("member")),
+        }
+        latest[material_id] = {
+            key: value for key, value in last_read.items() if value is not None
+        }
+    return latest
+
+
+def _event_kind(event) -> str | None:
+    if isinstance(event, dict):
+        return _text(event.get("kind"))
+    return _text(getattr(event, "kind", None))
+
+
+def _event_payload(event) -> dict:
+    payload = event.get("payload") if isinstance(event, dict) else getattr(event, "payload", None)
+    return payload if isinstance(payload, dict) else {}
 
 
 def _downloads(

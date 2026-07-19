@@ -28,7 +28,7 @@ from tests.support.artifact_package_compat import (
 )
 from tests.support.packages import write_v2_scenario_package
 from tests.support.providers import StaticProvider
-from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
@@ -1145,6 +1145,91 @@ def test_message_inline_urls_are_registered_and_projected_as_author_refs(tmp_pat
         "https://example.test/snow-frontier",
         "https://example.test/other",
     ]
+
+
+def test_message_selected_file_is_projected_as_author_reference(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    upload = client.post(
+        "/build-workbench/api/materials/upload",
+        files={"file": ("notes.txt", b"reference upload text", "text/plain")},
+    )
+    assert upload.status_code == 200, upload.text
+    material = upload.json()["material"]
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "请阅读这份文件。", "selectedMaterialIds": [material["id"]]},
+    )
+
+    assert response.status_code == 202, response.text
+    assert response.json()["materialRefs"] == [
+        {
+            "id": material["id"],
+            "kind": "file",
+            "fileName": "notes.txt",
+            "status": "stored",
+            "retentionExpiresAt": material["retentionExpiresAt"],
+        }
+    ]
+    with session_scope(client.app.state.engine) as session:
+        accepted_payload = deepcopy(
+            next(
+                event.payload
+                for event in list_stage_session_events(session, "stg_workbench_api")
+                if event.kind == "workbench-task-accepted"
+            )
+        )
+    assert accepted_payload["materialRefs"] == response.json()["materialRefs"]
+
+    conversation = client.get("/build-workbench/api/conversation")
+    assert conversation.status_code == 200, conversation.text
+    author = conversation.json()["entries"][0]
+    assert author["materialRefs"] == response.json()["materialRefs"]
+
+
+def test_selected_file_read_state_is_projected_after_message_task(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    upload = client.post(
+        "/build-workbench/api/materials/upload",
+        files={"file": ("notes.txt", b"reference upload text", "text/plain")},
+    )
+    assert upload.status_code == 200, upload.text
+    material_id = upload.json()["material"]["id"]
+
+    class ReadProvider:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, request):
+            self.calls += 1
+            if self.calls == 1:
+                return ModelResponse(
+                    text="",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="read-file",
+                            name="read_material",
+                            arguments={"materialId": material_id},
+                        )
+                    ],
+                )
+            return ModelResponse(text="已读取文件。")
+
+    client.app.state.stage_session_service.provider = ReadProvider()
+    turn = send_message_and_wait(
+        client,
+        {"text": "请读取文件。", "selectedMaterialIds": [material_id]},
+    )
+    assert turn["status"] == "completed"
+
+    preview = client.get("/build-workbench/api/preview")
+    assert preview.status_code == 200, preview.text
+    projected = next(
+        material
+        for material in preview.json()["materials"]
+        if material["id"] == material_id
+    )
+    assert projected["lastRead"]["status"] == "readable"
 
 
 def test_register_url_material_reuses_existing_url_record(tmp_path):

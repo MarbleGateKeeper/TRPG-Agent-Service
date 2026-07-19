@@ -1281,7 +1281,9 @@ def preview(request: Request) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
     with session_scope(request.app.state.engine) as session:
-        events = list_stage_session_events(session, context.stage_session_id)
+        events = _event_views(
+            list_stage_session_events(session, context.stage_session_id)
+        )
     payload = build_workbench_preview(
         context.stage_session_id,
         context.workspace,
@@ -2186,6 +2188,16 @@ async def send_message(request: Request):
                     inline_material_ids = []
                     inline_material_refs = []
     selected_material_ids = list(dict.fromkeys(selected_material_ids + inline_material_ids))
+    materials_by_id = {
+        material.get("id"): material
+        for material in _workbench_materials_for_write(context.workspace)
+        if isinstance(material, dict) and isinstance(material.get("id"), str)
+    }
+    material_refs = [
+        _material_ref_snapshot(materials_by_id[material_id])
+        for material_id in selected_material_ids
+        if material_id in materials_by_id
+    ]
     root_turn_id = f"task_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
     logger.info(
@@ -2209,7 +2221,7 @@ async def send_message(request: Request):
         "intent": intent,
         "sourceAnchors": source_anchors,
         "selectedMaterialIds": selected_material_ids,
-        "materialRefs": inline_material_refs,
+        "materialRefs": material_refs,
         "materialWarnings": inline_material_warnings,
     }
     accepted = _append_workbench_event(
@@ -2266,7 +2278,7 @@ async def send_message(request: Request):
         {
             "rootTurnId": root_turn_id,
             "acceptedAt": accepted["createdAt"],
-            "materialRefs": inline_material_refs,
+            "materialRefs": material_refs,
             "materialWarnings": inline_material_warnings,
         },
         status_code=202,
@@ -2686,7 +2698,9 @@ async def seal(request: Request):
     _save_workspace(request, sealed_context.stage_session_id, sealed_context.workspace)
     sealed_context = _stage_session_context(request)
     with session_scope(request.app.state.engine) as session:
-        events = list_stage_session_events(session, sealed_context.stage_session_id)
+        events = _event_views(
+            list_stage_session_events(session, sealed_context.stage_session_id)
+        )
     preview_payload = build_workbench_preview(
         sealed_context.stage_session_id,
         sealed_context.workspace,

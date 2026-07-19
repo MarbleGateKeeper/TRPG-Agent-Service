@@ -23,3 +23,7 @@ test("composer keeps the upload entry in the conversation surface", () => {
   assert.match(source, /title=\{workbenchCopy\.chat\.upload\}/);
   assert.match(source, /onClick=\{\(\) => fileInputRef\.current\?\.click\(\)\}/);
 });
+
+test("composer labels file references when the upload has no title", () => {
+  assert.match(source, /title: material\.title \|\| material\.fileName \|\| material\.id/);
+});

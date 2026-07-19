@@ -48,3 +48,9 @@ test("author MessageCard renders inline material refs and warnings through copy"
   assert.match(source, /entry\.materialRefs[\s\S]*?workbenchCopy\.chat\.materialReference\(/);
   assert.match(source, /entry\.materialWarnings[\s\S]*?workbenchCopy\.chat\.materialReferenceWarning\(/);
 });
+
+test("author material chips label uploaded files by filename when title is absent", () => {
+  const source = fs.readFileSync(new URL("./MessageCard.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /material\.title \|\| material\.url \|\| material\.fileName \|\| material\.id/);
+});

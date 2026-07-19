@@ -77,7 +77,11 @@ export default function Composer({
     try {
       for (const file of selectedFiles) {
         const material = await onUploadMaterial(file);
-        nextContexts.push({ kind: "material", id: material.id, title: material.title });
+        nextContexts.push({
+          kind: "material",
+          id: material.id,
+          title: material.title || material.fileName || material.id,
+        });
       }
       onContextsChange(nextContexts);
     } catch {
