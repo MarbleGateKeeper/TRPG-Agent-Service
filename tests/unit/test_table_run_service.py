@@ -233,10 +233,16 @@ def test_first_run_real_validation_branches_and_caches_by_scenario_version(tmp_p
     structured_root.mkdir()
     structured_game = _game(structured_root, min_players=1, max_players=2)
     structured_table = _ready_table(structured_game)
+    structured_payload = _minimal_first_run_scenario("authored-scenario")
+    structured_payload.pop("freeformContent")
+    assert all(
+        key not in structured_payload
+        for key in ("arc", "defaultTimeline", "endingConditions")
+    )
     _persist_scenario_payload(
         structured_game,
         structured_table.scenario_version_id,
-        _minimal_first_run_scenario("authored-scenario"),
+        structured_payload,
     )
     structured_bridge = CountingRealValidationBridge()
     structured_service = _service(structured_game, structured_root, structured_bridge)
@@ -250,8 +256,9 @@ def test_first_run_real_validation_branches_and_caches_by_scenario_version(tmp_p
 
     assert structured_bridge.calls == 1
     assert structured_game.tables.get(structured_table.id).status == "ready"
+    old_version_id = structured_table.scenario_version_id
     structured_cached = structured_service.validation_cache.get(
-        structured_table.scenario_version_id
+        old_version_id
     )
     assert structured_cached is not None and structured_cached.passed is False
 
@@ -269,6 +276,98 @@ def test_first_run_real_validation_branches_and_caches_by_scenario_version(tmp_p
 
     assert structured_bridge.calls == 1
     assert structured_game.tables.get(structured_table.id).status == "ready"
+    old_version = structured_game.library.scenarios.get_version(old_version_id)
+    repaired_version = structured_game.library.publish_scenario_version(
+        structured_game.author_id,
+        old_version.scenario_id,
+        rule_stack=list(old_version.rule_stack),
+        background_stack=list(old_version.background_stack),
+        min_players=old_version.min_players,
+        max_players=old_version.max_players,
+        artifact_id=None,
+        migration_notes="Restore the complete structured lifecycle contract.",
+        preserve_previous=True,
+        now=NOW,
+    )
+    repaired_payload = {
+        **structured_payload,
+        "playerSetup": {
+            **structured_payload["playerSetup"],
+            "partySize": {
+                "min": 1,
+                "max": 2,
+                "supportsSolo": True,
+                "supportsMulti": True,
+            },
+            "castingOptions": [
+                {
+                    "id": "road-bound-traveler",
+                    "label": "Road-Bound Traveler",
+                    "kind": "self-build",
+                    "characterCreation": {
+                        "hardRequirements": [
+                            "The traveler must have a reason to follow the road."
+                        ],
+                        "recommendedRequirements": [],
+                    },
+                }
+            ],
+        },
+        "arc": {"throughline": "Follow the authored road to a chosen ending."},
+        "defaultTimeline": [],
+        "endingConditions": [],
+    }
+    _persist_scenario_payload(
+        structured_game,
+        repaired_version.id,
+        repaired_payload,
+    )
+    repaired_table = _ready_table(structured_game, group_id="group-2")
+    assert repaired_table.scenario_version_id == repaired_version.id
+
+    repaired_bootstrap = structured_service.begin_run(
+        structured_game.host_id,
+        repaired_table.id,
+        now=NOW,
+    )
+
+    assert repaired_bootstrap.run_id
+    assert structured_bridge.calls == 2
+    assert structured_service.validation_cache.get(old_version_id).passed is False
+    repaired_cached = structured_service.validation_cache.get(repaired_version.id)
+    assert repaired_cached is not None and repaired_cached.passed is True
+    expected_failure_payload = {
+        "reason": "engine_validation_failed",
+        "scenarioVersionId": old_version_id,
+    }
+    assert [
+        (audit.kind, audit.payload)
+        for audit in structured_service.audits.list_for_table(structured_table.id)
+    ] == [
+        ("table_run_validation_failed", expected_failure_payload),
+        ("table_run_validation_failed", expected_failure_payload),
+    ]
+    assert structured_service.audits.list_for_table(repaired_table.id) == []
+    repaired_link = structured_service.run_links.get_for_play_table(repaired_table.id)
+    assert repaired_link is not None
+    with session_scope(structured_game.tables.engine) as session:
+        napcat_binding = get_napcat_binding_by_group(session, "group-2")
+        host = structured_game.accounts.get_by_id(structured_game.host_id)
+        seat_binding = get_seat_binding_for_run_user(
+            session,
+            platform="napcat",
+            table_id=repaired_link.table_id,
+            run_id=repaired_link.run_id,
+            user_id=host.qq_user_id,
+        )
+        napcat_binding_run_id = (
+            napcat_binding.run_id if napcat_binding is not None else None
+        )
+        seat_binding_run_id = (
+            seat_binding.run_id if seat_binding is not None else None
+        )
+    assert napcat_binding_run_id == repaired_bootstrap.run_id
+    assert seat_binding_run_id == repaired_bootstrap.run_id
 
 
 class RaisingValidationBridge:
@@ -295,17 +394,45 @@ def test_transient_bridge_failure_reverts_to_ready_without_poisoning_cache(tmp_p
     assert game.tables.get(table.id).status == "ready"
     assert service.validation_cache.get(table.scenario_version_id) is None
     audits = PlayTableAuditStore(game.tables.engine).list_for_table(table.id)
-    assert any(
-        audit.kind == "table_run_validation_failed"
-        and audit.payload["reason"] == "engine_validation_unavailable"
-        for audit in audits
-    )
+    assert [(audit.kind, audit.payload) for audit in audits] == [
+        (
+            "table_run_validation_failed",
+            {
+                "reason": "engine_validation_unavailable",
+                "scenarioVersionId": table.scenario_version_id,
+            },
+        )
+    ]
     assert all("BRIDGE_INFRA_CANARY" not in json.dumps(audit.payload) for audit in audits)
 
     restarted = game.tables_service.start(game.host_id, table.id, now=NOW).table
-    healthy = _service(game, tmp_path, RecordingValidationBridge(ok=True))
+    healthy_bridge = RecordingValidationBridge(ok=True)
+    healthy = _service(game, tmp_path, healthy_bridge)
     bootstrap = healthy.begin_run(game.host_id, restarted.id, now=NOW)
     assert bootstrap.run_id
+    assert len(healthy_bridge.calls) == 1
+    cached = healthy.validation_cache.get(table.scenario_version_id)
+    assert cached is not None and cached.passed is True
+    link = healthy.run_links.get_for_play_table(table.id)
+    assert link is not None
+    with session_scope(game.tables.engine) as session:
+        napcat_binding = get_napcat_binding_by_group(session, table.group_id)
+        host = game.accounts.get_by_id(game.host_id)
+        seat_binding = get_seat_binding_for_run_user(
+            session,
+            platform="napcat",
+            table_id=link.table_id,
+            run_id=link.run_id,
+            user_id=host.qq_user_id,
+        )
+        napcat_binding_run_id = (
+            napcat_binding.run_id if napcat_binding is not None else None
+        )
+        seat_binding_run_id = (
+            seat_binding.run_id if seat_binding is not None else None
+        )
+    assert napcat_binding_run_id == bootstrap.run_id
+    assert seat_binding_run_id == bootstrap.run_id
 
 
 def test_begin_run_refuses_to_hijack_live_legacy_group_binding(tmp_path):
