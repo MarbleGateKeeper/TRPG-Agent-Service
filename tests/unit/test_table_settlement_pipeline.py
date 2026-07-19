@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from tests.unit.test_table_departures import ScriptedCompletionBridge, _active_game
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.domain.card_growth import normalize_card_growth_proposals
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     CardNodeRecord,
@@ -20,7 +21,10 @@ from trpg_service.storage.models import (
 from trpg_service.storage.settlements import PlayTableSettlementStore
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.tables.service import TableError
-from trpg_service.tables.settlement_trigger import TableSettlementService
+from trpg_service.tables.settlement_trigger import (
+    TableSettlementService,
+    _growth_proposals_from_payload,
+)
 from trpg_service.texts import (
     TABLE_SETTLEMENT_SEAT_SUMMARY_FALLBACK,
     TABLE_SETTLEMENT_SUMMARY_FALLBACK,
@@ -217,8 +221,7 @@ def test_settlement_applies_card_growth_without_mutating_snapshot_and_appends_id
 ):
     game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
     seats = game.seats.seats_for(table.id)
-    response = json.loads(_summary_response(game, table))
-    response["cardGrowthProposals"] = [
+    confirmed_proposals = [
         {
             "seatId": seat.id,
             "chapter": f"{seat.id} learned the bridge lesson.",
@@ -226,7 +229,9 @@ def test_settlement_applies_card_growth_without_mutating_snapshot_and_appends_id
         }
         for seat in seats
     ]
-    bridge = InspectingSummaryBridge(game.tables.engine, table.id, json.dumps(response))
+    bridge = InspectingSummaryBridge(
+        game.tables.engine, table.id, _summary_response(game, table)
+    )
     snapshots = {}
     with session_scope(game.tables.engine) as session:
         for snapshot in session.scalars(
@@ -240,6 +245,7 @@ def test_settlement_applies_card_growth_without_mutating_snapshot_and_appends_id
         table.id,
         kind="settled",
         ending_narrative=None,
+        card_growth_proposals=confirmed_proposals,
         now=NOW,
     )
 
@@ -291,21 +297,22 @@ def test_settlement_applies_card_growth_without_mutating_snapshot_and_appends_id
 def test_invalid_card_growth_fails_open_to_experience_and_audit(tmp_path):
     game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
     seats = game.seats.seats_for(table.id)
-    response = json.loads(_summary_response(game, table))
-    response["cardGrowthProposals"] = [
-        {
-            "seatId": seats[0].id,
-            "chapter": "A chapter survives the failed card mutation.",
-            "sheetDelta": {"set": {"resolve.more": 1}, "remove": []},
-        }
-    ]
-    bridge = InspectingSummaryBridge(game.tables.engine, table.id, json.dumps(response))
+    bridge = InspectingSummaryBridge(
+        game.tables.engine, table.id, _summary_response(game, table)
+    )
 
     result = _service(game, tmp_path, bridge).settle(
         game.host_id,
         table.id,
         kind="settled",
         ending_narrative=None,
+        card_growth_proposals=[
+            {
+                "seatId": seats[0].id,
+                "chapter": "A chapter survives the failed card mutation.",
+                "sheetDelta": {"set": {"resolve.more": 1}, "remove": []},
+            }
+        ],
         now=NOW,
     )
 
@@ -320,6 +327,88 @@ def test_invalid_card_growth_fails_open_to_experience_and_audit(tmp_path):
         )
     audit_kinds = [audit.kind for audit in PlayTableAuditStore(game.tables.engine).list_for_table(table.id)]
     assert "card_growth_proposal_failed" in audit_kinds
+
+
+def test_unconfirmed_generated_growth_is_not_applied(tmp_path):
+    game, table, _, _ = _active_game(tmp_path, ScriptedCompletionBridge([]))
+    seats = game.seats.seats_for(table.id)
+    response = json.loads(_summary_response(game, table))
+    response["cardGrowthProposals"] = [
+        {
+            "seatId": seat.id,
+            "chapter": "Unreviewed growth must not land.",
+            "sheetDelta": {"set": {"resolve": 99}, "remove": []},
+        }
+        for seat in seats
+    ]
+    bridge = InspectingSummaryBridge(game.tables.engine, table.id, json.dumps(response))
+
+    result = _service(game, tmp_path, bridge).settle(
+        game.host_id,
+        table.id,
+        kind="settled",
+        ending_narrative=None,
+        now=NOW,
+    )
+
+    assert result.kind == "settled"
+    nodes = _terminal_nodes(game, table)
+    assert {node.sheet["resolve"] for node in nodes} == {6}
+    with session_scope(game.tables.engine) as session:
+        for seat in seats:
+            card = session.get(CharacterCardRecord, seat.card_id)
+            assert len(card.experience_chapters) == 1
+            assert card.experience_chapters[0]["summary"] != (
+                "Unreviewed growth must not land."
+            )
+    audit_kinds = [
+        audit.kind
+        for audit in PlayTableAuditStore(game.tables.engine).list_for_table(table.id)
+    ]
+    assert "card_growth_proposal_failed" not in audit_kinds
+
+
+def test_renormalizing_stored_proposals_preserves_invalid_verdict():
+    seat_id = "pts_seat_1"
+    first_pass = normalize_card_growth_proposals(
+        [
+            {
+                "seatId": seat_id,
+                "chapter": "Keeps the verdict.",
+                "sheetDelta": {
+                    "set": {"resolve": 7, "__proto__.owned": True},
+                    "remove": [],
+                },
+            }
+        ],
+        {seat_id},
+    )
+    assert first_pass[seat_id]["_invalid"] is True
+
+    second_pass = normalize_card_growth_proposals(first_pass, {seat_id})
+    assert second_pass[seat_id]["_invalid"] is True
+
+
+def test_trigger_growth_whitelist_ignores_model_echoed_seat_ids():
+    proposals = _growth_proposals_from_payload(
+        {
+            "cardGrowthProposals": [
+                {
+                    "seatId": "pts_forged",
+                    "chapter": "Forged seat must be dropped.",
+                    "sheetDelta": {"set": {"resolve": 1}, "remove": []},
+                },
+                {
+                    "seatId": "pts_real",
+                    "chapter": "Real seat survives.",
+                    "sheetDelta": {"set": {"resolve": 2}, "remove": []},
+                },
+            ],
+            "acceptedSeatIds": ["pts_forged", "pts_real"],
+        },
+        {"pts_real"},
+    )
+    assert set(proposals) == {"pts_real"}
 
 
 def test_mid_transaction_failure_rolls_back_nodes_settlement_state_and_bindings(tmp_path):

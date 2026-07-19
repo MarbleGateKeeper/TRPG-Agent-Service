@@ -110,7 +110,7 @@ def settle_table(
         ending_narrative=ending_narrative,
     )
     provided_growth = bool(card_growth_proposals)
-    summary, seat_summaries, generated_growth, growth_failure_reason = _generate_summary(
+    summary, seat_summaries, _generated_growth, _growth_failure_reason = _generate_summary(
         service,
         table,
         kind=kind,
@@ -118,10 +118,13 @@ def settle_table(
         seat_ids=seat_ids,
         now=now,
     )
+    # 卡面成长只接受经 host 决议预览确认后传入的提案;确认环节之外
+    # (自然终局直落、结算期摘要 AI 兜底生成)一律退化为仅经历,
+    # 防止未经预览的 AI delta 落卡。
     normalized_growth = (
         normalize_card_growth_proposals(card_growth_proposals, set(seat_ids))
         if provided_growth
-        else generated_growth
+        else {}
     )
     # 炸团(中止型)只产卡层演进,不判定也不颁发任何成就(验收 M1)。
     achievement_plan = (
@@ -155,7 +158,6 @@ def settle_table(
         achievement_plan=achievement_plan,
         evolution_plan=evolution_plan,
         card_growth_proposals=normalized_growth,
-        growth_failure_reason=growth_failure_reason if not provided_growth else None,
         now=now,
     )
 

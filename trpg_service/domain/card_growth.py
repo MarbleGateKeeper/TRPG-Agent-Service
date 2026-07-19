@@ -37,7 +37,9 @@ def normalize_card_growth_proposals(
         normalized[seat_id] = {
             "chapter": chapter.strip()[:MAX_CARD_GROWTH_CHAPTER_CHARS],
             "sheetDelta": delta,
-            "_invalid": invalid,
+            # 再归一化必须保留先前的失效判定,否则确认路径会把
+            # "已过滤的部分 delta" 当合法输入静默应用且不留审计。
+            "_invalid": invalid or bool(value.get("_invalid")),
         }
     return normalized
 

@@ -104,6 +104,8 @@ class TableSettlementService:
 
         has_natural_ending, options, card_growth_proposals = self._evaluate_ending(table)
         if has_natural_ending:
+            # 自然终局直落没有 host 确认环节,成长提案不得随之进入
+            # 结算——未经预览的 AI delta 不落卡,只保留经历章节。
             return SettlementTriggerResult(
                 table_id=table.id,
                 decision_id=None,
@@ -111,7 +113,7 @@ class TableSettlementService:
                 narrative=None,
                 options=(),
                 expires_at=None,
-                card_growth_proposals=card_growth_proposals,
+                card_growth_proposals={},
             )
 
         with session_scope(self.engine) as session:
@@ -314,7 +316,12 @@ class TableSettlementService:
                 max_output_tokens=700,
             )
             response = self.completion_bridge(request)
-            return _evaluation_from_response(response)
+            allowed_seat_ids = {
+                seat.id
+                for seat in self.table_service.seats.seats_for(table.id)
+                if seat.invite_status == "accepted"
+            }
+            return _evaluation_from_response(response, allowed_seat_ids)
         except Exception as error:
             _log_failure("ending_evaluation", table.id, error)
             return False, _default_options(), {}
@@ -448,13 +455,14 @@ class TableSettlementService:
 
 def _evaluation_from_response(
     response: ModelResponse,
+    allowed_seat_ids: set[str],
 ) -> tuple[bool, tuple[SettlementEndingOption, ...], dict[str, dict]]:
     payload = json.loads(response.text)
     if not isinstance(payload, dict) or not isinstance(
         payload.get("hasNaturalEnding"), bool
     ):
         raise ValueError("invalid_settlement_evaluation")
-    proposals = _growth_proposals_from_payload(payload)
+    proposals = _growth_proposals_from_payload(payload, allowed_seat_ids)
     if payload["hasNaturalEnding"]:
         return True, (), proposals
     values = payload.get("options")
@@ -477,28 +485,18 @@ def _default_options() -> tuple[SettlementEndingOption, ...]:
     )
 
 
-def _growth_proposals_from_payload(payload: dict) -> dict[str, dict]:
+def _growth_proposals_from_payload(
+    payload: dict,
+    allowed_seat_ids: set[str],
+) -> dict[str, dict]:
+    # 白名单必须来自服务端的真实 accepted 席位,不得信任模型回显的
+    # acceptedSeatIds,否则伪造 seatId 的提案会进入决议预览。
     from trpg_service.domain.card_growth import normalize_card_growth_proposals
 
-    raw = payload.get("cardGrowthProposals")
-    allowed = {
-        seat_id
-        for seat_id in payload.get("acceptedSeatIds", [])
-        if isinstance(seat_id, str)
-    }
-    if not allowed and isinstance(raw, list):
-        allowed = {
-            item.get("seatId")
-            for item in raw
-            if isinstance(item, dict) and isinstance(item.get("seatId"), str)
-        }
-    if not allowed and isinstance(raw, dict):
-        allowed = {
-            seat_id
-            for seat_id, item in raw.items()
-            if isinstance(seat_id, str) and isinstance(item, dict)
-        }
-    return normalize_card_growth_proposals(raw, allowed)
+    return normalize_card_growth_proposals(
+        payload.get("cardGrowthProposals"),
+        allowed_seat_ids,
+    )
 
 
 def _decision_options(

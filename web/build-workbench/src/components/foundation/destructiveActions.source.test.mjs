@@ -6,6 +6,7 @@ const files = {
   app: "../../routes/WorkbenchRoute.tsx",
   interactionRoot: "../../App.tsx",
   tables: "../platform/TableConsolePage.tsx",
+  tablesPreparation: "../platform/TablesPage.tsx",
   canon: "../platform/CanonTreePage.tsx",
   achievements: "../platform/AchievementsPage.tsx",
   works: "../platform/WorksPage.tsx",
@@ -27,6 +28,12 @@ test("all destructive handlers await confirmation before issuing their API call"
   for (const operation of ["overrideFitness", "decide", "revokeAchievement"]) {
     assert.match(source.tables, new RegExp(`runDestructive\\([^)]*[\\s\\S]{0,300}platformTables\\.${operation}`), operation);
   }
+  assert.match(source.tablesPreparation, /runDestructive[\s\S]*?confirmAction[\s\S]*?run\(operation\)/);
+  assert.match(
+    source.tablesPreparation,
+    new RegExp("runDestructive\\([^)]*[\\s\\S]{0,300}platformTables\\.overrideFitness"),
+    "preparation overrideFitness",
+  );
   for (const operation of ["revokeSubject", "archiveEvolutionProposal"]) {
     assert.match(source.works, new RegExp(`runDestructive\\([^)]*[\\s\\S]{0,300}platformAuthor\\.${operation}`), operation);
   }

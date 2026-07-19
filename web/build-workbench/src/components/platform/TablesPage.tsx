@@ -15,6 +15,7 @@ import {
 import { PlatformAuthError } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 import ConfirmDialog from "../foundation/ConfirmDialog";
+import { useConfirmation } from "../foundation/ConfirmationProvider";
 import DetailView from "../foundation/DetailView";
 import SplitPaneShell from "../foundation/SplitPaneShell";
 import CardSheetEditor from "./CardSheetEditor";
@@ -59,6 +60,7 @@ export function orderNodesAsForest(nodes: CardNode[]): Array<{ node: CardNode; d
 export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   const copy = workbenchCopy.platform.tables;
   const navigate = useNavigate();
+  const { confirmAction } = useConfirmation();
   const [mine, setMine] = useState<MineTables | null>(null);
   const [openOptions, setOpenOptions] = useState<OpenTableOptions | null>(null);
   const [openGroupId, setOpenGroupId] = useState("");
@@ -273,6 +275,16 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function runDestructive(
+    actionLabel: string,
+    operation: () => Promise<unknown>,
+  ): Promise<boolean> {
+    if (!(await confirmAction({ actionLabel }))) {
+      return false;
+    }
+    return run(operation);
   }
 
   async function submitCard(event: FormEvent<HTMLFormElement>) {
@@ -641,7 +653,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
                       <div className="platform-actions">
                         <button className="platform-secondary-button" disabled={busy || !workingDraftDirty || !workingDraftPreview} onClick={() => void saveWorkingCopy()} type="button"><Save aria-hidden="true" size={16} />{copy.saveWorkingCopy}</button>
                         <button className="platform-primary-button" disabled={busy || !preparation.seat.cardId} onClick={() => void run(() => platformTables.setReady(tableId, !preparation.seat.ready))} type="button"><UserRoundCheck aria-hidden="true" size={16} />{preparation.seat.ready ? copy.withdrawReady : copy.ready}</button>
-                        {isHostedTable && preparation.seat.fitnessBlocked && workingRevision !== undefined ? <button className="platform-secondary-button" disabled={busy} onClick={() => void run(() => platformTables.overrideFitness(tableId, preparation.seat.id, workingRevision))} type="button">{copy.overrideFitness}</button> : null}
+                        {isHostedTable && preparation.seat.fitnessBlocked && workingRevision !== undefined ? <button className="platform-secondary-button" disabled={busy} onClick={() => void runDestructive(copy.overrideFitness, () => platformTables.overrideFitness(tableId, preparation.seat.id, workingRevision))} type="button">{copy.overrideFitness}</button> : null}
                       </div>
                       <section className="platform-card-adaptation">
                         <h3>{copy.adaptationTitle}</h3>
