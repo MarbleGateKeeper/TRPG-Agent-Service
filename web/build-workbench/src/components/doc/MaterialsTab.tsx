@@ -1,6 +1,12 @@
 import { Archive, File as FileIcon, Image, Link, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { statusLabel, workbenchCopy } from "../../copy.ts";
+import {
+  materialKindLabel,
+  materialLastRead,
+  materialVerification,
+  statusLabel,
+  workbenchCopy,
+} from "../../copy.ts";
 import type { MaterialItem } from "../../types";
 import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
 import { useToast } from "../foundation/ToastProvider.tsx";
@@ -94,25 +100,31 @@ function MaterialRow({
 }) {
   const Icon = material.mediaType?.startsWith("image") ? Image : FileIcon;
   return (
-    <article className={`material-row status-${material.status}`}>
+    <article className={`material-row status-${material.status}${material.selected ? " is-selected" : ""}`}>
       <div className="material-row-main">
         <Icon aria-hidden="true" size={18} />
         <span>
           <strong>{material.title}</strong>
-          <small>{material.fileName ?? workbenchCopy.doc.materialFileFallback}</small>
+          <small>
+            {materialKindLabel(material.kind)}
+            {material.fileName ? ` · ${material.fileName}` : ` · ${workbenchCopy.doc.materialFileFallback}`}
+          </small>
         </span>
-        <em>{statusLabel(material.status)}</em>
+        <em>{materialVerification(material.status)}</em>
       </div>
       <div className="material-row-meta">
+        <span>{material.selected ? workbenchCopy.doc.materialSelected : workbenchCopy.doc.materialNotSelected}</span>
+        <span>{statusLabel(material.status)}</span>
         <span>{material.sha256 ? workbenchCopy.doc.materialHash(material.sha256) : workbenchCopy.doc.materialHashPending}</span>
         {material.retentionExpiresAt && <span>{workbenchCopy.doc.materialRetention(material.retentionExpiresAt)}</span>}
+        <span>{materialLastRead(material.lastRead)}</span>
       </div>
       <div className="material-row-actions">
-        <button type="button" className="secondary-button" disabled={disabled} onClick={() => void onAttach(material)}>
+        <button type="button" className="secondary-button" disabled={disabled || material.selected} onClick={() => void onAttach(material)}>
           <Link aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.attachMaterial}</span>
         </button>
-        <button type="button" className="secondary-button" disabled={disabled} onClick={() => void onDeselect(material.id)}>
+        <button type="button" className="secondary-button" disabled={disabled || !material.selected} onClick={() => void onDeselect(material.id)}>
           <X aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.deselectMaterial}</span>
         </button>

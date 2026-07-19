@@ -90,6 +90,21 @@ test("materials panel no longer owns upload controls", async () => {
   assert.doesNotMatch(source, /<Upload/);
 });
 
+test("referenced material rows expose kind, verification, last-read, and selected state", async () => {
+  const source = await load(files.materials);
+  assert.match(source, /materialKindLabel\(material\.kind\)/);
+  assert.match(source, /materialVerification\(material\.status\)/);
+  assert.match(source, /materialLastRead\(material\.lastRead\)/);
+  assert.match(source, /material\.selected/);
+});
+
+test("seal material blockers open the referenced material list", async () => {
+  const source = await load("../doc/WorkspacePane.tsx");
+  assert.match(source, /material_expired/);
+  assert.match(source, /unverified_selected_artifact/);
+  assert.match(source, /selectTab\("materials"\)/);
+});
+
 test("new interaction copy remains centralized", async () => {
   const copy = await load("../../copy.ts");
   assert.match(copy, /interactions:\s*\{/);

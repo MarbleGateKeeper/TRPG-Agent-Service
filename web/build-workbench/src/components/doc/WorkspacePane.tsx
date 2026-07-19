@@ -59,7 +59,6 @@ export interface WorkspacePaneProps {
   readinessFor: (productType: ProductType, options?: ReadinessReadOptions) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<SealWorkbenchResult>;
 }
-
 const tabs: Array<{ id: WorkspaceTab; label: string }> = [
   { id: "document", label: workbenchCopy.doc.tabs.document },
   { id: "materials", label: workbenchCopy.doc.tabs.materials },
@@ -132,6 +131,10 @@ export default function WorkspacePane({
   }
 
   function resolveBlocker(blocker: Readiness["blockers"][number]) {
+    if (blocker.reason === "material_expired" || blocker.reason === "unverified_selected_artifact") {
+      selectTab("materials");
+      return;
+    }
     if (blocker.nodeId && blocker.productType) {
       setActiveTab("document");
       onDocumentProductChange(blocker.productType);
@@ -216,19 +219,4 @@ export default function WorkspacePane({
       )}
     </div>
   );
-}
-
-function addContext(contexts: ComposerContext[], next: ComposerContext): ComposerContext[] {
-  const nextKey = contextKey(next);
-  if (contexts.some((context) => contextKey(context) === nextKey)) {
-    return contexts;
-  }
-  return [...contexts, next];
-}
-
-function contextKey(context: ComposerContext): string {
-  if (context.kind === "material") {
-    return `${context.kind}:${context.id}`;
-  }
-  return `${context.kind}:${context.anchor.sourceKey}:${context.anchor.semanticId ?? context.anchor.jsonPointer ?? context.anchor.memberId ?? context.title}`;
 }

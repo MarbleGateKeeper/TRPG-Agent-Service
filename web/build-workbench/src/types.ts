@@ -22,6 +22,17 @@ export interface MaterialItem {
   artifactId?: string;
   createdAt?: string;
   retentionExpiresAt?: string;
+  selected?: boolean;
+  lastRead?: MaterialLastRead;
+}
+
+export interface MaterialLastRead {
+  requestId?: string;
+  status?: string;
+  kind?: string;
+  truncated?: boolean;
+  artifactId?: string;
+  member?: string;
 }
 
 export interface MaterialRef {

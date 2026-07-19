@@ -83,11 +83,21 @@ def _materials(build_workbench: dict) -> list[dict]:
     materials = build_workbench.get("materials")
     if not isinstance(materials, list):
         return []
-    return [
-        _redact_internal_paths(material)
-        for material in materials
-        if isinstance(material, dict)
-    ]
+    selected_ids = set()
+    for key in ("selectedMaterialIds", "messageAttachments"):
+        values = build_workbench.get(key)
+        if isinstance(values, list):
+            selected_ids.update(
+                material_id for material_id in values if isinstance(material_id, str)
+            )
+    projected = []
+    for material in materials:
+        if not isinstance(material, dict):
+            continue
+        item = _redact_internal_paths(material)
+        item["selected"] = material.get("id") in selected_ids
+        projected.append(item)
+    return projected
 
 
 def _downloads(

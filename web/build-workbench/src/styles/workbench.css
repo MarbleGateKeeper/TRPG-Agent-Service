@@ -883,57 +883,6 @@
   overflow-y: auto;
   padding-top: var(--sp-4);
 }
-.material-dropzone {
-  display: grid;
-  gap: var(--sp-2);
-  justify-items: center;
-  border: var(--line-w) dashed var(--line-strong);
-  border-radius: var(--r-m);
-  background: var(--paper-inset);
-  color: var(--ink-soft);
-  cursor: pointer;
-  padding: var(--sp-5);
-  text-align: center;
-}
-.material-url-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--sp-2);
-  align-items: end;
-}
-.material-url-form label {
-  display: grid;
-  gap: var(--sp-1);
-  color: var(--ink-soft);
-  font-size: var(--fs-caption);
-  line-height: 1.4;
-}
-.material-url-form input {
-  min-height: var(--control-h);
-  border: var(--line-w) solid var(--line);
-  border-radius: var(--r-s);
-  background: var(--paper-inset);
-  color: var(--ink);
-  font: inherit;
-  padding: 0 var(--sp-3);
-}
-.material-dropzone strong {
-  color: var(--ink);
-  font-size: var(--fs-ui);
-  line-height: 1.4;
-}
-.material-dropzone small {
-  max-width: 44rem;
-  color: var(--ink-faint);
-  font-size: var(--fs-note);
-  line-height: 1.5;
-}
-.material-dropzone span {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: var(--fs-caption);
-  line-height: 1.6;
-}
 .empty-note {
   margin: 0;
   color: var(--ink-soft);
@@ -1073,6 +1022,10 @@
   background: var(--paper-inset);
   color: var(--ink-soft);
   padding: var(--sp-3);
+}
+.material-row.is-selected {
+  border-color: var(--amber);
+  background: var(--amber-wash);
 }
 .seal-readiness {
   display: flex;

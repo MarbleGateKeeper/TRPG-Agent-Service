@@ -117,6 +117,7 @@ def test_preview_keeps_material_and_download_summaries_without_internal_paths():
             "id": "mat_notes",
             "title": "Observatory Notes",
             "status": "validated",
+            "selected": False,
         }
     ]
     assert payload["downloads"] == [
@@ -128,6 +129,24 @@ def test_preview_keeps_material_and_download_summaries_without_internal_paths():
             "retentionExpiresAt": "2026-07-26T09:00:00+00:00",
         }
     ]
+
+
+def test_preview_marks_selected_materials_for_the_referenced_material_list():
+    workspace = _workspace()
+    workspace["buildWorkbench"]["selectedMaterialIds"] = ["mat_notes"]
+    workspace["buildWorkbench"]["messageAttachments"] = ["mat_notes"]
+    workspace["buildWorkbench"]["materials"][0]["lastRead"] = {
+        "status": "readable",
+        "kind": "url",
+    }
+
+    payload = build_workbench_preview("stg_1", workspace, [])
+
+    assert payload["materials"][0]["selected"] is True
+    assert payload["materials"][0]["lastRead"] == {
+        "status": "readable",
+        "kind": "url",
+    }
 
 
 def test_preview_is_pure_and_deterministic():

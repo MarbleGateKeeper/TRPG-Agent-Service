@@ -908,6 +908,35 @@ export const workbenchCopy = {
     materialHash: (hash: string) => `校验:${hash.slice(0, 10)}`,
     materialHashPending: "校验待记录",
     materialRetention: (expiresAt: string) => `保留到 ${expiresAt}`,
+    materialKindLabel: (kind?: string | null) =>
+      ({
+        url: "网页链接",
+        file: "文件",
+        "pasted-text": "粘贴文本",
+        artifact: "制品",
+      }[kind ?? ""] ?? "参考资料"),
+    materialVerification: (status?: string | null) => {
+      if (["verified", "validated", "recognized", "parsed"].includes(status ?? "")) {
+        return "验证已通过";
+      }
+      if (["verification_failed", "rejected", "expired"].includes(status ?? "")) {
+        return "验证未通过";
+      }
+      if (["importing", "pending"].includes(status ?? "")) {
+        return "等待验证";
+      }
+      return "尚未验证";
+    },
+    materialLastRead: (lastRead?: { status?: string; kind?: string; truncated?: boolean }) => {
+      if (!lastRead) {
+        return "最近读取：尚未读取";
+      }
+      const status = lastRead.status === "readable" || lastRead.status === "read" ? "已读取" : "读取未完成";
+      const suffix = lastRead.truncated ? " · 已截取" : "";
+      return `最近读取：${status}${suffix}`;
+    },
+    materialSelected: "已引用",
+    materialNotSelected: "未引用",
     attachMaterial: "引用",
     deselectMaterial: "取消选择",
     removeMaterial: "移除",
@@ -1383,6 +1412,22 @@ export function statusLabel(status?: string | null): string {
     return "未开始";
   }
   return statusLabels[status] ?? "待处理";
+}
+
+export function materialKindLabel(kind?: string | null): string {
+  return workbenchCopy.doc.materialKindLabel(kind);
+}
+
+export function materialVerification(status?: string | null): string {
+  return workbenchCopy.doc.materialVerification(status);
+}
+
+export function materialLastRead(lastRead?: {
+  status?: string;
+  kind?: string;
+  truncated?: boolean;
+}): string {
+  return workbenchCopy.doc.materialLastRead(lastRead);
 }
 
 export function reviewStatusLabel(status?: string | null): string {
