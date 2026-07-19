@@ -5,6 +5,13 @@ const versionSpectrumAriaLabel = "固定版本谱";
 const scenarioVersionLabel = (version: number) => `剧本 v${version}`;
 const packageVersionLabel = (name: string, version: number | null, majorUpgrade: boolean) =>
   `${name} v${version ?? "?"}${majorUpgrade ? " · 大版本" : ""}`;
+const contentModeLabel = (contentMode?: string | null) => ({
+  "authored-scenario": "常规创作",
+  "authored-sandbox": "沙盒",
+  freeform: "自由形态",
+  "toolkit-generator": "工具箱",
+  hybrid: "混合",
+})[contentMode ?? ""] ?? "常规创作";
 const cardNodeKindLabels: Record<string, string> = {
   created: "初始卡",
   settled: "结团节点",
@@ -103,6 +110,7 @@ export const workbenchCopy = {
       "上传材料和封包成果只在当前创作期内托管。重要 Artifact Package v2 文件请作者导出后自行长期保存,不要共享账号凭据或工作台访问权。",
   },
   platform: {
+    contentModeLabel,
     eyebrow: "黑门持久化世界",
     loading: "正在确认登录状态...",
     loginTitle: "登录黑门",

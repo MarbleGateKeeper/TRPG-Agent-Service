@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from trpg_service.api.content_modes import scenario_content_mode
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.api.platform_auth import platform_now, require_platform_account
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
@@ -245,6 +246,7 @@ def _scenario_version_payload(request: Request, record: ScenarioVersionRecord) -
     return {
         "id": record.id,
         "scenarioId": record.scenario_id,
+        "contentMode": scenario_content_mode(request, record.id),
         "version": record.version,
         "artifactId": record.artifact_id,
         "ruleStack": record.rule_stack,

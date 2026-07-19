@@ -127,7 +127,10 @@ function VersionList({
               <strong>{copy.versionLabel(version.version)}</strong>
               <span>{version.migrationNotes || copy.noMigrationNotes}</span>
               {productType === "scenario" ? (
-                <span>{copy.versionPlayerRange(version.minPlayers ?? null, version.maxPlayers ?? null)}</span>
+                <>
+                  <span>{workbenchCopy.platform.contentModeLabel(version.contentMode)}</span>
+                  <span>{copy.versionPlayerRange(version.minPlayers ?? null, version.maxPlayers ?? null)}</span>
+                </>
               ) : null}
               {version.versionSpectrum ? <div className="platform-version-spectrum" aria-label={copy.versionSpectrumAriaLabel}>
                 <strong>{copy.scenarioVersionLabel(version.versionSpectrum.scenarioVersion.version)}</strong>

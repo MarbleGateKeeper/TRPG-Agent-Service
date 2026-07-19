@@ -1,4 +1,5 @@
 import { PlatformAuthError } from "./platformAuth";
+import type { ContentMode } from "../types";
 
 export type PublishLevel = "private" | "targeted" | "public";
 export type SubjectKind = "series" | "scenarios";
@@ -15,6 +16,7 @@ export type PublishGrant = {
 
 export type EntityVersion = {
   id: string;
+  contentMode?: ContentMode;
   version: number;
   artifactId: string | null;
   migrationNotes: string | null;

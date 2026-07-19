@@ -1,4 +1,5 @@
 import { PlatformAuthError } from "./platformAuth";
+import type { ContentMode } from "../types";
 
 export type TableStatus = "preparing" | "ready" | "active" | "suspended" | "settled" | "aborted" | "cancelled";
 export type InviteStatus = "invited" | "accepted" | "declined" | "removed";
@@ -174,6 +175,7 @@ export type CastingOption = {
 
 export type TableLobby = {
   table: TableSummary;
+  contentMode: ContentMode;
   summary: string | null;
   contentEntries: TableLobbyEntry[];
   castingOptions?: CastingOption[];

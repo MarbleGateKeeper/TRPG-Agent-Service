@@ -1,4 +1,5 @@
 export type ProductType = "scenario" | "background-package" | "rule-package" | (string & {});
+export type ContentMode = "authored-scenario" | "authored-sandbox" | "freeform" | "toolkit-generator" | "hybrid";
 export type ReviewDecisionLabel = "accepted" | "edited" | "rejected" | "delegated" | "waived";
 
 export type WorkbenchStatus = "active" | "sealed" | "expired" | "archived" | (string & {});

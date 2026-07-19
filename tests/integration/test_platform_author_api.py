@@ -9,6 +9,7 @@ from tests.support.library_versions import (
 )
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.config import Settings
+from trpg_service.library.content import ContentEntryService
 from trpg_service.main import create_app
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
@@ -185,6 +186,73 @@ def test_author_api_full_entity_and_works_flow_with_internal_version_seed(tmp_pa
     }
     assert [item["id"] for item in payload["scenarios"]] == [scenario["id"]]
     assert "password" not in str(payload).casefold()
+
+
+def test_author_works_projects_normalized_content_mode_from_scenario_document(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    password = _provision(app, "31011")
+    client = TestClient(app)
+    _login(client, "31011", password)
+    scenario = client.post(
+        "/platform/api/author/scenarios",
+        json={"name": "Open Forms"},
+    ).json()
+    cases = (
+        ({"meta": {"contentMode": "authored-scenario"}}, "authored-scenario"),
+        ({"meta": {"contentMode": "authored-sandbox"}}, "authored-sandbox"),
+        ({"meta": {"contentMode": "freeform"}}, "freeform"),
+        ({"meta": {"contentMode": "toolkit-generator"}}, "toolkit-generator"),
+        ({"meta": {"contentMode": "hybrid"}}, "hybrid"),
+        ({"meta": {}}, "authored-scenario"),
+        ({"meta": []}, "authored-scenario"),
+        ({"meta": {"contentMode": "  "}}, "authored-scenario"),
+        ({"meta": {"contentMode": 7}}, "authored-scenario"),
+        ({"meta": {"contentMode": "future-mode"}}, "authored-scenario"),
+        (["legacy scenario body"], "authored-scenario"),
+    )
+    expected_by_version_id = {}
+    for offset, (content, expected) in enumerate(cases):
+        version = publish_scenario_fixture(
+            app,
+            scenario["id"],
+            now=NOW + timedelta(minutes=offset),
+            content=content,
+        )
+        expected_by_version_id[version.id] = expected
+        if expected == "freeform":
+            app.state.content_entry_service.persist_document(
+                version.id,
+                "lobby",
+                {"contentMode": "hybrid"},
+                audience_by_key={"contentMode": ["group"]},
+            )
+
+    reassembled_documents = []
+    original_reassemble = ContentEntryService.reassemble
+
+    def tracked_reassemble(service, version_id, document, **kwargs):
+        reassembled_documents.append((version_id, document))
+        return original_reassemble(service, version_id, document, **kwargs)
+
+    monkeypatch.setattr(
+        ContentEntryService,
+        "reassemble",
+        tracked_reassemble,
+    )
+
+    response = client.get("/platform/api/author/works")
+
+    assert response.status_code == 200
+    versions = response.json()["scenarios"][0]["versions"]
+    assert {
+        version["id"]: version["contentMode"] for version in versions
+    } == expected_by_version_id
+    assert sorted(reassembled_documents) == sorted(
+        (version_id, "scenario") for version_id in expected_by_version_id
+    )
 
 
 def test_author_api_requires_login_and_creator_capability(tmp_path):

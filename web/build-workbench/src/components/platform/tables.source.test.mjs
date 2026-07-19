@@ -190,6 +190,8 @@ test("table lobby is membership-scoped, structured, and copy-driven", () => {
   assert.match(lobbyReadingSource, /readingPayload\.playerSetup/);
   assert.match(tablesSource, /<DetailView[^>]*value=\{entry\.payload\}/);
   assert.match(tablesSource, /copy\.lobbyUnavailable/);
+  assert.match(tablesSource, /workbenchCopy\.platform\.contentModeLabel\(tableLobby\.contentMode\)/);
+  assert.match(apiSource, /contentMode: ContentMode/);
   assert.match(copySource, /lobbyTitle:/);
   assert.match(copySource, /lobbyUnavailable:/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);

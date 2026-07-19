@@ -77,6 +77,7 @@ def _published_scenario(
     *,
     min_players: int = 2,
     max_players: int = 4,
+    content_mode: str | None = None,
 ):
     series = app.state.library_service.create_series(
         author_id,
@@ -123,11 +124,14 @@ def _published_scenario(
         migration_notes=None,
         now=NOW,
     )
+    meta = {"scenarioId": scenario.id, "title": scenario.name}
+    if content_mode is not None:
+        meta["contentMode"] = content_mode
     ContentEntryService(ContentEntryStore(app.state.engine)).persist_document(
         scenario_version.id,
         "scenario",
         {
-            "meta": {"scenarioId": scenario.id, "title": scenario.name},
+            "meta": meta,
             "scenes": [{"id": "scene.entry", "title": "Opening"}],
         },
         audience_by_key={"meta": ["public"], "scenes": ["public"]},
@@ -167,6 +171,7 @@ def _setup(
     *,
     min_players: int = 2,
     fake_build_response: str = "",
+    content_mode: str | None = None,
 ):
     app = _app(tmp_path, fake_build_response=fake_build_response)
     author, author_password = _provision(app, "82001")
@@ -177,6 +182,7 @@ def _setup(
         app,
         author.id,
         min_players=min_players,
+        content_mode=content_mode,
     )
     table = app.state.table_service.open_table(
         host.id,
@@ -2721,6 +2727,31 @@ def test_table_lobby_uses_membership_and_player_safe_content_for_targeted_scenar
     assert setup["player_client"].get(f"/platform/api/tables/{table.id}/lobby").status_code == 404
 
 
+def test_table_lobby_projects_content_mode_from_scenario_document_not_player_safe_rows(
+    tmp_path,
+):
+    setup = _setup(tmp_path, content_mode="freeform")
+    table = setup["table"]
+    setup["app"].state.content_entry_service.persist_entry(
+        version_ref=table.scenario_version_id,
+        document="lobby",
+        document_key="brief",
+        payload={
+            "contentMode": "hybrid",
+            "briefSpoilerFree": "Players build the premise together.",
+        },
+        audience=["group"],
+        position=10,
+    )
+
+    response = setup["player_client"].get(
+        f"/platform/api/tables/{table.id}/lobby"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["contentMode"] == "freeform"
+
+
 def test_table_lobby_allows_host_without_a_lobby_document(tmp_path):
     setup = _setup(tmp_path)
     host_seat = setup["app"].state.play_table_seat_store.get_by_player(
@@ -2738,9 +2769,9 @@ def test_table_lobby_allows_host_without_a_lobby_document(tmp_path):
     )
 
     assert response.status_code == 200
-    assert not any(
-        entry["document"] == "lobby" for entry in response.json()["contentEntries"]
-    )
+    payload = response.json()
+    assert payload["contentMode"] == "authored-scenario"
+    assert not any(entry["document"] == "lobby" for entry in payload["contentEntries"])
 
 
 def _persist_casting_options(setup):

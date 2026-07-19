@@ -497,6 +497,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             <p>{copy.preparationEyebrow}</p>
             <h1 id="table-preparation-title">{preparation.table.scenarioName}</h1>
             <span>{copy.tableLabel(preparation.table.id)}</span>
+            {tableLobby ? <span>{workbenchCopy.platform.contentModeLabel(tableLobby.contentMode)}</span> : null}
           </div>
         </header>
         {error ? <p className="platform-error" role="alert">{error}</p> : null}

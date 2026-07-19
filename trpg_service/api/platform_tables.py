@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.api.content_modes import scenario_content_mode
 from trpg_service.api.platform_auth import platform_now, require_platform_account
 from trpg_service.library.content import player_safe_content_entries
 from trpg_service.library.visibility import viewer_context
@@ -945,6 +946,7 @@ def lobby(table_id: str, request: Request, account: PlatformAccount):
     entries = _player_safe_entries(request, table.scenario_version_id)
     payload = {
         "table": _table_payload(request, table),
+        "contentMode": scenario_content_mode(request, table.scenario_version_id),
         "summary": scenario.summary,
         "contentEntries": [_player_safe_entry_payload(entry) for entry in entries],
     }
