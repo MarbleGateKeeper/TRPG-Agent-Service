@@ -50,7 +50,7 @@ def test_stage_profiles_default_to_vendored_resources():
 
     assert build is not None
     assert build.path == "skills/build-world/SKILL.md"
-    assert build.sha256 == "8a677af9daba82c8764dbd284897ab8c4ff35325d65a4cd3ae28a15afd696fe0"
+    assert build.sha256 == "e1a1c1c998d0fbfc5c9480f9ed5352d02402f6b87ca678c8612a42939c55737c"
     assert run is not None
     assert run.path == "skills/run-world/SKILL.md"
     assert run.sha256 == "7ce80f7a6e8b285c78e126fce9400a2b3eaf72a666faa24f3ed21479ec9f3905"
