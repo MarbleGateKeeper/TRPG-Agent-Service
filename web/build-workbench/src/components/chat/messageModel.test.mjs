@@ -39,3 +39,12 @@ test("withheldContinueChip appears only for unchanged withheld turns", async () 
   );
   assert.equal(withheldContinueChip({ ...assistantEntry, texts: ["正常回复"] }), null);
 });
+
+test("author MessageCard renders inline material refs and warnings through copy", () => {
+  const source = fs.readFileSync(new URL("./MessageCard.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /if \(entry\.role === "author"\)/);
+  assert.match(source, /entry\.materialRefs[\s\S]*?workbenchCopy\.chat\.materialReferencesLabel/);
+  assert.match(source, /entry\.materialRefs[\s\S]*?workbenchCopy\.chat\.materialReference\(/);
+  assert.match(source, /entry\.materialWarnings[\s\S]*?workbenchCopy\.chat\.materialReferenceWarning\(/);
+});
