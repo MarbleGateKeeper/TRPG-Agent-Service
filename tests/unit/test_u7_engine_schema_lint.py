@@ -94,6 +94,34 @@ def test_structured_and_omitted_modes_keep_existing_five_root_requirements(
 
 
 @pytest.mark.parametrize("content_mode", STRUCTURED_MODES)
+def test_structured_modes_reject_freeform_content_body(content_mode):
+    scenario = {
+        "meta": _meta(content_mode),
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "arc": {"throughline": "Follow the authored throughline."},
+        "defaultTimeline": [],
+        "endingConditions": [],
+        "freeformContent": {"prose": ["Must not ride along on structured modes."]},
+    }
+    schema = json.loads(
+        (engine_validate.SCHEMAS_DIR / "scenario.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    validator = Draft202012Validator(
+        schema,
+        registry=engine_validate._load_registry(),
+    )
+
+    errors = sorted(validator.iter_errors(scenario), key=lambda error: list(error.path))
+
+    assert [
+        (list(error.path), error.validator)
+        for error in errors
+    ] == [(["freeformContent"], "not")]
+
+
+@pytest.mark.parametrize("content_mode", STRUCTURED_MODES)
 def test_structured_schema_alone_requires_nonempty_casting_options(content_mode):
     scenario = _minimal_flexible_scenario()
     scenario["meta"] = _meta(content_mode)

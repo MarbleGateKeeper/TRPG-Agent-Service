@@ -25,7 +25,8 @@
         "properties": {
           "playerSetup": {
             "properties": { "castingOptions": { "minItems": 1 } }
-          }
+          },
+          "freeformContent": { "not": {}, "description": "自由正文仅限 contentMode=freeform/toolkit-generator;结构化模式保持 U7 前行为不接受该键。" }
         }
       }
     },

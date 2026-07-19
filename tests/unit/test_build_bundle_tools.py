@@ -4575,6 +4575,33 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
     assert "sealedScenarioBundle" not in workspace["buildWorkspace"]
 
 
+def test_freeform_casting_projections_still_strip_secret_objectives():
+    scenario = {
+        "meta": {"scenarioId": "freeform.strip", "contentMode": "freeform"},
+        "hardConstraints": ["Respect declared boundaries."],
+        "playerSetup": {
+            "briefSpoilerFree": "An open road built together.",
+            "castingOptions": [
+                {
+                    "id": "drifter",
+                    "label": "The Drifter",
+                    "kind": "self-build",
+                    "secretObjective": {"goal": "NEVER_PROJECT_FREEFORM_SECRET"},
+                }
+            ],
+        },
+        "freeformContent": {"prose": ["Anything can happen."]},
+    }
+
+    lobby = scenario_lobby(scenario, "fallback")
+    setup = scenario_player_setup(scenario)
+
+    serialized = json.dumps({"lobby": lobby, "playerSetup": setup}, ensure_ascii=False)
+    assert "NEVER_PROJECT_FREEFORM_SECRET" not in serialized
+    assert lobby["castingOptions"][0]["label"] == "The Drifter"
+    assert "secretObjective" not in setup["playerSetup"]["castingOptions"][0]
+
+
 def test_player_setup_projects_explicit_casting_and_safe_pregen_carriers():
     scenario = {
         "meta": {"scenarioId": "crossing"},
