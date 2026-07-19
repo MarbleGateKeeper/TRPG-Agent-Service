@@ -343,6 +343,20 @@ def _validated_material_url(value) -> str:
     return url
 
 
+def _material_warning_reason(exc: Exception) -> str:
+    # 警示原因会持久化进消息事件并直出作者界面:只允许机器码
+    # (HTTPException.detail / ValueError 文本),其余异常一律归一,
+    # 防止裸异常字符串泄漏内部实现。
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail:
+        return detail[:200]
+    if isinstance(exc, ValueError):
+        text = _text(str(exc))
+        if text is not None:
+            return text[:200]
+    return "material_registration_failed"
+
+
 def _material_ref_snapshot(material: dict) -> dict:
     """Keep message references read-only and limited to chip-safe metadata."""
     return {
@@ -2157,9 +2171,8 @@ async def send_message(request: Request):
                 try:
                     material = _registered_url_material(request, context, url)
                 except Exception as exc:  # Registration must not reject the message.
-                    reason = _text(str(exc)) or type(exc).__name__
                     inline_material_warnings.append(
-                        {"url": url, "reason": reason[:200]}
+                        {"url": url, "reason": _material_warning_reason(exc)}
                     )
                     continue
                 material_id = _text(material.get("id"))
@@ -2178,9 +2191,9 @@ async def send_message(request: Request):
                         context.workspace,
                     )
                 except Exception as exc:  # A write conflict degrades these refs only.
-                    reason = _text(str(exc)) or type(exc).__name__
+                    reason = _material_warning_reason(exc)
                     inline_material_warnings.extend(
-                        {"url": ref.get("url"), "reason": reason[:200]}
+                        {"url": ref.get("url"), "reason": reason}
                         for ref in inline_material_refs
                         if isinstance(ref.get("url"), str)
                     )

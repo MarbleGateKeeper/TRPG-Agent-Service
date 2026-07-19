@@ -1336,16 +1336,17 @@ def test_message_url_registration_failure_still_accepts_and_returns_warning(
     assert accepted_payload["materialWarnings"] == [
         {
             "url": "https://example.test/unavailable",
-            "reason": "registry unavailable",
+            "reason": "material_registration_failed",
         }
     ]
+    assert "registry unavailable" not in json.dumps(accepted_payload)
 
     conversation = client.get("/build-workbench/api/conversation")
     assert conversation.status_code == 200, conversation.text
     assert conversation.json()["entries"][0]["materialWarnings"] == [
         {
             "url": "https://example.test/unavailable",
-            "reason": "registry unavailable",
+            "reason": "material_registration_failed",
         }
     ]
 
