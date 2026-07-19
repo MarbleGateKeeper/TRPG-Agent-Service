@@ -1897,7 +1897,7 @@ def _validate_play_unit_graph_units(
         return
     if (
         product_type == "scenario"
-        and content_mode != "toolkit-generator"
+        and content_mode not in {"freeform", "toolkit-generator"}
         and not units
     ):
         errors.append({"reason": "scenario_graph_missing_units"})

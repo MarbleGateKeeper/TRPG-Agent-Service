@@ -153,6 +153,48 @@ def scenario_draft() -> dict:
     }
 
 
+def flexible_scenario_draft(content_mode: str = "freeform") -> dict:
+    meta = {
+        "scenarioId": f"{content_mode}-open-road",
+        "schemaVersion": "0.1",
+        "source": "request",
+        "contentMode": content_mode,
+        "endingPosture": "negotiated",
+        "intendedExperience": "open-ended exploration",
+        "experienceProfile": {
+            "anchor": "Discover what matters through play.",
+            "axes": [{"axis": "exploration", "role": "dominant"}],
+        },
+        "scope": {
+            "targetScale": "one-shot",
+            "primaryCurrency": "nodes",
+            "contentBudget": {},
+        },
+    }
+    if content_mode == "toolkit-generator":
+        meta["worldGenProtocol"] = {
+            "genProcedure": [
+                {"step": "one", "question": "What place opens play?"}
+            ],
+            "promptDecks": [{"id": "weather", "cards": ["first snow"]}],
+            "exemplars": ["A lantern market generated from two prompts."],
+            "safetyMechanics": "Pause and revise any generated element.",
+            "facilitationKit": {
+                "yesAndProtocol": "Accept an offer, then ground its details."
+            },
+        }
+    return {
+        "meta": meta,
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "playerSetup": {
+            "briefSpoilerFree": "Build the world together and follow the open road.",
+        },
+        "freeformContent": {
+            "prose": "Begin with a question and follow the table's interests."
+        },
+    }
+
+
 def background_package_draft() -> dict:
     return {
         "meta": {
@@ -635,16 +677,25 @@ def accept_all_workbench_review_units(
 def _ready_workspace_with_current_playability_records(
     *,
     include_generation_contract: bool = False,
+    scenario: dict | None = None,
+    empty_graph: bool = False,
 ) -> dict:
     workspace = workbench_scenario_workspace()
     draft = workspace["draftVersions"][0]
-    draft["content"]["debugFullDraftText"] = "NEVER_FULL_DRAFT_CONTENT"
-    draft["content"]["playerSetup"]["privateNotes"] = "NEVER_FULL_DRAFT_PLAYER_TEXT"
+    if scenario is None:
+        draft["content"]["debugFullDraftText"] = "NEVER_FULL_DRAFT_CONTENT"
+        draft["content"]["playerSetup"]["privateNotes"] = (
+            "NEVER_FULL_DRAFT_PLAYER_TEXT"
+        )
+    else:
+        draft["content"] = scenario
     draft["contentHash"] = canonical_content_hash(draft["content"])
     accept_all_workbench_review_units(workspace)
 
     contract = _playability_contract(draft)
     graph = _play_unit_graph(draft, requires_generation=include_generation_contract)
+    if empty_graph:
+        graph["units"] = []
     generation_contract = (
         _generation_contract(draft) if include_generation_contract else None
     )
@@ -787,10 +838,14 @@ def _semantic_gate_report(
         generation_contract,
     )
     unit_scoped = _scoped_unit_obligation_ids(graph, required)
-    unit_id = graph["units"][0]["unitId"]
+    units = graph.get("units") or []
+    unit_id = units[0]["unitId"] if units else None
+    contract_obligations = required - unit_scoped
+    if unit_id is not None:
+        contract_obligations.discard("entry-affordance")
     contract_results = [
         _gate_result(obligation_id)
-        for obligation_id in sorted(required - unit_scoped - {"entry-affordance"})
+        for obligation_id in sorted(contract_obligations)
     ]
     for result in contract_results:
         if result["obligationId"] == "state-evolution-hooks":
@@ -808,19 +863,23 @@ def _semantic_gate_report(
         "status": "warning",
         "evaluatedAt": "2026-07-01T00:00:00Z",
         "contractResults": contract_results,
-        "unitResults": [
-            _gate_result(
-                "entry-affordance",
-                scope={"kind": "unit", "unitId": unit_id},
-            )
-        ]
-        + [
-            _gate_result(
-                obligation_id,
-                scope={"kind": "unit", "unitId": unit_id},
-            )
-            for obligation_id in sorted(unit_scoped)
-        ],
+        "unitResults": (
+            [
+                _gate_result(
+                    "entry-affordance",
+                    scope={"kind": "unit", "unitId": unit_id},
+                )
+            ]
+            + [
+                _gate_result(
+                    obligation_id,
+                    scope={"kind": "unit", "unitId": unit_id},
+                )
+                for obligation_id in sorted(unit_scoped)
+            ]
+            if unit_id is not None
+            else []
+        ),
         "compositeResults": [],
         "crossGraphResults": [],
         "generationResults": [],
@@ -1849,6 +1908,99 @@ def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
         {"ref": "scenario.main", "inline": "none"},
         {"ref": "quality.generation-contract", "inline": "none"},
     ]
+
+
+def test_seal_freeform_with_empty_graph_keeps_prepare_contract_and_self_build_default(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'freeform-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    scenario = flexible_scenario_draft()
+    workspace = _ready_workspace_with_current_playability_records(
+        scenario=scenario,
+        empty_graph=True,
+    )
+    draft = workspace["draftVersions"][0]
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-freeform"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["validationReport"]["status"] == "valid"
+    package_path = Path(workspace["buildWorkspace"]["sealedScenarioBundle"]["path"])
+    reader = ArtifactPackageReader(package_path)
+    roles = {member.role for member in reader.all_members()}
+    assert {
+        "scenario",
+        "scenario-lobby",
+        "scenario-player-setup",
+        "validation-report",
+    } <= roles
+    with ZipFile(package_path, "r") as archive:
+        packaged_scenario = json.loads(
+            archive.read("content/scenario.json").decode("utf-8")
+        )
+        lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
+        player_setup = json.loads(
+            archive.read("content/player-setup.json").decode("utf-8")
+        )
+        graph = json.loads(
+            archive.read("design/play-unit-graph.json").decode("utf-8")
+        )
+
+    assert packaged_scenario == scenario
+    assert graph["units"] == []
+    assert lobby["contentMode"] == "freeform"
+    assert lobby["briefSpoilerFree"] == scenario["playerSetup"]["briefSpoilerFree"]
+    assert lobby["castingOptions"] == []
+    assert player_setup == {"playerSetup": scenario["playerSetup"]}
+
+
+def test_seal_toolkit_generator_keeps_worldgen_and_generation_contract_path(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'toolkit-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    scenario = flexible_scenario_draft("toolkit-generator")
+    workspace = _ready_workspace_with_current_playability_records(
+        include_generation_contract=True,
+        scenario=scenario,
+    )
+    draft = workspace["draftVersions"][0]
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-toolkit"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    package_path = Path(workspace["buildWorkspace"]["sealedScenarioBundle"]["path"])
+    reader = ArtifactPackageReader(package_path)
+    members_by_id = {member.id: member for member in reader.all_members()}
+    assert members_by_id["quality.generation-contract"].role == "generation-contract"
+    with ZipFile(package_path, "r") as archive:
+        lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
+        generation_contract = json.loads(
+            archive.read("generation/generation-contract.json").decode("utf-8")
+        )
+
+    assert lobby["contentMode"] == "toolkit-generator"
+    assert lobby["worldGenProtocol"] == scenario["meta"]["worldGenProtocol"]
+    assert generation_contract == (
+        workspace["buildWorkbench"]["playability"]["generationContracts"][0]
+    )
 
 
 def test_seal_scenario_bundle_keeps_lobby_spoiler_safe_player_setup_separate(tmp_path):

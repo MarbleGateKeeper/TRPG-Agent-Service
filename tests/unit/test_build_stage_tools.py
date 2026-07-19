@@ -169,6 +169,22 @@ def toolkit_generator_scenario() -> dict:
     }
 
 
+def freeform_scenario(*, brief: str | None = None) -> dict:
+    player_setup = {}
+    if brief is not None:
+        player_setup["briefSpoilerFree"] = brief
+    return {
+        "meta": {
+            "scenarioId": "open-road",
+            "contentMode": "freeform",
+        },
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "playerSetup": player_setup,
+        "freeformContent": {"prose": "Follow what interests the table."},
+        "statSchema": {"dimensions": [{"id": "risk", "name": "Risk"}]},
+    }
+
+
 def _validated_scenario_draft(
     content: dict | None = None,
     *,
@@ -598,6 +614,63 @@ def test_validate_scenario_draft_accepts_toolkit_generator_without_authored_furn
         "errors": [],
         "warnings": [],
     }
+
+
+def test_validate_scenario_draft_accepts_freeform_with_only_spoiler_free_brief():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = freeform_scenario(brief="Follow the open road together.")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_freeform",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft(
+        {"draftId": "draft_scn_freeform"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["outcome"] == "passed"
+    assert result["validation"]["readiness"] == {
+        "ok": True,
+        "errors": [],
+        "warnings": [],
+    }
+
+
+def test_validate_scenario_draft_blocks_freeform_without_nonblank_brief():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = freeform_scenario(brief="   ")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_freeform",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft(
+        {"draftId": "draft_scn_freeform"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        "playerSetup.briefSpoilerFree is required for freeform handoff"
+    ]
 
 
 def test_validate_scenario_draft_blocks_toolkit_generator_missing_protocol():

@@ -513,6 +513,52 @@ def ready_scenario_workspace() -> dict:
     return workspace
 
 
+def ready_freeform_scenario_workspace() -> dict:
+    workspace = ready_scenario_workspace()
+    draft = workspace["draftVersions"][0]
+    draft["title"] = "Open Road"
+    draft["content"] = {
+        "meta": {
+            "scenarioId": "scenario.open-road",
+            "schemaVersion": "0.1",
+            "source": "request",
+            "contentMode": "freeform",
+            "endingPosture": "negotiated",
+            "intendedExperience": "open-ended exploration",
+            "experienceProfile": {
+                "anchor": "Discover what matters through play.",
+                "axes": [{"axis": "exploration", "role": "dominant"}],
+            },
+            "scope": {
+                "targetScale": "one-shot",
+                "primaryCurrency": "nodes",
+                "contentBudget": {},
+            },
+        },
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "playerSetup": {
+            "briefSpoilerFree": "Build the world together along an open road."
+        },
+        "freeformContent": {
+            "prose": "Ask what lies beyond the next hill and follow the answer."
+        },
+    }
+    _confirm_all_review_units(workspace)
+    _install_current_playability_records(workspace)
+    playability_records = workspace["buildWorkbench"]["playability"]
+    contract = playability_records["contracts"][0]
+    graph = playability_records["playUnitGraphs"][0]
+    graph["units"] = []
+    obligations = required_obligation_ids(contract, graph, None)
+    report = playability_records["semanticGateReports"][0]
+    report["contractResults"] = [
+        _playability_gate_result(obligation_id)
+        for obligation_id in sorted(obligations)
+    ]
+    report["unitResults"] = []
+    return workspace
+
+
 def scenario_source_anchor(
     workspace: dict,
     *,
@@ -3977,6 +4023,80 @@ def test_seal_uses_same_fallback_scenario_id_for_v2_and_row_native_lobbies(
 
     assert v2_lobby["scenarioId"] == expected_scenario_id
     assert row_native_lobby["scenarioId"] == v2_lobby["scenarioId"]
+
+
+def test_freeform_empty_graph_seals_v2_and_materializes_brief_only_rows(
+    tmp_path,
+    monkeypatch,
+):
+    now = datetime(2042, 4, 5, 6, 7, tzinfo=UTC)
+    client = make_client(tmp_path)
+    client.app.state.platform_clock = lambda: now
+    workspace = ready_freeform_scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["activeIdleExpiresAt"] = "2042-04-07T06:07:00+00:00"
+    session_data["artifactRetentionExpiresAt"] = "2042-05-05T06:07:00+00:00"
+    session_data["materialRetentionExpiresAt"] = "2042-05-05T06:07:00+00:00"
+    provision = client.app.state.account_service.provision(
+        "owner-200",
+        now=now - timedelta(minutes=1),
+    )
+    assert provision.initial_password is not None
+    create_stage_session(client, workspace=workspace)
+    freeze_workbench_time(monkeypatch, now)
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": "draft_scn_1"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["rowNative"]["status"] == "materialized"
+    artifact_id = payload["scenarioBundle"]["artifactId"]
+    download = client.get(f"/build-workbench/api/artifacts/{artifact_id}/download")
+    assert download.status_code == 200
+    with ZipFile(BytesIO(download.content), "r") as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
+        player_setup = json.loads(
+            archive.read("content/player-setup.json").decode("utf-8")
+        )
+        graph = json.loads(
+            archive.read("design/play-unit-graph.json").decode("utf-8")
+        )
+    roles = {member["role"] for member in package_document["members"]}
+    assert {
+        "scenario",
+        "scenario-lobby",
+        "scenario-player-setup",
+        "validation-report",
+    } <= roles
+    assert graph["units"] == []
+    assert lobby["contentMode"] == "freeform"
+    assert lobby["briefSpoilerFree"] == (
+        "Build the world together along an open road."
+    )
+    assert lobby["castingOptions"] == []
+    assert player_setup == {
+        "playerSetup": {
+            "briefSpoilerFree": "Build the world together along an open road."
+        }
+    }
+    account = client.app.state.account_store.get_by_qq_user_id("owner-200")
+    [scenario] = client.app.state.library_service.list_works(account.id).scenarios
+    version = client.app.state.scenario_store.latest_version(scenario.id)
+    assert client.app.state.content_entry_store.documents_for_version(version.id) == [
+        "lobby",
+        "player-setup",
+        "scenario",
+    ]
+    assert client.app.state.content_entry_service.reassemble(
+        version.id,
+        "player-setup",
+    ) == player_setup
 
 
 def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(

@@ -100,6 +100,89 @@ def test_scenario_import_materializes_private_entity_and_roundtrips_bytes(tmp_pa
     ).status_code == 404
 
 
+def test_freeform_scenario_v2_export_import_roundtrip_preserves_flexible_content(
+    tmp_path,
+):
+    app = _app(tmp_path)
+    author_password = _provision(app, "51011")
+    second_author_password = _provision(app, "51012")
+    author_client = _client(app, "51011", author_password)
+    second_author_client = _client(app, "51012", second_author_password)
+    scenario_document = {
+        "meta": {
+            "scenarioId": "scenario.freeform-roundtrip",
+            "title": "Open Road Roundtrip",
+            "schemaVersion": "0.1",
+            "source": "request",
+            "contentMode": "freeform",
+            "endingPosture": "negotiated",
+            "intendedExperience": "open-ended exploration",
+            "experienceProfile": {
+                "anchor": "Discover what matters through play.",
+                "axes": [{"axis": "exploration", "role": "dominant"}],
+            },
+            "scope": {
+                "targetScale": "one-shot",
+                "primaryCurrency": "nodes",
+                "contentBudget": {},
+            },
+        },
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "playerSetup": {
+            "briefSpoilerFree": "Build the world together along an open road."
+        },
+        "freeformContent": {
+            "prose": ["Ask what lies beyond the next hill."],
+            "arbitrary": {"nestedShape": [1, "two", {"three": True}]},
+        },
+    }
+    source = write_v2_scenario_package(
+        tmp_path / "freeform-incoming",
+        scenario=scenario_document,
+    )
+
+    imported = _import(author_client, source)
+
+    assert imported.status_code == 201
+    scenario = app.state.scenario_store.get(imported.json()["entity"]["id"])
+    version = app.state.scenario_store.latest_version(scenario.id)
+    assert app.state.content_entry_service.reassemble(version.id, "scenario") == (
+        scenario_document
+    )
+    exported = author_client.get(
+        f"/platform/api/author/artifacts/by-version/{version.id}/download"
+    )
+    assert exported.status_code == 200
+
+    reimported = second_author_client.post(
+        "/platform/api/author/import",
+        files={
+            "file": (
+                "freeform-roundtrip.artifact-package.zip",
+                exported.content,
+                "application/zip",
+            )
+        },
+    )
+
+    assert reimported.status_code == 201
+    second_scenario = app.state.scenario_store.get(
+        reimported.json()["entity"]["id"]
+    )
+    second_version = app.state.scenario_store.latest_version(second_scenario.id)
+    reassembled = app.state.content_entry_service.reassemble(
+        second_version.id,
+        "scenario",
+    )
+    assert reassembled == scenario_document
+    assert reassembled["meta"]["contentMode"] == "freeform"
+    assert reassembled["meta"]["endingPosture"] == "negotiated"
+    assert reassembled["playerSetup"]["briefSpoilerFree"] == (
+        "Build the world together along an open road."
+    )
+    assert reassembled["freeformContent"] == scenario_document["freeformContent"]
+
+
 def test_rule_and_background_imports_materialize_content_package_versions(tmp_path):
     app = _app(tmp_path)
     password = _provision(app, "52001")

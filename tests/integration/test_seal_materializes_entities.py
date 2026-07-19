@@ -448,6 +448,74 @@ def test_sealed_scenario_derives_group_player_safe_supply_for_card_assist(
     assert lobby_entries[0].binding.audience == ["group"]
 
 
+def test_freeform_seal_materializes_brief_only_player_safe_supply_and_self_build(
+    tmp_path,
+    monkeypatch,
+):
+    app = _app(tmp_path)
+    qq_user_id = "74021"
+    client, stage_session_id = _platform_client(app, qq_user_id)
+    brief = "FREEFORM_BRIEF_ONLY_GROUP_CANARY"
+    draft_id = _install_draft(
+        app,
+        stage_session_id,
+        "scenario",
+        {
+            "meta": {
+                "scenarioId": "scenario.freeform-safe-seal",
+                "title": "Freeform Safe Seal",
+                "contentMode": "freeform",
+            },
+            "hardConstraints": ["Respect declared table boundaries."],
+            "playerSetup": {"briefSpoilerFree": brief},
+            "freeformContent": {"prose": "Follow the table's questions."},
+        },
+    )
+    _patch_seal_dependencies(monkeypatch)
+
+    sealed = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "scenario", "draftId": draft_id},
+    )
+
+    assert sealed.status_code == 200
+    assert sealed.json()["rowNative"]["status"] == "materialized"
+    account = app.state.account_store.get_by_qq_user_id(qq_user_id)
+    [scenario] = app.state.library_service.list_works(account.id).scenarios
+    version = app.state.scenario_store.latest_version(scenario.id)
+    assert app.state.content_entry_store.documents_for_version(version.id) == [
+        "lobby",
+        "player-setup",
+        "scenario",
+    ]
+    lobby = app.state.content_entry_service.reassemble(version.id, "lobby")
+    player_setup = app.state.content_entry_service.reassemble(
+        version.id,
+        "player-setup",
+    )
+    assert lobby["contentMode"] == "freeform"
+    assert lobby["briefSpoilerFree"] == brief
+    assert lobby["castingOptions"] == []
+    assert player_setup == {"playerSetup": {"briefSpoilerFree": brief}}
+    safe_bindings = {
+        (
+            bound.binding.document,
+            tuple(bound.binding.audience),
+        )
+        for bound in app.state.content_entry_store.entries_for_version(version.id)
+        if bound.binding.document in {"lobby", "player-setup"}
+    }
+    assert ("lobby", ("group",)) in safe_bindings
+    assert ("player-setup", ("group",)) in safe_bindings
+    _, assist_context, fitness_content = _capture_player_safe_supply(
+        app,
+        qq_user_id,
+        scenario,
+    )
+    assert brief in assist_context
+    assert brief in fitness_content
+
+
 def test_v2_group_lobby_import_supplies_card_assist_without_group_scenario(
     tmp_path,
 ):

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import (
     canonical_content_hash,
@@ -544,6 +546,37 @@ def test_play_unit_graph_allows_empty_units_for_toolkit_generator():
     assert result["ok"] is True
 
 
+def test_play_unit_graph_allows_empty_units_for_freeform():
+    draft = _draft({"meta": {"contentMode": "freeform"}})
+    graph = _graph(draft, [])
+
+    result = playability.validate_play_unit_graph(
+        graph,
+        draft=draft,
+        product_type="scenario",
+    )
+
+    assert result["ok"] is True
+
+
+@pytest.mark.parametrize("content_mode", ["authored-scenario", "authored-sandbox", "hybrid", None])
+def test_play_unit_graph_keeps_empty_units_blocked_for_structured_modes(content_mode):
+    meta = {} if content_mode is None else {"contentMode": content_mode}
+    draft = _draft({"meta": meta})
+    graph = _graph(draft, [])
+
+    result = playability.validate_play_unit_graph(
+        graph,
+        draft=draft,
+        product_type="scenario",
+    )
+
+    assert result["ok"] is False
+    assert {error["reason"] for error in result["errors"]} == {
+        "scenario_graph_missing_units"
+    }
+
+
 def test_playability_blockers_require_generation_contract_for_runtime_unit_policy():
     draft = _draft()
     contract = _contract(draft)
@@ -566,6 +599,34 @@ def test_playability_blockers_require_generation_contract_for_runtime_unit_polic
 
     reasons = {blocker["reason"] for blocker in blockers}
     assert "missing_generation_contract" in reasons
+
+
+def test_freeform_random_source_still_requires_generation_contract_with_empty_graph():
+    draft = _draft({"meta": {"contentMode": "freeform"}})
+    contract = _contract(draft)
+    contract["sourceMode"]["randomRequested"] = True
+    contract["sourceMode"]["proceduralGenerated"] = True
+    contract["sourceMode"]["hybrid"] = True
+    contract["globalBoundaries"]["randomnessPolicy"] = "table-driven"
+    contract["requiredCapabilities"]["supportsRandomization"] = True
+    graph = _graph(draft, [])
+    workspace = {
+        "draftVersions": [draft],
+        "buildWorkbench": {
+            "playability": {
+                "contracts": [contract],
+                "playUnitGraphs": [graph],
+                "generationContracts": [],
+                "semanticGateReports": [],
+            }
+        },
+    }
+
+    blockers = playability_blockers(workspace, "scenario")
+
+    reasons = {blocker["reason"] for blocker in blockers}
+    assert "missing_generation_contract" in reasons
+    assert "invalid_play_unit_graph" not in reasons
 
 
 def test_playability_blockers_do_not_require_generation_contract_for_hybrid_static_sources():

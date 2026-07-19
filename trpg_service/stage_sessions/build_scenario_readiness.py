@@ -13,7 +13,18 @@ def validate_scenario_readiness(scenario: dict) -> dict:
     meta = scenario.get("meta") if isinstance(scenario.get("meta"), dict) else {}
     content_mode = _content_mode(meta)
 
-    if content_mode != "toolkit-generator":
+    if content_mode == "freeform":
+        player_setup = scenario.get("playerSetup")
+        brief = (
+            player_setup.get("briefSpoilerFree")
+            if isinstance(player_setup, dict)
+            else None
+        )
+        if not isinstance(brief, str) or not brief.strip():
+            errors.append(
+                "playerSetup.briefSpoilerFree is required for freeform handoff"
+            )
+    elif content_mode != "toolkit-generator":
         player_setup = scenario.get("playerSetup")
         has_player_setup = isinstance(player_setup, dict)
         if not has_player_setup:
