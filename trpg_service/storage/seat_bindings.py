@@ -11,6 +11,7 @@ from trpg_service.storage.models import (
     SeatBindingRecord,
     utcnow,
 )
+from trpg_service.storage.rule_stack_artifacts import rule_artifact_ids_for_run
 from trpg_service.storage.seat_binding_repository import (
     deactivate_seat_binding_for_run_user,
     get_seat_binding_by_user,
@@ -66,6 +67,7 @@ class SeatBindingStore:
                     return None
                 play_table_id = play_table.id
             input_artifact_ids = []
+            input_artifact_ids.extend(rule_artifact_ids_for_run(session, binding.run_id))
             if table is not None and table.prepared_bundle_artifact_id:
                 input_artifact_ids.append(table.prepared_bundle_artifact_id)
             if run is not None:

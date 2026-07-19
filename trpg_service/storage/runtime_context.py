@@ -6,6 +6,7 @@ from trpg_service.floor.runtime import RuntimeContext
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import PlayTableRecord, PlayTableRunRecord
 from trpg_service.storage.napcat_binding_repository import get_napcat_binding_by_group
+from trpg_service.storage.rule_stack_artifacts import rule_artifact_ids_for_run
 from trpg_service.storage.table_run_repository import get_run, get_table
 
 
@@ -26,6 +27,7 @@ class NapCatBindingRuntimeContextResolver:
             if _has_inactive_play_table_link(session, binding.run_id, play_table_id):
                 return None
             input_artifact_ids = []
+            input_artifact_ids.extend(rule_artifact_ids_for_run(session, binding.run_id))
             if table is not None and table.prepared_bundle_artifact_id:
                 input_artifact_ids.append(table.prepared_bundle_artifact_id)
             if run is not None:

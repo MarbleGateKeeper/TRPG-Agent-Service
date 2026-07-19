@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import persist_rule_package_fixture
 from tests.support.providers import SequentialProvider
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
@@ -111,6 +112,12 @@ def _publish_world(app, author_id: str, clock: FakeClock):
         artifact_id=None,
         migration_notes=None,
         now=clock.advance(minutes=1),
+    )
+    persist_rule_package_fixture(
+        app.state.content_entry_service,
+        rule_version.id,
+        package_id=rule.id,
+        title=rule.name,
     )
     scenario = app.state.library_service.create_scenario(
         author_id,

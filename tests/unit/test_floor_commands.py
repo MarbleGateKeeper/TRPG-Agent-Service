@@ -93,6 +93,14 @@ def test_invalid_table_transition_has_specific_user_copy():
     assert "状态" in message
 
 
+def test_rule_stack_preflight_failure_has_specific_actionable_copy():
+    message = table_command_error_message("rule_stack_preflight_failed")
+
+    assert message != TABLE_GENERIC_FAILURE
+    assert "规则包" in message
+    assert "就绪" in message
+
+
 def test_ordinary_text_untouched():
     assert classify_command("我推开门").kind == CommandKind.ORDINARY
 

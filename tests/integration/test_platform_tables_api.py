@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from starlette.requests import Request
 
+from tests.support.library_versions import persist_rule_package_fixture
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.api.platform_tables import _node_payload, _prime_node_payloads
@@ -106,6 +107,13 @@ def _published_scenario(
         migration_notes="Changed rules",
         now=NOW,
     )
+    for rule_version in (rule_v1, rule_v2):
+        persist_rule_package_fixture(
+            app.state.content_entry_service,
+            rule_version.id,
+            package_id=rules.id,
+            title=rules.name,
+        )
     scenario = app.state.library_service.create_scenario(
         author_id,
         name="Platform Crossing",
@@ -553,6 +561,8 @@ def _targeted_assist_table(
     app = setup["app"]
     current = app.state.library_service.content_packages.get_version(setup["rule_v1"].id)
     assert current is not None
+    package = app.state.library_service.content_packages.get(current.package_id)
+    assert package is not None
     target = app.state.library_service.publish_content_package_version(
         setup["author"].id,
         current.package_id,
@@ -561,6 +571,12 @@ def _targeted_assist_table(
         major_upgrade=major_upgrade,
         preserve_previous=major_upgrade,
         now=NOW + timedelta(minutes=2),
+    )
+    persist_rule_package_fixture(
+        app.state.content_entry_service,
+        target.id,
+        package_id=current.package_id,
+        title=package.name,
     )
     rule_stack = [setup["rule_v1"].id, setup["rule_v2"].id, target.id]
     background_stack = []
@@ -616,8 +632,6 @@ def _targeted_assist_table(
     assert created.status_code == 201
     preparation = setup["host_client"].get(f"/platform/api/tables/{table.id}/preparation")
     assert preparation.status_code == 200
-    package = app.state.library_service.content_packages.get(current.package_id)
-    assert package is not None
     return {
         "table": table,
         "target": target,
@@ -663,6 +677,13 @@ def _publish_package(
         preserve_previous=preserve,
         now=NOW + timedelta(minutes=minute + 1),
     )
+    if kind == "rule":
+        persist_rule_package_fixture(
+            app.state.content_entry_service,
+            version.id,
+            package_id=package.id,
+            title=package.name,
+        )
     return package, version
 
 

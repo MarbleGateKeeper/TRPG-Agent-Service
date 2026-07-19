@@ -5,10 +5,13 @@ from pathlib import Path
 import pytest
 from sqlalchemy import update
 
+from tests.support.library_versions import persist_rule_package_fixture
 from trpg_service.accounts.service import AccountService
+from trpg_service.library.content import ContentEntryService
 from trpg_service.library.service import LibraryService
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
+from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import (
     AchievementDefinitionStore,
@@ -97,6 +100,14 @@ def _game(tmp_path: Path, *, min_players: int = 2, max_players: int = 3) -> Game
         migration_notes="Changed rules",
         now=NOW,
     )
+    content = ContentEntryService(ContentEntryStore(engine))
+    for rule_version in (rule_v1, rule_v2):
+        persist_rule_package_fixture(
+            content,
+            rule_version.id,
+            package_id=rules.id,
+            title=rules.name,
+        )
     scenario = library.create_scenario(
         author.id,
         name="The Long Crossing",

@@ -6,6 +6,56 @@ from typing import Any
 
 from trpg_service.library.content import ContentEntryService
 
+_FIXTURE_RULE_ENGINE_SOURCE = """\
+def resolve(request, state):
+    return {"ok": True}
+
+
+def run_examples():
+    return [
+        {
+            "desc": "fixture rule package self-check",
+            "passed": True,
+            "expected": True,
+            "got": True,
+        }
+    ]
+"""
+
+
+def persist_rule_package_fixture(
+    content: ContentEntryService,
+    version_id: str,
+    *,
+    package_id: str,
+    title: str,
+) -> None:
+    payload = {
+        "meta": {
+            "id": package_id,
+            "version": "1.0",
+            "title": title,
+        },
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+        "engineSource": _FIXTURE_RULE_ENGINE_SOURCE,
+        "rulesText": f"# {title}\n",
+        "resolveRequestSchema": {
+            "type": "object",
+            "additionalProperties": True,
+        },
+        "resolveResultSchema": {
+            "type": "object",
+            "additionalProperties": True,
+        },
+    }
+    content.persist_document(
+        version_id,
+        "rule-package",
+        payload,
+        audience_by_key={key: ["owner"] for key in payload},
+    )
+
 
 def publish_content_package_fixture(
     app,
@@ -26,13 +76,21 @@ def publish_content_package_fixture(
         preserve_previous=preserve_previous,
         now=now,
     )
-    document = "background" if package.kind == "background" else "rule-package"
-    ContentEntryService(app.state.content_entry_store).persist_document(
-        record.id,
-        document,
-        {"fixture": package.name},
-        audience_by_key={"fixture": ["owner"]},
-    )
+    content = ContentEntryService(app.state.content_entry_store)
+    if package.kind == "rule":
+        persist_rule_package_fixture(
+            content,
+            record.id,
+            package_id=package.id,
+            title=package.name,
+        )
+    else:
+        content.persist_document(
+            record.id,
+            "background",
+            {"fixture": package.name},
+            audience_by_key={"fixture": ["owner"]},
+        )
     return record
 
 

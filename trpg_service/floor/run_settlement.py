@@ -314,7 +314,10 @@ def current_run_state_path(artifact_path_resolver, artifact_ids: list[str]) -> P
 
 
 def _is_prepared_handoff_artifact(artifact) -> bool:
-    return artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session"
+    return artifact.kind == "artifact-package" and artifact.domain_type in {
+        "prepared-session",
+        "rule-package",
+    }
 
 
 def _is_run_state_artifact(artifact) -> bool:

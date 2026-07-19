@@ -12,12 +12,13 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.library.content import ContentEntryService
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.models import ArtifactRecord, ScenarioVersionRecord
 from trpg_service.storage.napcat_binding_repository import get_napcat_binding_by_group
 from trpg_service.storage.play_table_runs import (
     PlayTableRunStore,
     ScenarioRunValidationStore,
 )
+from trpg_service.storage.rule_stack_artifacts import row_native_rule_artifact_id
 from trpg_service.storage.seat_binding_repository import get_seat_binding_for_run_user
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import get_run
@@ -120,7 +121,54 @@ class CountingRealValidationBridge:
         return self.bridge.validate(path, schema)
 
 
-def _service(game, tmp_path: Path, bridge: RecordingValidationBridge):
+class FixtureRuleArtifacts:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def materialize_scenario_version(self, scenario_version_id: str) -> tuple[str, ...]:
+        with session_scope(self.engine) as session:
+            scenario_version = session.get(ScenarioVersionRecord, scenario_version_id)
+            assert scenario_version is not None
+            artifact_ids = []
+            for version_id in scenario_version.rule_stack:
+                artifact_id = row_native_rule_artifact_id(version_id)
+                if session.get(ArtifactRecord, artifact_id) is None:
+                    session.add(_fixture_rule_artifact(version_id))
+                artifact_ids.append(artifact_id)
+            return tuple(artifact_ids)
+
+
+def _fixture_rule_artifact(version_id: str) -> ArtifactRecord:
+    return ArtifactRecord(
+        id=row_native_rule_artifact_id(version_id),
+        kind="artifact-package",
+        project_id=None,
+        path=f"memory://{version_id}",
+        sha256="0" * 64,
+        size_bytes=0,
+        validation_status="valid",
+        validation_report={"status": "valid", "checks": []},
+        package_format_version="2.0",
+        package_kind="artifact-package",
+        domain_type="rule-package",
+        stage_produced_by="build",
+        stage_handoff_to="none",
+        primary_member_id="rule.manifest",
+        manifest={},
+        source={
+            "type": "row-native-rule-version",
+            "contentPackageVersionId": version_id,
+        },
+    )
+
+
+def _service(
+    game,
+    tmp_path: Path,
+    bridge: RecordingValidationBridge,
+    *,
+    rule_artifacts=None,
+):
     assert importlib.util.find_spec("trpg_service.tables.run_service") is not None
     module = importlib.import_module("trpg_service.tables.run_service")
     return module.TableRunService(
@@ -132,6 +180,11 @@ def _service(game, tmp_path: Path, bridge: RecordingValidationBridge):
         audits=PlayTableAuditStore(game.tables.engine),
         run_links=PlayTableRunStore(game.tables.engine),
         validation_cache=ScenarioRunValidationStore(game.tables.engine),
+        rule_artifacts=(
+            rule_artifacts
+            if rule_artifacts is not None
+            else FixtureRuleArtifacts(game.tables.engine)
+        ),
     )
 
 
@@ -377,6 +430,37 @@ class RaisingValidationBridge:
     def validate(self, path, schema=None):
         self.calls += 1
         raise RuntimeError("BRIDGE_INFRA_CANARY")
+
+
+class RaisingRuleArtifacts:
+    def materialize_scenario_version(self, _scenario_version_id: str) -> tuple:
+        raise OSError("RULE_MATERIALIZATION_PRIVATE_PATH_CANARY")
+
+
+def test_unexpected_rule_materialization_failure_rolls_back_and_sanitizes(tmp_path):
+    game = _game(tmp_path, min_players=1)
+    table = _ready_table(game)
+    _persist_scenario(game, table.scenario_version_id)
+    service = _service(
+        game,
+        tmp_path,
+        RecordingValidationBridge(ok=True),
+        rule_artifacts=RaisingRuleArtifacts(),
+    )
+
+    with pytest.raises(TableError, match="rule_stack_preflight_failed"):
+        service.begin_run(game.host_id, table.id, now=NOW)
+
+    assert game.tables.get(table.id).status == "ready"
+    assert service.run_links.get_for_play_table(table.id) is None
+    cached = service.validation_cache.get(table.scenario_version_id)
+    assert cached is not None and cached.passed is True
+    [audit] = service.audits.list_for_table(table.id)
+    assert audit.payload == {
+        "reason": "rule_stack_preflight_failed",
+        "scenarioVersionId": table.scenario_version_id,
+    }
+    assert "RULE_MATERIALIZATION_PRIVATE_PATH_CANARY" not in json.dumps(audit.payload)
 
 
 def test_transient_bridge_failure_reverts_to_ready_without_poisoning_cache(tmp_path):

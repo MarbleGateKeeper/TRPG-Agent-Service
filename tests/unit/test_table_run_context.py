@@ -10,13 +10,51 @@ from tests.unit.test_table_run_service import RecordingValidationBridge, _servic
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.library.content import ContentEntryService
 from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.storage import rule_stack_artifacts as rule_stack_artifacts_module
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.content_entries import ContentEntryStore
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord, ScenarioVersionRecord
+from trpg_service.storage.rule_stack_artifacts import (
+    row_native_rule_artifact_id,
+    rule_artifact_ids_for_run,
+)
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 
 NOW = datetime(2044, 2, 1, tzinfo=UTC)
+
+
+def _rule_artifact(version_id: str) -> ArtifactRecord:
+    return ArtifactRecord(
+        id=row_native_rule_artifact_id(version_id),
+        kind="artifact-package",
+        project_id=None,
+        path=f"memory://{version_id}",
+        sha256="0" * 64,
+        size_bytes=0,
+        validation_status="valid",
+        validation_report={"status": "valid", "checks": []},
+        package_format_version="2.0",
+        package_kind="artifact-package",
+        domain_type="rule-package",
+        stage_produced_by="build",
+        stage_handoff_to="none",
+        primary_member_id="rule.manifest",
+        manifest={},
+        source={
+            "type": "row-native-rule-version",
+            "contentPackageVersionId": version_id,
+        },
+    )
+
+
+def _delete_rule_artifact(engine, version_id: str) -> None:
+    with session_scope(engine) as session:
+        artifact = session.get(ArtifactRecord, row_native_rule_artifact_id(version_id))
+        assert artifact is not None
+        session.delete(artifact)
 
 
 def _bound_table(tmp_path: Path):
@@ -146,3 +184,66 @@ def test_active_table_run_marks_group_and_private_runtime_context(tmp_path):
     assert private_context.play_table_id == table.id
     assert private_context.run_id == bootstrap.run_id
     assert private_context.seat_key == "s1"
+
+
+def test_rule_artifact_helper_preserves_pinned_multi_rule_order(tmp_path):
+    game, table, bootstrap = _bound_table(tmp_path)
+    with session_scope(game.tables.engine) as session:
+        scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+        assert scenario_version is not None
+        scenario_version.rule_stack = [game.rule_v2_id, game.rule_v1_id]
+        session.add(_rule_artifact(game.rule_v2_id))
+        session.flush()
+
+        artifact_ids = rule_artifact_ids_for_run(session, bootstrap.run_id)
+
+    assert artifact_ids == (
+        row_native_rule_artifact_id(game.rule_v2_id),
+        row_native_rule_artifact_id(game.rule_v1_id),
+    )
+
+
+def test_rule_artifact_helper_rejects_missing_pinned_version(tmp_path):
+    game, table, bootstrap = _bound_table(tmp_path)
+    with session_scope(game.tables.engine) as session:
+        scenario_version = session.get(ScenarioVersionRecord, table.scenario_version_id)
+        assert scenario_version is not None
+        scenario_version.rule_stack = ["ver_missing", game.rule_v1_id]
+        session.flush()
+
+        with pytest.raises(RuntimeError, match="rule_version_missing") as raised:
+            rule_artifact_ids_for_run(session, bootstrap.run_id)
+
+    assert raised.type is rule_stack_artifacts_module.RuleStackBindingError
+
+
+def test_group_runtime_context_rejects_missing_pinned_rule_artifact(tmp_path):
+    game, table, _ = _bound_table(tmp_path)
+    host = game.accounts.get_by_id(game.host_id)
+    _delete_rule_artifact(game.tables.engine, game.rule_v1_id)
+
+    with pytest.raises(RuntimeError, match="rule_artifact_missing") as raised:
+        NapCatBindingRuntimeContextResolver(game.tables.engine)(
+            NormalizedNapCatEvent(
+                kind="message",
+                scope="group",
+                user_id=host.qq_user_id,
+                group_id=table.group_id,
+                message_id="m-missing-rule",
+                text="hello",
+                raw={},
+            )
+        )
+
+    assert raised.type is rule_stack_artifacts_module.RuleStackBindingError
+
+
+def test_private_runtime_context_rejects_missing_pinned_rule_artifact(tmp_path):
+    game, _, _ = _bound_table(tmp_path)
+    host = game.accounts.get_by_id(game.host_id)
+    _delete_rule_artifact(game.tables.engine, game.rule_v1_id)
+
+    with pytest.raises(RuntimeError, match="rule_artifact_missing") as raised:
+        SeatBindingStore(game.tables.engine).context_for_user(host.qq_user_id)
+
+    assert raised.type is rule_stack_artifacts_module.RuleStackBindingError

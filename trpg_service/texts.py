@@ -108,6 +108,9 @@ TABLE_ERROR_MESSAGES = {
     "table_not_terminal": "这张桌还没有结团或取消，暂时不能重开。",
     "reopened_table_not_found": "没有找到可重开的桌。",
     "engine_validation_unavailable": "规则引擎暂时不可用，桌已退回就绪状态，请稍后重试开始。",
+    "rule_stack_preflight_failed": (
+        "规则包暂时无法载入，桌已退回就绪状态，请联系作者修正规则包后重试开始。"
+    ),
     "group_active_table_conflict": "本群已有进行中的桌，暂时不能开始或续起另一桌。",
     "group_not_whitelisted": "这个群未开通黑门服务。",
     "invalid_table_transition": "这张桌的当前状态不允许执行该操作，请刷新桌况后重试。",

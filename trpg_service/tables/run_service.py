@@ -38,6 +38,7 @@ from trpg_service.storage.run_artifacts import register_initial_run_from_play_ta
 from trpg_service.storage.seat_binding_repository import upsert_seat_binding
 from trpg_service.storage.table_audits import PlayTableAuditStore
 from trpg_service.storage.table_run_repository import create_run, create_table, get_run
+from trpg_service.tables.rule_stack_artifacts import RuleStackArtifactMaterializer
 from trpg_service.tables.service import TableError, TableService
 from trpg_service.texts import (
     TABLE_RESUME_NARRATIVE_FALLBACK,
@@ -89,6 +90,7 @@ class TableRunService:
     audits: PlayTableAuditStore
     run_links: PlayTableRunStore
     validation_cache: ScenarioRunValidationStore
+    rule_artifacts: RuleStackArtifactMaterializer
     completion_bridge: Callable[[ModelRequest], ModelResponse] | None = None
 
     def begin_run(
@@ -121,6 +123,24 @@ class TableRunService:
                 raise  # 非瞬态的 TableError 原样上抛
         if not validation.passed:
             self._reject_invalid_run(table, now=now)
+        version = self.table_service.scenario_version_for_table(table)
+        if version.rule_stack:
+            try:
+                self.rule_artifacts.materialize_scenario_version(version.id)
+            except Exception as error:
+                logger.warning(
+                    "rule_stack_preflight_failure",
+                    extra={
+                        "playTableId": table.id,
+                        "scenarioVersionId": version.id,
+                        "exceptionType": type(error).__name__,
+                    },
+                )
+                self._reject_invalid_run(
+                    table,
+                    now=now,
+                    reason="rule_stack_preflight_failed",
+                )
         return self._create_bootstrap(table, now=now)
 
     def suspend(

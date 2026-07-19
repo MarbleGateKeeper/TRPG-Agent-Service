@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from tests.support.library_versions import persist_rule_package_fixture
 from tests.support.providers import FailingProvider, SequentialProvider
 from trpg_service.adapters.napcat.dispatcher import DispatchResult
 from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
@@ -115,6 +116,12 @@ def _publish_base_world(app, author_id: str, *, min_players: int = 1):
         kind="rule",
         overlay=False,
         now=NOW,
+    )
+    persist_rule_package_fixture(
+        app.state.content_entry_service,
+        rule_v1.id,
+        package_id=rules.id,
+        title=rules.name,
     )
     scenario = library.create_scenario(
         author_id,
@@ -695,6 +702,13 @@ def test_phase3b_migration_cas_major_fork_lineage_and_version_spectrum(tmp_path:
         migration_notes="Rename resolve to focus for v3.",
         now=clock.now,
     )
+    for rule_version in (rule_v2, rule_v3):
+        persist_rule_package_fixture(
+            app.state.content_entry_service,
+            rule_version.id,
+            package_id=world["rules"].id,
+            title=world["rules"].name,
+        )
     base_background, base_background_v1 = _publish_package(
         library,
         author.id,

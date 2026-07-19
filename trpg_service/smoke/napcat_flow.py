@@ -28,6 +28,21 @@ _PUBLIC_CANARY = "PHASE7_PLATFORM_PUBLIC_CANARY"
 _PRIVATE_CANARY = "PHASE7_PLATFORM_PRIVATE_CANARY"
 _REVEAL_CANARY = "PHASE7_PLATFORM_REVEAL_CANARY"
 _SAFETY_CANARY = "PHASE7_PLATFORM_SAFETY_SOURCE_CANARY"
+_SMOKE_RULE_ENGINE_SOURCE = """\
+def resolve(request, state):
+    return {"ok": True}
+
+
+def run_examples():
+    return [
+        {
+            "desc": "offline smoke rule package self-check",
+            "passed": True,
+            "expected": True,
+            "got": True,
+        }
+    ]
+"""
 
 
 def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
@@ -258,6 +273,7 @@ def _publish_scenario(app: Any, author_id: str):
         migration_notes=None,
         now=_NOW,
     )
+    _persist_rule_package(app, rule_version.id, rules.id, rules.name)
     scenario = app.state.library_service.create_scenario(
         author_id,
         name="Phase Seven Crossing",
@@ -303,6 +319,39 @@ def _publish_scenario(app: Any, author_id: str):
     )
     scenario.rule_version_id = rule_version.id
     return scenario
+
+
+def _persist_rule_package(
+    app: Any,
+    version_id: str,
+    package_id: str,
+    title: str,
+) -> None:
+    payload = {
+        "meta": {
+            "id": package_id,
+            "version": "1.0",
+            "title": title,
+        },
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+        "engineSource": _SMOKE_RULE_ENGINE_SOURCE,
+        "rulesText": f"# {title}\n",
+        "resolveRequestSchema": {
+            "type": "object",
+            "additionalProperties": True,
+        },
+        "resolveResultSchema": {
+            "type": "object",
+            "additionalProperties": True,
+        },
+    }
+    app.state.content_entry_service.persist_document(
+        version_id,
+        "rule-package",
+        payload,
+        audience_by_key={key: ["owner"] for key in payload},
+    )
 
 
 def _open_table(app: Any, websocket, share_code: str):

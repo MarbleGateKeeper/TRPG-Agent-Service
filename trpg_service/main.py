@@ -120,6 +120,7 @@ from trpg_service.tables.card_assist import CardAssistService
 from trpg_service.tables.card_validation import CardMechanicsValidator
 from trpg_service.tables.cards import CardService
 from trpg_service.tables.departures import TableDepartureService
+from trpg_service.tables.rule_stack_artifacts import RuleStackArtifactMaterializer
 from trpg_service.tables.run_service import TableRunService
 from trpg_service.tables.runtime_context import TableBoundRuntimeContextResolver
 from trpg_service.tables.scheduler import OutboxTableNotifier, TableDeadlineScheduler
@@ -268,6 +269,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audits=app.state.play_table_audit_store,
         run_links=app.state.play_table_run_store,
         validation_cache=app.state.scenario_run_validation_store,
+        rule_artifacts=RuleStackArtifactMaterializer(
+            engine=app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+            content=app.state.content_entry_service,
+            rule_package_verification_bridge=(
+                app.state.rule_package_verification_bridge
+            ),
+        ),
     )
     app.state.outbox = SqliteOutbox(app.state.engine)
     app.state.library_import_service = LibraryImportService(

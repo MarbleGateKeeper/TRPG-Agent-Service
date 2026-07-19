@@ -157,20 +157,20 @@ async def test_non_v1_prepared_bundle_is_rejected_before_model_call(tmp_path):
     assert provider.requests == []
 
 
-async def test_v1_rule_package_prepared_path_is_rejected_before_model_call(tmp_path):
+async def test_v1_rule_package_prepared_path_is_accepted_for_rule_runtime(tmp_path):
     rule_package = _write_v1_rule_package(tmp_path)
     provider = FakeModelProvider({"run": "〔公开〕ok"})
 
-    with pytest.raises(RunContextError, match="prepared-session"):
-        await RunTurnRunner(provider=provider).run_turn_output(
-            run_id="run_1",
-            input_artifact_ids=["obsidian-d6"],
-            messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-            prepared_bundle_paths=[rule_package],
-            current_run_state_path=None,
-        )
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["obsidian-d6"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[rule_package],
+        current_run_state_path=None,
+    )
 
-    assert provider.requests == []
+    assert len(provider.requests) == 1
+    assert output.envelopes[0].text == "ok"
 
 
 def test_legacy_serializer_is_gone():

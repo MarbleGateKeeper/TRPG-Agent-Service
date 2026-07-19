@@ -340,6 +340,8 @@ def write_v2_rule_package(
     manifest_path: str = "content/rule-package.json",
     manifest_content: dict[str, Any] | None = None,
     additional_json_members: dict[str, Any] | None = None,
+    request_schema: dict[str, Any] | None = None,
+    result_schema: dict[str, Any] | None = None,
 ) -> Path:
     content_members: list[ArtifactMember] = []
     content_by_id: dict[str, Any] = {}
@@ -507,8 +509,12 @@ def write_v2_rule_package(
             ),
             "rule.entry": engine_source or _default_engine_source(),
             "rule.doc": "# Rules\n",
-            "rule.resolve-request-schema": {"type": "object"},
-            "rule.resolve-result-schema": {"type": "object"},
+            "rule.resolve-request-schema": (
+                request_schema if request_schema is not None else {"type": "object"}
+            ),
+            "rule.resolve-result-schema": (
+                result_schema if result_schema is not None else {"type": "object"}
+            ),
             "provenance.build": {"producingStage": "build", "packageId": package_id},
             "validation.rule-package": {"status": "valid", "checks": []},
             "audit.rule-package-verification": {"status": "valid", "checks": []},

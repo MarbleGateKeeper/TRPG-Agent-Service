@@ -199,9 +199,14 @@ class RunTurnRunner:
             prepared_paths,
             package_reader_cache=package_reader_cache,
         )
-        prepared_contexts = _load_prepared_contexts(
+        prepared_session_paths, prepared_session_sources = _prepared_session_inputs(
             prepared_paths,
-            prepared_sources=prepared_bundle_sources,
+            prepared_bundle_sources,
+            package_reader_cache=package_reader_cache,
+        )
+        prepared_contexts = _load_prepared_contexts(
+            prepared_session_paths,
+            prepared_sources=prepared_session_sources,
             package_reader_cache=package_reader_cache,
         )
         prompt_messages_input = prompt_safe_messages(messages)
@@ -214,7 +219,7 @@ class RunTurnRunner:
         resolved_context, prompt_messages, prompt_measurement = self._bounded_run_prompt(
             run_id=run_id,
             input_artifact_ids=input_artifact_ids,
-            prepared_bundle_paths=prepared_paths,
+            prepared_bundle_paths=prepared_session_paths,
             current_run_state=current_run_state,
             messages=prompt_messages_input,
             tool_results=[],
@@ -328,7 +333,7 @@ class RunTurnRunner:
             resolved_context, prompt_messages, prompt_measurement = self._bounded_run_prompt(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
-                prepared_bundle_paths=prepared_paths,
+                prepared_bundle_paths=prepared_session_paths,
                 current_run_state=current_run_state,
                 messages=prompt_messages_input,
                 tool_results=tool_results,
@@ -943,12 +948,38 @@ def _reject_non_v1_prepared_bundle_paths(
     package_reader_cache: PackageReaderCache | None = None,
 ) -> None:
     for path in prepared_bundle_paths:
-        if not _is_prepared_session_run_package(path, package_reader_cache=package_reader_cache):
+        if not _is_prepared_session_run_package(
+            path,
+            package_reader_cache=package_reader_cache,
+        ) and not _is_standalone_rule_package(
+            path,
+            package_reader_cache=package_reader_cache,
+        ):
             raise RunContextError(
                 "run_turn_output requires artifact-package-v1 prepared-session "
                 "run handoff packages satisfying prepared-session-to-run-v1; "
                 f"rejected prepared bundle path: {path}"
             )
+
+
+def _prepared_session_inputs(
+    prepared_paths: list,
+    prepared_sources: list[dict | None] | None,
+    *,
+    package_reader_cache: PackageReaderCache | None = None,
+) -> tuple[list, list[dict | None]]:
+    sources = prepared_sources or []
+    session_paths = []
+    session_sources = []
+    for index, path in enumerate(prepared_paths):
+        if _is_standalone_rule_package(
+            path,
+            package_reader_cache=package_reader_cache,
+        ):
+            continue
+        session_paths.append(path)
+        session_sources.append(sources[index] if index < len(sources) else None)
+    return session_paths, session_sources
 
 
 def _is_prepared_session_run_package(
@@ -970,6 +1001,26 @@ def _is_prepared_session_run_package(
             _run_audience(),
         )
     except (OSError, ValueError):
+        return False
+
+
+def _is_standalone_rule_package(
+    path,
+    *,
+    package_reader_cache: PackageReaderCache | None = None,
+) -> bool:
+    if not is_artifact_package_v1(path, cache=package_reader_cache):
+        return False
+    try:
+        reader = (
+            package_reader_cache.reader(path)
+            if package_reader_cache is not None
+            else ArtifactPackageReader(path)
+        )
+        return reader.manifest().domain_type == "rule-package" and bool(
+            load_rule_abis_from_reader(reader)
+        )
+    except (ArtifactPackageError, OSError, ValueError):
         return False
 
 
