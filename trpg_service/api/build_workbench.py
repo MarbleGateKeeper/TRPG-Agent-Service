@@ -47,6 +47,7 @@ from trpg_service.build_workbench.facade import (
     session_payload,
     session_status,
 )
+from trpg_service.build_workbench.material_links import extract_http_urls
 from trpg_service.build_workbench.material_registry import (
     sync_workbench_materials_to_material_index,
 )
@@ -340,6 +341,75 @@ def _validated_material_url(value) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=400, detail="invalid_url")
     return url
+
+
+def _material_ref_snapshot(material: dict) -> dict:
+    """Keep message references read-only and limited to chip-safe metadata."""
+    return {
+        key: deepcopy(material[key])
+        for key in (
+            "id",
+            "kind",
+            "title",
+            "url",
+            "fileName",
+            "status",
+            "retentionExpiresAt",
+            "artifactId",
+        )
+        if material.get(key) is not None
+    }
+
+
+def _registered_url_material(
+    request: Request,
+    context: WorkbenchContext,
+    url: str,
+    *,
+    title: str | None = None,
+) -> dict:
+    """Register a URL once in both workbench materials and the model index."""
+    normalized_url = _validated_material_url(url)
+    materials = _workbench_materials_for_write(context.workspace)
+    existing = next(
+        (
+            material
+            for material in materials
+            if isinstance(material, dict)
+            and material.get("kind") == "url"
+            and material.get("url") == normalized_url
+        ),
+        None,
+    )
+    if existing is not None:
+        return dict(existing)
+
+    material = {
+        "id": f"mat_{uuid4().hex}",
+        "kind": "url",
+        "title": _text(title) or normalized_url,
+        "url": normalized_url,
+        "status": "stored",
+        "retentionExpiresAt": _workbench_session_field(
+            context.workspace,
+            "materialRetentionExpiresAt",
+        ),
+        "source": {
+            "type": "build-workbench-url",
+            "stageSessionId": context.stage_session_id,
+            "ownerUserId": context.owner_user_id,
+            "groupId": context.group_id,
+        },
+    }
+    result = StageMaterialTools(engine=request.app.state.engine).register_material_ref(
+        {"material": material},
+        context.workspace,
+    )
+    if result.get("ok") is False:
+        raise ValueError(result.get("reason") or "material_registration_failed")
+    materials.append(material)
+    sync_workbench_materials_to_material_index(context.workspace)
+    return material
 
 
 def _workbench_materials_for_write(workspace: dict) -> list[dict]:
@@ -1350,36 +1420,20 @@ async def register_url_material(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _active_context_for_write(request, fields=payload)
     url = _validated_material_url(payload.get("url"))
-    title = _text(payload.get("title")) or url
     async with _session_write_lock(context.stage_session_id):
-        workspace = context.workspace
-        material = {
-            "id": f"mat_{uuid4().hex}",
-            "kind": "url",
-            "title": title,
-            "url": url,
-            "status": "stored",
-            "retentionExpiresAt": _workbench_session_field(
-                workspace,
-                "materialRetentionExpiresAt",
-            ),
-            "source": {
-                "type": "build-workbench-url",
-                "stageSessionId": context.stage_session_id,
-                "ownerUserId": context.owner_user_id,
-                "groupId": context.group_id,
-            },
-        }
-        result = StageMaterialTools(engine=request.app.state.engine).register_material_ref(
-            {"material": material},
-            workspace,
-        )
-        if result.get("ok") is False:
-            raise HTTPException(status_code=400, detail=result.get("reason") or "invalid_material")
-        material = result["material"]
-        _workbench_materials_for_write(workspace).append(material)
-        sync_workbench_materials_to_material_index(workspace)
-        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        try:
+            material = _registered_url_material(
+                request,
+                context,
+                url,
+                title=payload.get("title"),
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc) or "invalid_material",
+            ) from exc
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
         return {"material": _redact_paths(material)}
 
 
@@ -2090,6 +2144,48 @@ async def send_message(request: Request):
         raise HTTPException(status_code=422, detail="invalid_selected_material_ids")
     selected_material_ids = list(dict.fromkeys(raw_material_ids))
     _require_no_active_task(context.stage_session_id)
+    inline_material_refs: list[dict] = []
+    inline_material_warnings: list[dict] = []
+    inline_material_ids: list[str] = []
+    inline_urls = extract_http_urls(text)
+    if inline_urls:
+        original_workspace = deepcopy(context.workspace)
+        async with _session_write_lock(context.stage_session_id):
+            for url in inline_urls:
+                try:
+                    material = _registered_url_material(request, context, url)
+                except Exception as exc:  # Registration must not reject the message.
+                    reason = _text(str(exc)) or type(exc).__name__
+                    inline_material_warnings.append(
+                        {"url": url, "reason": reason[:200]}
+                    )
+                    continue
+                material_id = _text(material.get("id"))
+                if material_id is None:
+                    inline_material_warnings.append(
+                        {"url": url, "reason": "material_registration_missing_id"}
+                    )
+                    continue
+                inline_material_ids.append(material_id)
+                inline_material_refs.append(_material_ref_snapshot(material))
+            if inline_material_ids:
+                try:
+                    _save_workspace_and_touch(
+                        request,
+                        context.stage_session_id,
+                        context.workspace,
+                    )
+                except Exception as exc:  # A write conflict degrades these refs only.
+                    reason = _text(str(exc)) or type(exc).__name__
+                    inline_material_warnings.extend(
+                        {"url": ref.get("url"), "reason": reason[:200]}
+                        for ref in inline_material_refs
+                        if isinstance(ref.get("url"), str)
+                    )
+                    context.workspace = original_workspace
+                    inline_material_ids = []
+                    inline_material_refs = []
+    selected_material_ids = list(dict.fromkeys(selected_material_ids + inline_material_ids))
     root_turn_id = f"task_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
     logger.info(
@@ -2113,6 +2209,8 @@ async def send_message(request: Request):
         "intent": intent,
         "sourceAnchors": source_anchors,
         "selectedMaterialIds": selected_material_ids,
+        "materialRefs": inline_material_refs,
+        "materialWarnings": inline_material_warnings,
     }
     accepted = _append_workbench_event(
         runtime.engine,
@@ -2165,7 +2263,12 @@ async def send_message(request: Request):
         pause_requested=pause_requested,
     )
     return JSONResponse(
-        {"rootTurnId": root_turn_id, "acceptedAt": accepted["createdAt"]},
+        {
+            "rootTurnId": root_turn_id,
+            "acceptedAt": accepted["createdAt"],
+            "materialRefs": inline_material_refs,
+            "materialWarnings": inline_material_warnings,
+        },
         status_code=202,
     )
 

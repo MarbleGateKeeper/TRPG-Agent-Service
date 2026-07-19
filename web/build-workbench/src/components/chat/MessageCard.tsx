@@ -29,6 +29,24 @@ export default function MessageCard({
     return (
       <article className="message-card message-author">
         <p>{entry.text}</p>
+        {entry.materialRefs && entry.materialRefs.length > 0 && (
+          <div className="message-material-refs" aria-label={workbenchCopy.chat.materialReferencesLabel}>
+            {entry.materialRefs.map((material) => (
+              <span key={material.id} className="context-chip">
+                {workbenchCopy.chat.materialReference(material.title || material.url || material.id)}
+              </span>
+            ))}
+          </div>
+        )}
+        {entry.materialWarnings && entry.materialWarnings.length > 0 && (
+          <div className="message-material-warnings" role="status">
+            {entry.materialWarnings.map((warning) => (
+              <p key={`${warning.url}:${warning.reason}`}>
+                {workbenchCopy.chat.materialReferenceWarning(warning.url, warning.reason)}
+              </p>
+            ))}
+          </div>
+        )}
         <MessageTime value={entry.createdAt} />
       </article>
     );

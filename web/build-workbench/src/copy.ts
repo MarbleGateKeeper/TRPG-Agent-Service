@@ -788,6 +788,10 @@ export const workbenchCopy = {
     contextMaterial: (title: string) => `材料:${title}`,
     contextReview: (title: string) => `确认项:${title}`,
     contextAttention: (title: string) => `正在回答:${title}`,
+    materialReference: (title: string) => `资料:${title}`,
+    materialReferencesLabel: "引用资料",
+    materialReferenceWarning: (url: string, reason: string) =>
+      `资料登记没有完成（${url}）：${reason}`,
     removeContext: "移除上下文",
     sectionPrefix: (title: string) => `关于章节《${title}》:`,
     reviewPrefix: (title: string) => `关于确认项《${title}》:`,

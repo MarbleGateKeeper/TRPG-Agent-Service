@@ -76,6 +76,13 @@ test("material removal blocks duplicate submissions until the action settles", a
   assert.match(source, /finally \{[\s\S]*?setActionBusy\(false\)[\s\S]*?\}/);
 });
 
+test("materials panel no longer exposes URL registration controls", async () => {
+  const source = await load(files.materials);
+  assert.doesNotMatch(source, /material-url-form/);
+  assert.doesNotMatch(source, /onRegisterUrl/);
+  assert.doesNotMatch(source, /materialUrlSubmit/);
+});
+
 test("new interaction copy remains centralized", async () => {
   const copy = await load("../../copy.ts");
   assert.match(copy, /interactions:\s*\{/);

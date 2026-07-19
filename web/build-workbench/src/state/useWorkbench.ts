@@ -16,7 +16,6 @@ import {
 import {
   attachWorkbenchMaterialToMessage,
   deselectWorkbenchMaterial,
-  registerWorkbenchUrlMaterial,
   removeWorkbenchMaterial,
   uploadWorkbenchMaterial,
 } from "../api/materials.ts";
@@ -103,7 +102,6 @@ export interface WorkbenchState {
   sentShown: ReadonlySet<string>;
   markReviewShown: (unitId: string, contentHash: string) => Promise<void>;
   uploadMaterial: (file: File) => Promise<MaterialItem>;
-  registerUrlMaterial: (url: string) => Promise<MaterialItem>;
   attachMaterial: (materialId: string) => Promise<void>;
   deselectMaterial: (materialId: string) => Promise<void>;
   removeMaterial: (materialId: string) => Promise<void>;
@@ -300,10 +298,19 @@ export function useWorkbench(): WorkbenchState {
       const accepted = await sendWorkbenchMessage(payload);
       setActiveRootTurnId(accepted.rootTurnId);
       setConversation((current) => ({
-        ...current,
-        entries: current.entries.map((entry) =>
-          entry.id === localEntry.id
-            ? { ...localEntry, rootTurnId: accepted.rootTurnId }
+          ...current,
+          entries: current.entries.map((entry) =>
+            entry.id === localEntry.id
+            ? {
+                ...localEntry,
+                rootTurnId: accepted.rootTurnId,
+                ...(accepted.materialRefs?.length
+                  ? { materialRefs: accepted.materialRefs }
+                  : {}),
+                ...(accepted.materialWarnings?.length
+                  ? { materialWarnings: accepted.materialWarnings }
+                  : {}),
+              }
             : entry,
         ),
       }));
@@ -455,14 +462,6 @@ export function useWorkbench(): WorkbenchState {
     );
   }, [loadShell]);
 
-  const registerUrlMaterial = useCallback(async (url: string): Promise<MaterialItem> => {
-    return runAndRefresh(
-      async () => (await registerWorkbenchUrlMaterial(url)).material,
-      loadShell,
-      setOperationError,
-    );
-  }, [loadShell]);
-
   const attachMaterial = useCallback(async (materialId: string) => {
     await runAndRefresh(
       () => attachWorkbenchMaterialToMessage(materialId),
@@ -592,7 +591,6 @@ export function useWorkbench(): WorkbenchState {
     sentShown: sentShownRef.current,
     markReviewShown,
     uploadMaterial,
-    registerUrlMaterial,
     attachMaterial,
     deselectMaterial,
     removeMaterial,

@@ -203,6 +203,20 @@
   background: var(--paper-inset);
   color: var(--ink);
 }
+.message-material-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+.message-material-warnings {
+  margin-top: var(--sp-2);
+  color: var(--vermilion);
+  font-size: var(--fs-note);
+}
+.message-material-warnings p + p {
+  margin-top: var(--sp-1);
+}
 .message-assistant {
   align-self: flex-start;
   max-width: var(--message-assistant-max);

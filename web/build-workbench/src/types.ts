@@ -24,6 +24,22 @@ export interface MaterialItem {
   retentionExpiresAt?: string;
 }
 
+export interface MaterialRef {
+  id: string;
+  kind?: string;
+  title?: string;
+  url?: string;
+  fileName?: string;
+  status?: string;
+  retentionExpiresAt?: string;
+  artifactId?: string;
+}
+
+export interface MaterialWarning {
+  url: string;
+  reason: string;
+}
+
 export interface DraftRef {
   id?: string | null;
   version?: number;
@@ -494,7 +510,15 @@ export interface TaskView {
 }
 
 export type ConversationEntry =
-  | { id: string; role: "author"; text: string; rootTurnId?: string; createdAt: string }
+  | {
+      id: string;
+      role: "author";
+      text: string;
+      materialRefs?: MaterialRef[];
+      materialWarnings?: MaterialWarning[];
+      rootTurnId?: string;
+      createdAt: string;
+    }
   | { id: string; role: "assistant"; texts: string[]; authorOptions: AuthorOption[];
       workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; attentionRef?: AttentionRef;
       rootTurnId?: string; createdAt: string }

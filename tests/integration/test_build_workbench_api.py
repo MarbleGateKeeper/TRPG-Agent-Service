@@ -1100,6 +1100,171 @@ def test_register_url_material_rejects_invalid_url(tmp_path):
     assert response.json()["detail"] == "invalid_url"
 
 
+def test_message_inline_urls_are_registered_and_projected_as_author_refs(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": (
+                "Read https://example.test/snow-frontier, then compare "
+                "https://example.test/other."
+            )
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        materials = deepcopy(record.workspace["buildWorkbench"]["materials"])
+        resident_selected = deepcopy(
+            record.workspace["buildWorkbench"].get("selectedMaterialIds", [])
+        )
+        accepted_payload = deepcopy(
+            next(
+                event.payload
+                for event in list_stage_session_events(session, "stg_workbench_api")
+                if event.kind == "workbench-task-accepted"
+            )
+        )
+
+    assert len(materials) == 2
+    assert resident_selected == []
+    assert accepted_payload["selectedMaterialIds"] == [
+        material["id"] for material in materials
+    ]
+    assert [ref["url"] for ref in accepted_payload["materialRefs"]] == [
+        "https://example.test/snow-frontier",
+        "https://example.test/other",
+    ]
+
+    conversation = client.get("/build-workbench/api/conversation")
+    assert conversation.status_code == 200, conversation.text
+    author = conversation.json()["entries"][0]
+    assert [ref["url"] for ref in author["materialRefs"]] == [
+        "https://example.test/snow-frontier",
+        "https://example.test/other",
+    ]
+
+
+def test_register_url_material_reuses_existing_url_record(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    first = client.post(
+        "/build-workbench/api/materials/register-url",
+        json={"url": "https://example.test/reused"},
+    )
+    second = client.post(
+        "/build-workbench/api/materials/register-url",
+        json={"url": "https://example.test/reused", "title": "ignored duplicate"},
+    )
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert second.json()["material"]["id"] == first.json()["material"]["id"]
+    listed = client.get("/build-workbench/api/materials")
+    assert len(listed.json()["materials"]) == 1
+
+
+def test_repeated_inline_url_reuses_material_across_messages(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    text = "Please read https://example.test/repeated."
+
+    first = client.post("/build-workbench/api/messages", json={"text": text})
+    assert first.status_code == 202, first.text
+    wait_for_turn(client, first.json()["rootTurnId"])
+    second = client.post("/build-workbench/api/messages", json={"text": text})
+    assert second.status_code == 202, second.text
+
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        materials = deepcopy(record.workspace["buildWorkbench"]["materials"])
+        accepted = [
+            deepcopy(event.payload)
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "workbench-task-accepted"
+        ]
+
+    assert len(materials) == 1
+    assert accepted[-2]["materialRefs"][0]["id"] == materials[0]["id"]
+    assert accepted[-1]["materialRefs"][0]["id"] == materials[0]["id"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Keep ftp://example.test/plain as text.",
+        "Keep https:///missing-host and https:// as text.",
+    ],
+)
+def test_message_non_http_or_malformed_urls_remain_plain_text(tmp_path, text):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.post("/build-workbench/api/messages", json={"text": text})
+
+    assert response.status_code == 202, response.text
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        materials = deepcopy(record.workspace["buildWorkbench"]["materials"])
+        accepted_payload = deepcopy(
+            next(
+                event.payload
+                for event in list_stage_session_events(session, "stg_workbench_api")
+                if event.kind == "workbench-task-accepted"
+            )
+        )
+    assert materials == []
+    assert accepted_payload["text"] == text
+    assert accepted_payload["selectedMaterialIds"] == []
+    assert accepted_payload.get("materialRefs", []) == []
+
+
+def test_message_url_registration_failure_still_accepts_and_returns_warning(
+    tmp_path, monkeypatch
+):
+    client = owner_cookie_client(tmp_path)
+
+    def fail_registration(*args, **kwargs):
+        raise RuntimeError("registry unavailable")
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.StageMaterialTools.register_material_ref",
+        fail_registration,
+    )
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Read https://example.test/unavailable."},
+    )
+
+    assert response.status_code == 202, response.text
+    with session_scope(client.app.state.engine) as session:
+        accepted_payload = deepcopy(
+            next(
+                event.payload
+                for event in list_stage_session_events(session, "stg_workbench_api")
+                if event.kind == "workbench-task-accepted"
+            )
+        )
+    assert accepted_payload["selectedMaterialIds"] == []
+    assert accepted_payload["materialRefs"] == []
+    assert accepted_payload["materialWarnings"] == [
+        {
+            "url": "https://example.test/unavailable",
+            "reason": "registry unavailable",
+        }
+    ]
+
+    conversation = client.get("/build-workbench/api/conversation")
+    assert conversation.status_code == 200, conversation.text
+    assert conversation.json()["entries"][0]["materialWarnings"] == [
+        {
+            "url": "https://example.test/unavailable",
+            "reason": "registry unavailable",
+        }
+    ]
+
+
 def test_record_review_shown_transitions_unshown_to_pending(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
     units = client.get("/build-workbench/api/review-units").json()["reviewUnits"]

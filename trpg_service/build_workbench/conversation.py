@@ -47,6 +47,12 @@ def project_conversation(events) -> list[dict]:
                 "rootTurnId": active_root_turn_id,
                 "createdAt": _iso(event.created_at),
             }
+            material_refs = _dict_list(payload.get("materialRefs"))
+            material_warnings = _dict_list(payload.get("materialWarnings"))
+            if material_refs:
+                author_entry["materialRefs"] = material_refs
+            if material_warnings:
+                author_entry["materialWarnings"] = material_warnings
             if isinstance(payload.get("answeredAttention"), dict):
                 author_entry["answeredAttention"] = dict(
                     payload["answeredAttention"]

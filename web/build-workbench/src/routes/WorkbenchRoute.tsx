@@ -183,11 +183,6 @@ function WorkbenchRoute() {
             setMaterialsDirty(true);
             return material;
           }}
-          onRegisterUrlMaterial={async (url) => {
-            const material = await workbench.registerUrlMaterial(url);
-            setMaterialsDirty(true);
-            return material;
-          }}
           onAttachMaterial={workbench.attachMaterial}
           onDeselectMaterial={workbench.deselectMaterial}
           onRemoveMaterial={workbench.removeMaterial}

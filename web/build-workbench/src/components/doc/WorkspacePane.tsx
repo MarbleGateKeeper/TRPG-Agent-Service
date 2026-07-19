@@ -52,7 +52,6 @@ export interface WorkspacePaneProps {
   onDocumentSearch: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
   onSourceAnchor: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
-  onRegisterUrlMaterial: (url: string) => Promise<MaterialItem>;
   onAttachMaterial: (materialId: string) => Promise<void> | void;
   onDeselectMaterial: (materialId: string) => Promise<void> | void;
   onRemoveMaterial: (materialId: string) => Promise<void> | void;
@@ -96,7 +95,6 @@ export default function WorkspacePane({
   onDocumentSearch,
   onSourceAnchor,
   onUploadMaterial,
-  onRegisterUrlMaterial,
   onAttachMaterial,
   onDeselectMaterial,
   onRemoveMaterial,
@@ -197,7 +195,6 @@ export default function WorkspacePane({
           busy={busy}
           readOnly={readOnly}
           onUpload={onUploadMaterial}
-          onRegisterUrl={onRegisterUrlMaterial}
           onAttach={async (material) => {
             await onAttachMaterial(material.id);
             onContextsChange((current) => addContext(current, {

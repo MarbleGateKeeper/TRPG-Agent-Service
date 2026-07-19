@@ -1,5 +1,11 @@
 import { fetchJson, postJson } from "./client.ts";
-import type { ConversationPage, SourceAnchor, TaskView } from "../types";
+import type {
+  ConversationPage,
+  MaterialRef,
+  MaterialWarning,
+  SourceAnchor,
+  TaskView,
+} from "../types";
 
 export interface SendMessagePayload {
   text: string;
@@ -8,7 +14,12 @@ export interface SendMessagePayload {
   selectedMaterialIds?: string[];
 }
 
-export async function sendWorkbenchMessage(payload: SendMessagePayload): Promise<{ rootTurnId: string; acceptedAt: string }> {
+export async function sendWorkbenchMessage(payload: SendMessagePayload): Promise<{
+  rootTurnId: string;
+  acceptedAt: string;
+  materialRefs?: MaterialRef[];
+  materialWarnings?: MaterialWarning[];
+}> {
   return postJson("/build-workbench/api/messages", {
     text: payload.text,
     ...(payload.intent ? { intent: payload.intent } : {}),
