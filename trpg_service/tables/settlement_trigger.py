@@ -251,6 +251,7 @@ class TableSettlementService:
             narrative=narrative,
             options=(),
             expires_at=None,
+            card_growth_proposals=_stored_growth_proposals(pending),
         )
 
     def expire_pending(self, now: datetime) -> None:

@@ -145,6 +145,17 @@ def test_settlement_preview_exposes_structured_card_growth_proposals(tmp_path):
         "resolve": 7
     }
 
+    completion = service.confirm(
+        game.host_id,
+        table.id,
+        selection=1,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert completion.card_growth_proposals[player_seat.id]["chapter"] == (
+        "The gate becomes a remembered boundary."
+    )
+
 
 def test_abort_choice_and_custom_choice_are_deterministic(tmp_path):
     game, table, _, _ = _active_game(tmp_path, ScriptedBridge([]))
