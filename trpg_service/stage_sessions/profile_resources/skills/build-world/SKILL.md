@@ -47,7 +47,7 @@ build 能产三种制品——**开工先定**（从 onboarding 顶层岔路·`r
 开工先定 `meta.contentMode`（从 onboarding：作者要"一个写好的世界" vs "一套生成世界的工具/GMless 共创"）：
 - **authored-scenario（默认·写实整本世界）**：走下面全套里程碑产线（现状）。
 - **authored-sandbox（开放世界沙盒类）**：写实世界本体+单一GM权威，但**开放据点留生成**——走里程碑产线、只是部分据点不写满：给 node 标 `siteContentMode`(fully-authored/skeleton-stub/toolkit-generated)+`designFunction`(功能定位)，stub/generated 据点 run 期据 designFunction 生成式补。**密度铁律据 dominant 轴判薄处是 under-authored(该补)还是 by-design(该走生成)**(见 `references/setting-fill.md` sparsityDiagnosis)。可配 `contentModeLayers`(机制层写满+世界层 delegated·机制壳类)。
-- **freeform（自由形态·自由正文）**：不强造结构化戏剧弧。最小根级骨架是 `meta` + `hardConstraints` + `playerSetup.briefSpoilerFree`，其中 brief 必须是非空白的玩家无剧透说明；自由正文放在**顶层** `freeformContent`（其内部形态开放）。`castingOptions` 可省略，筹备默认 self-build 自建卡；可选 `meta.endingPosture=open|negotiated` 表达开放或协商收束，不替代正文，也不要求 run/结算强制消费。
+- **freeform（自由形态·自由正文）**：不强造结构化戏剧弧。最小根级骨架只要求 `meta` + `hardConstraints` + `playerSetup.briefSpoilerFree`，其中 brief 必须是非空白的玩家无剧透说明；**如有自由正文**，写在可选的**顶层** `freeformContent`（其内部形态开放）。`castingOptions` 可省略，筹备默认 self-build 自建卡；`meta.endingPosture=open|negotiated` 也可选，用于表达开放或协商收束，不替代正文，也不要求 run/结算强制消费。
 - **toolkit-generator（生成引擎·如 Wanderhome/Briar&Bramble）**：同属 flexible root schema，根级最小结构同样只收缩到 `meta` + `hardConstraints`，并另须非空白 `playerSetup.briefSpoilerFree`；build readiness 仍要求 `meta.worldGenProtocol` 的五键全部存在（`genProcedure` 四问生成模板 + `promptDecks` 提示牌库 + `exemplars` 示范样板 + `safetyMechanics` 安全机制[常是核心玩法] + `facilitationKit` 即兴主持程序）。体验评判改由"生成协议完备性/复玩性/共创支持度"（qualityRubric 按 contentMode 分支）。若 playability 声明 runtime/random/procedural，则仍须走既有 `generationContract` 路径，不能拿 `worldGenProtocol` 或随机留痕代替。**详细产线见 `references/worldgen-protocol.md`**。
 - **hybrid**：按部位分流（写实段走里程碑、生成段产协议）；根级结构与现行 authored 模式一样，仍保留 `meta`、`hardConstraints`、`arc`、`defaultTimeline`、`endingConditions` 五件套，另产 `worldGenProtocol`，本期不收缩。
 - 同时定 `authorityDistribution`（single-GM/GMless）与 `worldAuthorship`。**跨段铁律**：build 产什么模式，prepare 必能"选/承接"、run 必能"执行/主持"（见各自 SKILL 分流）。
@@ -56,7 +56,7 @@ build 能产三种制品——**开工先定**（从 onboarding 顶层岔路·`r
 
 ### 流程级分流（步骤与自检的适用范围）
 - **结构化模式（缺省/authored-scenario/authored-sandbox/hybrid）**：继续执行下方步骤 1→6、五个里程碑、完整玩家面封装、出版级审稿与「结构化模式原清单」；原五件套、三线索、真模拟、海与其他既有守护逐字不变。
-- **freeform**：步骤 −1/0 只做模式确认、真实 `hardConstraints`/作者输入提取与正典保护；**步骤 1→5 及其 arc/defaultTimeline/endingConditions/nodeGraph/designPressures/features/sea/三线索/完整玩家菜单/难度档/数值体系/五里程碑全部 N/A，不执行也不以空壳占位**。直接做最小创作：据作者已确认的意图填写 schema 要求的 `meta`、`hardConstraints`、非空白 `playerSetup.briefSpoilerFree`，正文写顶层 `freeformContent`，需要时可选 `meta.endingPosture`；随后记录既有 playability 契约（audience promise/global boundaries/七个能力位/author confirmation）与语义门报告，声明 runtime/random/procedural 时仍补既有 `generationContract`，再实跑 validate，最后走既有 scenario seal/打包路径。
+- **freeform**：步骤 −1/0 只做模式确认、真实 `hardConstraints`/作者输入提取与正典保护；**步骤 1→5 及其 arc/defaultTimeline/endingConditions/nodeGraph/designPressures/features/sea/三线索/完整玩家菜单/难度档/数值体系/五里程碑全部 N/A，不执行也不以空壳占位**。直接做最小创作：必需项只填写 schema 要求的 `meta`、`hardConstraints`、非空白 `playerSetup.briefSpoilerFree`；如有自由正文，才写可选的顶层 `freeformContent`（内部开放），`meta.endingPosture` 也仅按需可选。随后记录既有 playability 契约（audience promise/global boundaries/七个能力位/author confirmation）与语义门报告，声明 runtime/random/procedural 时仍补既有 `generationContract`，再实跑 validate，最后走既有 scenario seal/打包路径。
 - **toolkit-generator**：步骤 −1/0 同样只处理已给输入；**结构化步骤 1→5 与对应字段/自检全部 N/A，不执行也不补空壳**。直接完成 flexible root、非空白 brief 与 `meta.worldGenProtocol` 五键的可执行内容，记录既有 playability 契约与语义门；声明 runtime/random/procedural 时必须使用既有 `generationContract`，之后 validate 并按 scenario 现行路径 seal。`worldGenProtocol` 不替代生成契约，toolkit 也不变成新产品类型。
 - **优先级铁律**：本流程分流决定下方步骤、出厂门、交接与硬规矩是否适用；不得借「质量更高」「minimal 也要做」或结构化旧清单把 flexible 模式重新扩张。N/A 表示不生成该结构，不表示生成空对象/空数组来打勾。
 
@@ -99,7 +99,7 @@ build 能产三种制品——**开工先定**（从 onboarding 顶层岔路·`r
    **结构化模式整体闸（原样保留）**：逐项查矛盾/漏洞、**铁轨陷阱**、**体验与 intendedExperience 相称**、**诚实的难五问(防恶意设计·总纲原理22)**(每处难/痛/死/惩罚性随机过五问：服务锚轴？玩家知情选档？**能动性没被连坐/不灭/滚雪球/无信息淹没**？代价有意义？频率相称？——**判形态、不判数值/内容黑名单**·疑似→改或回问作者意图·高致死硬核本+玩家选极端档合法不误杀)、**收束站得住**、**实备量 vs 预算够不够**、**可玩体量闸门**(GM 不靠现编关键内容就能跑吗？**整本所有段(非仅当前段)都细化到『填设定』的可玩深度、对标真实本密度**了吗？`scope.staging` 还有 `staged` 段＝**没生成完、不许交付**；承重骨须具体、设定按需真产、世界级设定已晋升、延后只剩 run 期血肉(`crystallizeCharter`)，否则打回继续生成)、**多样性闸门**(撞套路/自我重复)、**主题共鸣**(`theme-filter`：每个元素判 resonant 呼应命题/inert 与命题无关/dissonant 与命题相抵·命题的正反两面都得有可信角色在场承载·扫"有没有把命题直白说破"·见 `references/theme-filter.md`)、**公平反转双门**(若 `surprise` 在场：①出人意料 ∧ ②回看早有铺垫·≥3 个铺垫线索可独立发现·无巧合破案/无揭晓时才冒出的新信息·扫三种坏写法[铺垫了却没回收·真相天降却没铺垫·铺垫太显眼]·见 `references/surprise.md`)、**支线非阻塞**(不得是主弧 beat 唯一线索源)、**每股力量 IPOCL/intentBasis + ≥1 feature 在场(每个 typed feature 自转子结构填全)**、有无违背 `hardConstraints`。有发现回相应步骤。
    **结构化模式玩家面闸（出厂前·新）**：玩家面菜单齐全且自洽——`partySize` 对单/多人表态、每自建/原型选项有 `hardRequirements`、每选角的 `entryRefs`/`strongStartRef` 解析且 per-option 落点一致(选角不同时入口/开场确实不同)、三线索冗余(每 conclusionKey ≥3)、`difficultyPresets` 与脊/致死性/时钟自洽、自由叙事轨有 `statSchema`、支持多人则聚光灯够分。
    **结构化模式双柱闸（出厂前）**：① **防火墙**——海实体 `recruitable:false`、不 `salience:always`(validate 报矛盾)、过赋义泄漏扫描(海被偷偷写成剧情线就打回)；② **密度读数 + 海是否够丰**——承重密度别接近 100%(缺海=密不透风)、海层在且按接触面分详略；③ **象征盘点**——承重物件/奇景"义"≤2；④ **模拟闸**(若真模拟在场)——`sim-trace` 在、每拍可回指、先承诺后掷骰、哑火 ≥40%、至少一骰两分支落不同结局、隔离输入无"高潮/结局"词；⑤ **脊不变量稀**——没写成事件链。
-   **flexible 模式出厂闸**：`freeform` 只核对流程级最小骨架、正文/作者意图、brief、`hardConstraints`、既有 playability 契约与语义门；`toolkit-generator` 另核对 `worldGenProtocol` 五键可执行。两者若声明 runtime/random/procedural 再核对既有 `generationContract`；结构化整体闸、玩家面闸、双柱闸与出版模组级强制审稿全部 N/A，绝不为过闸补 arc、图、菜单、海、模拟或线索。
+   **flexible 模式出厂闸**：`freeform` 只核对流程级最小必需项（`meta`、`hardConstraints`、非空白 brief）、作者意图、既有 playability 契约与语义门；若提供了可选 `freeformContent`/`endingPosture`，再核对其内容与枚举。`toolkit-generator` 另核对 `worldGenProtocol` 五键可执行。两者若声明 runtime/random/procedural 再核对既有 `generationContract`；结构化整体闸、玩家面闸、双柱闸与出版模组级强制审稿全部 N/A，绝不为过闸补 arc、图、菜单、海、模拟或线索。
    **结构化模式机械准入 gate（铁律·必跑）**：对产出 `*.scn.json` 实跑 `python "${TRPG_PLUGIN_ROOT}/engine/validate.py" run/<id>.scn.json`——schema 不过(含 scope/命脉 required、continuation if/then)、或 lint 报矛盾(如海+always)就**不交付**；lint 的警告(赋义泄漏[海被偷偷写成剧情线]/密度/哑火)**逐条真处理、不许开脱**——尤其**承重密度读数偏高(接近/超 ~80%)＝海太薄**：要么**真去补海**(非剧情世界本体·worldLogic/凡常实体/闲笔/演变·走海产线)、要么人话告诉作者"这本偏密不透风、要不要我添些喘息的烟火气"，**绝不像"这只是读数、那个粗糙的表不算数"那样把警告辩解掉**（上次实跑就是把 82% 开脱过去——本条对治）。**若挂了规则引擎包**：对每个包跑 `python "${TRPG_PLUGIN_ROOT}/engine/verify_bundle.py" <规则引擎包目录>`（真跑包自带的引擎、对照规则书例题验"编译对了没" + 结构检查），不全过就**不交付**；客观错误（例题不过）直接报。
    **flexible 模式机械准入 gate（铁律·必跑）**：同样实跑 `python "${TRPG_PLUGIN_ROOT}/engine/validate.py" run/<id>.scn.json`，schema 或 lint error 不净就**不交付**；审阅适用警告，但不得为消除结构性读数发明 N/A 字段，安全矛盾与玩家面最低保证仍必须修正。
    **结构化模式出版模组级人话审稿（铁律·新高标）**：渲染成 `run/<id>.review.md` → **派对抗子代理扮"专业人类 GM"评**"几乎无可挑剔吗、格式改改能直接开跑吗、深挖/戳边界处接得住吗"+ 作者人裁。这是"密不透风/出版级只有人能判"的兜底。→ `references/author-review-export.md`。
@@ -122,11 +122,12 @@ build 能产三种制品——**开工先定**（从 onboarding 顶层岔路·`r
 ## 硬规矩（自检）
 ### 所有模式共同清单
 - □ contentMode 分流正确、作者意图与真实 `hardConstraints` 已确认，AI 自补承重事实没有静默落定，玩家角色未被 build 命名？
-- □ playerSetup.briefSpoilerFree 非空白且玩家无剧透；既有 playability 契约、author confirmation 与语义门报告已满足？声明 runtime/random/procedural 时，既有 `generationContract` 已提供？
+- □ 既有 playability 契约、author confirmation 与语义门报告已满足？声明 runtime/random/procedural 时，既有 `generationContract` 已提供？
 - □ 实跑 validate、所有 error 清零、`pending-review` 清账后才按既有 scenario 路径打包；交付包 verify 通过且未混入 review/camp？
 
 ### flexible 模式专用清单
-- □ **freeform** 只产 `meta`、`hardConstraints`、brief 与顶层 `freeformContent`（可选 `endingPosture`），没有为了旧清单补 arc/timeline/endings/nodeGraph/力量/海/线索/完整菜单/难度/数值？
+- □ `playerSetup.briefSpoilerFree` 非空白且玩家无剧透；`castingOptions` 可省略并保持既有 default self-build？
+- □ **freeform** 的最小必需项只有 `meta`、`hardConstraints` 与 brief；如有自由正文才写可选顶层 `freeformContent`（内部开放），`endingPosture` 也可选；没有为了正文或旧清单强补任何字段？
 - □ **toolkit-generator** 的 flexible root、brief 与 `worldGenProtocol` 五键齐且可执行；触发时走既有 `generationContract`，没有另造 `generator-package`？
 - □ 步骤 1→5、五里程碑、结构化出厂闸/审稿与下方结构化原清单均按 N/A 跳过，而不是用空对象或空数组占位？
 
