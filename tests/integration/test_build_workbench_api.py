@@ -4589,7 +4589,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "workbenchCopy.doc.applyPatch" in seal_source
     assert "workbenchCopy.doc.rejectPatch" in seal_source
     assert "workbenchCopy.doc.remapPatch" in seal_source
-    assert "onUpload" in material_source
+    assert "onUpload" not in material_source
     assert "onRegisterUrl" not in material_source
     assert "onAttach" in material_source
     assert "onDeselect" in material_source
