@@ -1,7 +1,9 @@
 import json
 
 import pytest
+from jsonschema import Draft202012Validator
 
+from trpg_service.engine import validate as engine_validate
 from trpg_service.engine.validate import lint_scenario
 from trpg_service.engine_bridge.validate import ValidationBridge
 
@@ -89,6 +91,33 @@ def test_structured_and_omitted_modes_keep_existing_five_root_requirements(
     assert "'arc' is a required property" in result.stdout
     assert "'defaultTimeline' is a required property" in result.stdout
     assert "'endingConditions' is a required property" in result.stdout
+
+
+@pytest.mark.parametrize("content_mode", STRUCTURED_MODES)
+def test_structured_schema_alone_requires_nonempty_casting_options(content_mode):
+    scenario = _minimal_flexible_scenario()
+    scenario["meta"] = _meta(content_mode)
+    scenario["arc"] = {"throughline": "Follow the authored throughline."}
+    scenario["defaultTimeline"] = []
+    scenario["endingConditions"] = []
+    scenario["playerSetup"]["castingOptions"] = []
+    scenario.pop("freeformContent")
+    schema = json.loads(
+        (engine_validate.SCHEMAS_DIR / "scenario.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    validator = Draft202012Validator(
+        schema,
+        registry=engine_validate._load_registry(),
+    )
+
+    errors = sorted(validator.iter_errors(scenario), key=lambda error: list(error.path))
+
+    assert [
+        (list(error.path), error.validator)
+        for error in errors
+    ] == [(["playerSetup", "castingOptions"], "minItems")]
 
 
 @pytest.mark.parametrize(
