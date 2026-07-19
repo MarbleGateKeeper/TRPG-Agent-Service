@@ -1,5 +1,5 @@
-import { Archive, File as FileIcon, Image, Link, Trash2, Upload, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Archive, File as FileIcon, Image, Link, Trash2, X } from "lucide-react";
+import { useState } from "react";
 import { statusLabel, workbenchCopy } from "../../copy.ts";
 import type { MaterialItem } from "../../types";
 import { useConfirmation } from "../foundation/ConfirmationProvider.tsx";
@@ -9,7 +9,6 @@ export interface MaterialsTabProps {
   materials: MaterialItem[];
   readOnly?: boolean;
   busy?: boolean;
-  onUpload: (file: File) => Promise<MaterialItem>;
   onAttach: (material: MaterialItem) => Promise<void> | void;
   onDeselect: (materialId: string) => Promise<void> | void;
   onRemove: (materialId: string) => Promise<void> | void;
@@ -19,37 +18,15 @@ export default function MaterialsTab({
   materials,
   readOnly = false,
   busy = false,
-  onUpload,
   onAttach,
   onDeselect,
   onRemove,
 }: MaterialsTabProps) {
   const { confirmAction } = useConfirmation();
   const { showToast } = useToast();
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const [message, setMessage] = useState(workbenchCopy.doc.materialsNoFile);
   const [actionError, setActionError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const disabled = readOnly || busy || actionBusy;
-
-  async function handleFiles(files: FileList | null) {
-    const selectedFiles = Array.from(files ?? []);
-    if (selectedFiles.length === 0 || disabled) {
-      return;
-    }
-    for (const file of selectedFiles) {
-      setMessage(workbenchCopy.doc.materialUploadProgress(file.name));
-      try {
-        await onUpload(file);
-        setMessage(workbenchCopy.doc.materialUploadDone(file.name));
-      } catch (error) {
-        setMessage(materialUploadFailureMessage(file.name, error));
-      }
-    }
-    if (inputRef.current) {
-      inputRef.current.value = "";
-    }
-  }
 
   async function removeMaterial(material: MaterialItem) {
     if (actionBusy) {
@@ -76,34 +53,6 @@ export default function MaterialsTab({
 
   return (
     <section className="materials-tab" aria-label={workbenchCopy.doc.materialsTitle}>
-      <button
-        type="button"
-        className="material-dropzone"
-        disabled={disabled}
-        onClick={() => inputRef.current?.click()}
-        onDragOver={(event) => {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = disabled ? "none" : "copy";
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          void handleFiles(event.dataTransfer.files);
-        }}
-      >
-        <Upload aria-hidden="true" size={20} />
-        <strong>{disabled ? workbenchCopy.doc.materialUploadDisabled : workbenchCopy.doc.materialUploadAction}</strong>
-        <span>{message}</span>
-        <small>{workbenchCopy.doc.materialUploadHint}</small>
-      </button>
-      <input
-        ref={inputRef}
-        type="file"
-        multiple
-        className="file-input"
-        disabled={disabled}
-        onChange={(event) => void handleFiles(event.target.files)}
-      />
-
       {actionError ? (
         <p className="document-error" role="alert">{actionError}</p>
       ) : null}
@@ -128,17 +77,6 @@ export default function MaterialsTab({
       </aside>
     </section>
   );
-}
-
-function materialUploadFailureMessage(fileName: string, error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error ?? "");
-  if (text.includes("413") || text.includes("upload_too_large")) {
-    return workbenchCopy.doc.materialUploadTooLarge(fileName);
-  }
-  if (text.includes("unsupported_media_type")) {
-    return workbenchCopy.doc.materialUploadUnsupported(fileName);
-  }
-  return workbenchCopy.doc.materialUploadFailed(fileName);
 }
 
 function MaterialRow({

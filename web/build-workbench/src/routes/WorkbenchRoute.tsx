@@ -178,11 +178,6 @@ function WorkbenchRoute() {
           onDocumentNodePrefetch={workbench.prefetchNode}
           onDocumentSearch={workbench.searchDocuments}
           onSourceAnchor={addSourceAnchor}
-          onUploadMaterial={async (file) => {
-            const material = await workbench.uploadMaterial(file);
-            setMaterialsDirty(true);
-            return material;
-          }}
           onAttachMaterial={workbench.attachMaterial}
           onDeselectMaterial={workbench.deselectMaterial}
           onRemoveMaterial={workbench.removeMaterial}

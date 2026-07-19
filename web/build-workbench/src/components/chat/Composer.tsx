@@ -68,7 +68,7 @@ export default function Composer({
 
   async function handleUpload(files: FileList | null) {
     const selectedFiles = Array.from(files ?? []);
-    if (selectedFiles.length === 0 || readOnly) {
+    if (selectedFiles.length === 0 || readOnly || disabled) {
       return;
     }
     setUploading(true);
@@ -93,6 +93,14 @@ export default function Composer({
   return (
     <form
       className="composer"
+      onDragOver={(event) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = readOnly || disabled ? "none" : "copy";
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        void handleUpload(event.dataTransfer.files);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -133,6 +141,14 @@ export default function Composer({
           placeholder={disabled ? workbenchCopy.chat.composerBusyPlaceholder : workbenchCopy.chat.composerPlaceholder}
           rows={1}
           onChange={(event) => setText(event.target.value)}
+          onPaste={(event) => {
+            const files = event.clipboardData.files;
+            if (files.length === 0) {
+              return;
+            }
+            event.preventDefault();
+            void handleUpload(files);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();

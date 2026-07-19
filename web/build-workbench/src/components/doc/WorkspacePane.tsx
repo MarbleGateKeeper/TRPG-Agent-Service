@@ -6,7 +6,6 @@ import type { ReadinessReadOptions } from "../../state/readinessCache.ts";
 import type {
   DocumentNode,
   DocumentSearchPage,
-  MaterialItem,
   PatchProposal,
   ProductType,
   Readiness,
@@ -51,7 +50,6 @@ export interface WorkspacePaneProps {
   onDocumentNodePrefetch: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | void;
   onDocumentSearch: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
   onSourceAnchor: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;
-  onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onAttachMaterial: (materialId: string) => Promise<void> | void;
   onDeselectMaterial: (materialId: string) => Promise<void> | void;
   onRemoveMaterial: (materialId: string) => Promise<void> | void;
@@ -94,7 +92,6 @@ export default function WorkspacePane({
   onDocumentNodePrefetch,
   onDocumentSearch,
   onSourceAnchor,
-  onUploadMaterial,
   onAttachMaterial,
   onDeselectMaterial,
   onRemoveMaterial,
@@ -194,15 +191,7 @@ export default function WorkspacePane({
           materials={preview.materials}
           busy={busy}
           readOnly={readOnly}
-          onUpload={onUploadMaterial}
-          onAttach={async (material) => {
-            await onAttachMaterial(material.id);
-            onContextsChange((current) => addContext(current, {
-              kind: "material",
-              id: material.id,
-              title: material.title,
-            }));
-          }}
+          onAttach={(material) => onAttachMaterial(material.id)}
           onDeselect={onDeselectMaterial}
           onRemove={onRemoveMaterial}
         />

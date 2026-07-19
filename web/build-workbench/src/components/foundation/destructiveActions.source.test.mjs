@@ -83,6 +83,13 @@ test("materials panel no longer exposes URL registration controls", async () => 
   assert.doesNotMatch(source, /materialUrlSubmit/);
 });
 
+test("materials panel no longer owns upload controls", async () => {
+  const source = await load(files.materials);
+  assert.doesNotMatch(source, /onUpload/);
+  assert.doesNotMatch(source, /material-dropzone/);
+  assert.doesNotMatch(source, /<Upload/);
+});
+
 test("new interaction copy remains centralized", async () => {
   const copy = await load("../../copy.ts");
   assert.match(copy, /interactions:\s*\{/);
