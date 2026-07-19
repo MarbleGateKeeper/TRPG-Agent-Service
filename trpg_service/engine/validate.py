@@ -152,6 +152,8 @@ def lint_scenario(instance: dict) -> tuple[list[str], list[str]]:
     返回 (errors, warnings)：errors 致命、warnings 仅提示(读数/疑点)。"""
     errs: list[str] = []
     warns: list[str] = []
+    content_mode = (instance.get("meta") or {}).get("contentMode")
+    flexible_mode = content_mode in ("freeform", "toolkit-generator")
 
     lc = instance.get("localCanon") or {}
     sea = instance.get("sea") or {}
@@ -199,9 +201,10 @@ def lint_scenario(instance: dict) -> tuple[list[str], list[str]]:
             f"(游览/可住性轴重→海应占大头、调查/命题轴重→适中)——"
             f"对照本剧本 experienceProfile.anchor/axes 判断，别按单一阈值。")
     warns += _density_diagnosis(instance)  # P1·sparsityDiagnosis 逐据点诊断
-    _ce, _cw = _competitive_gate(instance)  # P2·PVP 契约闸(默认 PvE 不触发)
-    errs += _ce
-    warns += _cw
+    if not flexible_mode:
+        _ce, _cw = _competitive_gate(instance)  # P2·PVP 契约闸(默认 PvE 不触发)
+        errs += _ce
+        warns += _cw
 
     # 4) 连锁哑火比例（提示）
     rs = [r for tick in (instance.get("defaultTimeline") or []) for r in (tick.get("rippleStatus") or [])]
@@ -222,7 +225,7 @@ def lint_scenario(instance: dict) -> tuple[list[str], list[str]]:
                 clue_by_key.setdefault(ck, 0)
                 clue_by_key[ck] += 1
     for ck, cnt in clue_by_key.items():
-        if cnt < 3:
+        if cnt < 3 and not flexible_mode:
             errs.append(f"[三线索] 结论 {ck!r} 只有 {cnt} 条线索指向(<3)——单点卡死风险(三线索律)。")
 
     # 6) 玩家面菜单齐全(Requirement A:否则 prepare 没数据、剧本不考虑人数与建卡)
@@ -230,30 +233,40 @@ def lint_scenario(instance: dict) -> tuple[list[str], list[str]]:
     casting_ids: set = set()
     ap_ids = {a.get("id") for a in (instance.get("accessPoints") or [])}
     ss_ids = {s.get("id") for s in (instance.get("strongStart") or [])}
+    if flexible_mode:
+        brief = (ps or {}).get("briefSpoilerFree")
+        if not isinstance(brief, str) or not brief.strip():
+            errs.append(
+                f"[玩家面] contentMode={content_mode} 要求 "
+                "playerSetup.briefSpoilerFree 非空白。"
+            )
     if ps is None:
-        warns.append("[玩家面] 无 playerSetup——prepare 将无菜单可选(若非纯片段/测试件，补全人数/选角/建卡标准)。")
+        if not flexible_mode:
+            warns.append("[玩家面] 无 playerSetup——prepare 将无菜单可选(若非纯片段/测试件，补全人数/选角/建卡标准)。")
     else:
         pszn = ps.get("partySize") or {}
-        if not (pszn.get("supportsSolo") or pszn.get("supportsMulti")):
+        if not flexible_mode and not (pszn.get("supportsSolo") or pszn.get("supportsMulti")):
             errs.append("[玩家面] playerSetup.partySize 未对单人/多人表态(supportsSolo/supportsMulti 至少一为真)。")
         opts = ps.get("castingOptions") or []
-        if not opts:
+        if not flexible_mode and not opts:
             errs.append("[玩家面] playerSetup.castingOptions 为空——至少给一个选角选项。")
         for o in opts:
             casting_ids.add(o.get("id"))
-            if o.get("kind") in ("self-build", "archetype"):
+            if not flexible_mode and o.get("kind") in ("self-build", "archetype"):
                 hr = ((o.get("characterCreation") or {}).get("hardRequirements")) or []
                 if not hr:
                     errs.append(f"[玩家面] 自建/原型选项 {o.get('id')!r} 缺硬性要求(hardRequirements)——自建必须有硬性约束(Requirement A)。")
             # per-option 引用解析(Requirement B)
             for er in (o.get("entryRefs") or []):
                 if er not in ap_ids:
-                    errs.append(f"[玩家面·引用] 选角 {o.get('id')!r} 的 entryRef {er!r} 不在 accessPoints。")
+                    message = f"[玩家面·引用] 选角 {o.get('id')!r} 的 entryRef {er!r} 不在 accessPoints。"
+                    (warns if flexible_mode else errs).append(message)
             sr = o.get("strongStartRef")
             if sr and sr not in ss_ids:
-                errs.append(f"[玩家面·引用] 选角 {o.get('id')!r} 的 strongStartRef {sr!r} 不在 strongStart。")
+                message = f"[玩家面·引用] 选角 {o.get('id')!r} 的 strongStartRef {sr!r} 不在 strongStart。"
+                (warns if flexible_mode else errs).append(message)
         # 多人支持⇒选角/聚光灯够分(提示)
-        if (ps.get("partySize") or {}).get("supportsMulti"):
+        if not flexible_mode and (ps.get("partySize") or {}).get("supportsMulti"):
             spotlit = {s.get("spotlightFor") for s in (instance.get("sideThreads") or []) if s.get("spotlightFor")}
             mx = (ps.get("partySize") or {}).get("max")
             if mx and mx > 1 and len(opts) < 2 and not spotlit:
@@ -263,11 +276,13 @@ def lint_scenario(instance: dict) -> tuple[list[str], list[str]]:
     for a in (instance.get("accessPoints") or []):
         for cid in (a.get("appliesToCasting") or []):
             if cid not in casting_ids:
-                errs.append(f"[玩家面·引用] accessPoint {a.get('id')!r} 的 appliesToCasting {cid!r} 不在 castingOptions。")
+                message = f"[玩家面·引用] accessPoint {a.get('id')!r} 的 appliesToCasting {cid!r} 不在 castingOptions。"
+                (warns if flexible_mode else errs).append(message)
     for s in (instance.get("strongStart") or []):
         for cid in (s.get("appliesToCasting") or []):
             if cid not in casting_ids:
-                errs.append(f"[玩家面·引用] strongStart {s.get('id')!r} 的 appliesToCasting {cid!r} 不在 castingOptions。")
+                message = f"[玩家面·引用] strongStart {s.get('id')!r} 的 appliesToCasting {cid!r} 不在 castingOptions。"
+                (warns if flexible_mode else errs).append(message)
 
     # 8) 两轨数值自洽:没挂规则集应有 statSchema(提示)
     if not (instance.get("meta") or {}).get("rulePackages") and not instance.get("statSchema"):

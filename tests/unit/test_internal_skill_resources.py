@@ -21,7 +21,7 @@ def _text_sha256(path: Path) -> str:
 def test_vendored_engine_and_schema_resources_match_source_bytes():
     expected = {
         "engine/__init__.py": "8f78399dc29fea6e80dc74c7c0e0fb9003e34a1aad4573d9e9f53ff4c840c3ca",
-        "engine/validate.py": "7bb4fd27d85c36c78d7ab130851d30b13758aa3b757fed5bae606968efd7890a",
+        "engine/validate.py": "f75b65d688b8e1cc1534acc4f6f8cfa20a03046eb23fdd4911b858d4324b5413",
         "engine/verify_bundle.py": "110a3da62dfce00d593a5659f4eb936187de9206e323b45371950dc3c3cc8846",
         "engine/bundle.py": "f1454df02c2068f35dbeabbb79b0c675a135ae1d38b1b4bf2f946ecf9b680df7",
         "engine/state_io.py": "cbc98b95c1f335a0191a270e72f20fa22411c1af009297cf8eeff6d4203306fa",
@@ -31,7 +31,7 @@ def test_vendored_engine_and_schema_resources_match_source_bytes():
         "schemas/resolution.schema.json": "579e5cd72ecbe2698d8834da1b15ce77eb581858bfda64f0f848d2b653a5a5c3",
         "schemas/rule-engine.schema.json": "2a4ea382019189819479eb95903a6565701ab65ec9b89071ae6180b1bd3f14d5",
         "schemas/run-state.schema.json": "55cee8a7aa64d9dd3e7e984b824611e45df725afa9a8890d1b118334f7d1633b",
-        "schemas/scenario.schema.json": "7a9b80ad1c4016e06cf6d77e879f77ec8db599199e1f3f37ab33472c05d15c9f",
+        "schemas/scenario.schema.json": "a95110bf14dfcd1f42b4beaf5c6551c995bd9244b5ba2113f729e991de22cac7",
         "schemas/segment-shard.schema.json": "7732791a05d3e2335442b5d18049e3865f4f0ba0f2a2b07faad73553035d04a6",
         "schemas/session.schema.json": "1781b394ae6f4da3bd43b9354663b0c28719da48b37b13cdf5e0f88efb30cec1",
         "schemas/world-model.schema.json": "f71af95cbc115f0d872423ef7149d4f8c85acba1d437b8183b9f3d42e315c334",

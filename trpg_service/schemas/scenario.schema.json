@@ -4,10 +4,53 @@
   "title": "剧本对象 / Scenario",
   "description": "构建世界(第①段)的产出，交给准备世界(总纲接口1)。用户=作者。= 戏剧/体验结构 + 背景与硬约束 + 会自转的力量 + 默认时间线 + 写实到可玩的世界 + **玩家面预设菜单**(人数/选角/建卡标准/难度/可选规则/接入点/强开场/数值体系/无剧透简报)。【不可变·带版本·自包含】：可无限次喂进准备世界，隔多久只要版本对应即可。**prepare 不再补可玩内容、只从本剧本的玩家面菜单里选**——故本剧本须自带接入点/数值schema/详细线索/强开场/玩家面菜单(prepare 重定位后由 build 写实)。",
   "type": "object",
-  "required": ["meta", "hardConstraints", "arc", "defaultTimeline", "endingConditions"],
   "additionalProperties": false,
   "if": { "properties": { "meta": { "properties": { "source": { "const": "continue" } }, "required": ["source"] } } },
   "then": { "required": ["continuation"] },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "meta": {
+            "properties": { "contentMode": { "enum": ["freeform", "toolkit-generator"] } },
+            "required": ["contentMode"]
+          }
+        },
+        "required": ["meta"]
+      },
+      "then": { "required": ["meta", "hardConstraints"] },
+      "else": {
+        "required": ["meta", "hardConstraints", "arc", "defaultTimeline", "endingConditions"],
+        "properties": {
+          "playerSetup": {
+            "properties": { "castingOptions": { "minItems": 1 } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "meta": {
+            "properties": { "contentMode": { "enum": ["freeform", "toolkit-generator"] } },
+            "required": ["contentMode"]
+          }
+        },
+        "required": ["meta"]
+      },
+      "then": {
+        "required": ["playerSetup"],
+        "properties": {
+          "playerSetup": {
+            "required": ["briefSpoilerFree"],
+            "properties": {
+              "briefSpoilerFree": { "type": "string", "pattern": "\\S" }
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "meta": {
       "type": "object",
@@ -16,7 +59,8 @@
         "scenarioId": { "type": "string" },
         "schemaVersion": { "type": "string", "const": "0.1", "description": "产出物带版本；同版本即可被下游无限次消费。" },
         "source": { "type": "string", "enum": ["import", "request", "random", "continue"], "description": "来源适配器标记：导入扩展 / 按玩家要求 / 随机生成 / continue=战役续作。**四来源是同一输入模式的不同填充级别**(见 inputCompleteness)，只在摄入适配器不同(import抽脊/request扩词/random采种/continue读camp)，之后汇入同一条管线。" },
-        "contentMode": { "type": "string", "enum": ["authored-scenario", "authored-sandbox", "toolkit-generator", "hybrid"], "default": "authored-scenario", "description": "**内容模式·顶层元决策(决定整条产线形态·三段分流)**：authored-scenario=写实整本世界(默认·现有产线)；**authored-sandbox=有大量预写世界本体+单一GM权威，但开放据点留『用我给的表/功能标签即时生成』(开放世界沙盒本·per-site 见 nodeGraph.nodes[].siteContentMode)**；toolkit-generator=不写实世界、而产『生成世界的引擎』(生成协议 `worldGenProtocol` + 提示牌库 + 示范样板·世界由桌面共建·如 Wanderhome/Briar&Bramble)；hybrid=部分写实+部分生成(按部位)。**build 按它选产线、prepare 按它选『从菜单选』vs『开局共创仪式』、run 按它选『渲染写好的世界』vs『主持生成式游玩/混合』**。源真人剧本分析(D2/D4)。" },
+        "contentMode": { "type": "string", "enum": ["authored-scenario", "authored-sandbox", "freeform", "toolkit-generator", "hybrid"], "default": "authored-scenario", "description": "**内容模式·顶层元决策(决定整条产线形态·三段分流)**：authored-scenario=写实整本世界(默认·现有产线)；**authored-sandbox=有大量预写世界本体+单一GM权威，但开放据点留『用我给的表/功能标签即时生成』(开放世界沙盒本·per-site 见 nodeGraph.nodes[].siteContentMode)**；freeform=保留最小安全与玩家面骨架、正文形态开放；toolkit-generator=不写实世界、而产『生成世界的引擎』(生成协议 `worldGenProtocol` + 提示牌库 + 示范样板·世界由桌面共建·如 Wanderhome/Briar&Bramble)；hybrid=部分写实+部分生成(按部位)。**build 按它选产线、prepare 按它选『从菜单选』vs『开局共创仪式』、run 按它选『渲染写好的世界』vs『主持生成式游玩/混合』**。源真人剧本分析(D2/D4)。" },
+        "endingPosture": { "type": "string", "enum": ["open", "negotiated"], "description": "可选·终局开放姿态语义提示；open=保持涌现开放，negotiated=由桌面协商收束。" },
         "authorityDistribution": { "type": "string", "enum": ["single-GM", "rotating-facilitator", "shared-transferable", "GMless-distributed"], "default": "single-GM", "description": "叙事权分布(**结构性 mode·非程度档**)：single-GM=一个 AI-GM 持叙事权主持(默认)；rotating-facilitator=轮转主持人；**shared-transferable=叙事权可被玩家用投票/激励点实时争夺转移(run 须支持玩家改写既定虚构)**；GMless-distributed=无 GM·玩家共担·安全工具当唯一仲裁。**GM 权威强度/临场裁量度是连续『程度』、不另立离散档**(要记就用自由描述·不做成枚举值·守原理15)。run 据此决定主持模式、prepare 据此决定承接方式。" },
         "worldAuthorship": { "type": "string", "enum": ["pre-authored", "gm-improvised", "table-generated"], "default": "pre-authored", "description": "世界由谁写：pre-authored=build 预写(默认)；gm-improvised=GM 临场；table-generated=桌面用生成工具现搓(配 toolkit-generator)。" },
         "worldGenProtocol": { "type": "object", "description": "**仅 toolkit-generator/hybrid·『生成世界的引擎』本体(P3 充实)**：NPC/地点/环境的生成模板 + 提示牌库 + 示范样板 + 即兴主持程序(facilitationKit)。world 由桌面据此共建·非 build 预写。authored 模式省略。", "properties": {
@@ -191,6 +235,7 @@
         ]
       }
     },
+    "freeformContent": {},
     "arc": {
       "type": "object",
       "description": "体验结构——按 intendedExperience 取形。冲突弧有反派与高潮；游览/日常则是好奇·惊奇·关系的曲线 + 满足的收束，**可无冲突无高潮**。",
@@ -380,7 +425,6 @@
         "statStandard": { "type": "string", "description": "这桌角色的强度基准/点数预算(人话或结构)。**自由叙事轨**在此给；**重规则轨**可空(走规则引擎包定的合法范围)。" },
         "castingOptions": {
           "type": "array",
-          "minItems": 1,
           "description": "**选角菜单**(每个具体写·零通用化负担)——预定角色(pregen)/允许自建(self-build)/原型模板(archetype)。prepare 据此让玩家选 + 建卡，**不自造重投影**。",
           "items": {
             "type": "object",

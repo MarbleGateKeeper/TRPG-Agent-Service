@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.unit.test_table_invites_cards import _game
+from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.library.content import ContentEntryService
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.db import session_scope
@@ -72,6 +73,51 @@ def _persist_scenario(game, version_id: str) -> None:
             "gmNotes": ["gm"],
         },
     )
+
+
+def _persist_scenario_payload(game, version_id: str, payload: dict) -> None:
+    ContentEntryService(ContentEntryStore(game.tables.engine)).persist_document(
+        version_id,
+        "scenario",
+        payload,
+        audience_by_key={key: ["gm"] for key in payload},
+    )
+
+
+def _minimal_first_run_scenario(content_mode: str) -> dict:
+    return {
+        "meta": {
+            "scenarioId": f"first-run-{content_mode}",
+            "schemaVersion": "0.1",
+            "source": "request",
+            "contentMode": content_mode,
+            "intendedExperience": "open-ended exploration",
+            "experienceProfile": {
+                "anchor": "Discover what matters through play.",
+                "axes": [{"axis": "exploration", "role": "dominant"}],
+            },
+            "scope": {
+                "targetScale": "one-shot",
+                "primaryCurrency": "nodes",
+                "contentBudget": {},
+            },
+        },
+        "hardConstraints": ["Respect the table's declared boundaries."],
+        "playerSetup": {
+            "briefSpoilerFree": "Build the world together at the table.",
+        },
+        "freeformContent": {"prompt": "Ask what lies beyond the next hill."},
+    }
+
+
+class CountingRealValidationBridge:
+    def __init__(self):
+        self.calls = 0
+        self.bridge = ValidationBridge()
+
+    def validate(self, path: Path, schema=None):
+        self.calls += 1
+        return self.bridge.validate(path, schema)
 
 
 def _service(game, tmp_path: Path, bridge: RecordingValidationBridge):
@@ -155,6 +201,74 @@ def test_validation_failure_returns_table_to_ready_and_caches_sanitized_audit(tm
     serialized = json.dumps(audit.payload)
     assert str(tmp_path) not in serialized
     assert "GM_VALIDATION_CANARY" not in serialized
+
+
+def test_first_run_real_validation_branches_and_caches_by_scenario_version(tmp_path):
+    flexible_root = tmp_path / "flexible"
+    flexible_root.mkdir()
+    flexible_game = _game(flexible_root, min_players=1, max_players=2)
+    flexible_table = _ready_table(flexible_game)
+    _persist_scenario_payload(
+        flexible_game,
+        flexible_table.scenario_version_id,
+        _minimal_first_run_scenario("freeform"),
+    )
+    flexible_bridge = CountingRealValidationBridge()
+    flexible_service = _service(flexible_game, flexible_root, flexible_bridge)
+
+    bootstrap = flexible_service.begin_run(
+        flexible_game.host_id,
+        flexible_table.id,
+        now=NOW,
+    )
+
+    assert bootstrap.run_id
+    assert flexible_bridge.calls == 1
+    flexible_cached = flexible_service.validation_cache.get(
+        flexible_table.scenario_version_id
+    )
+    assert flexible_cached is not None and flexible_cached.passed is True
+
+    structured_root = tmp_path / "structured"
+    structured_root.mkdir()
+    structured_game = _game(structured_root, min_players=1, max_players=2)
+    structured_table = _ready_table(structured_game)
+    _persist_scenario_payload(
+        structured_game,
+        structured_table.scenario_version_id,
+        _minimal_first_run_scenario("authored-scenario"),
+    )
+    structured_bridge = CountingRealValidationBridge()
+    structured_service = _service(structured_game, structured_root, structured_bridge)
+
+    with pytest.raises(TableError, match="table_run_validation_failed"):
+        structured_service.begin_run(
+            structured_game.host_id,
+            structured_table.id,
+            now=NOW,
+        )
+
+    assert structured_bridge.calls == 1
+    assert structured_game.tables.get(structured_table.id).status == "ready"
+    structured_cached = structured_service.validation_cache.get(
+        structured_table.scenario_version_id
+    )
+    assert structured_cached is not None and structured_cached.passed is False
+
+    restarted = structured_game.tables_service.start(
+        structured_game.host_id,
+        structured_table.id,
+        now=NOW,
+    ).table
+    with pytest.raises(TableError, match="table_run_validation_failed"):
+        structured_service.begin_run(
+            structured_game.host_id,
+            restarted.id,
+            now=NOW,
+        )
+
+    assert structured_bridge.calls == 1
+    assert structured_game.tables.get(structured_table.id).status == "ready"
 
 
 class RaisingValidationBridge:
