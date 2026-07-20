@@ -337,6 +337,7 @@ def write_v2_rule_package(
     package_id: str = "test-d6",
     engine_source: str | None = None,
     controlled_paths: tuple[str, ...] = (),
+    abi_controlled_paths: tuple[str, ...] = (),
     manifest_path: str = "content/rule-package.json",
     manifest_content: dict[str, Any] | None = None,
     additional_json_members: dict[str, Any] | None = None,
@@ -375,6 +376,20 @@ def write_v2_rule_package(
         )
         content_by_id[member_id] = payload
 
+    rule_engine = {
+        "runtime": {
+            "entryMemberId": "rule.entry",
+            "manifestMemberId": "rule.manifest",
+            "docMemberId": "rule.doc",
+        },
+        "schemas": {
+            "resolveRequestMemberId": "rule.resolve-request-schema",
+            "resolveResultMemberId": "rule.resolve-result-schema",
+        },
+    }
+    if abi_controlled_paths:
+        rule_engine["controlledPaths"] = list(abi_controlled_paths)
+
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
             artifact_format_version=ARTIFACT_FORMAT_VERSION,
@@ -387,19 +402,7 @@ def write_v2_rule_package(
             primary_member_id="rule.entry",
             created_at=_CREATED_AT,
             source={"type": "test-builder"},
-            capabilities={
-                "ruleEngine": {
-                    "runtime": {
-                        "entryMemberId": "rule.entry",
-                        "manifestMemberId": "rule.manifest",
-                        "docMemberId": "rule.doc",
-                    },
-                    "schemas": {
-                        "resolveRequestMemberId": "rule.resolve-request-schema",
-                        "resolveResultMemberId": "rule.resolve-result-schema",
-                    },
-                }
-            },
+            capabilities={"ruleEngine": rule_engine},
             dependencies=[],
         ),
         members=[
