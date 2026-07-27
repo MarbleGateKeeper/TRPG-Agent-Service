@@ -70,10 +70,15 @@ from trpg_service.texts import (
 )
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
-# 动态未来时间:避免绝对时间戳过期后整个夹具会话被判定 idle-expired(410)。
+_TEST_RUNTIME_NOW = datetime.now(UTC)
+# 动态未来时间：避免绝对时间戳过期后，正常态夹具被误判为生命周期结束。
 ACTIVE_SESSION_EXPIRES_AT = (
-    (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    (_TEST_RUNTIME_NOW + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 )
+RETENTION_EXPIRES_AT = (
+    (_TEST_RUNTIME_NOW + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+)
+TOKEN_EXPIRES_AT = _TEST_RUNTIME_NOW + timedelta(days=30)
 
 
 class FakeNotificationDispatcher:
@@ -144,8 +149,8 @@ def create_stage_session(
     group_id: str = "group-100",
     owner_user_id: str = "owner-200",
     status: str = "active",
-    artifact_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
-    material_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
+    artifact_retention_expires_at: str = RETENTION_EXPIRES_AT,
+    material_retention_expires_at: str = RETENTION_EXPIRES_AT,
     sealed_artifact_ids: list[str] | None = None,
     workspace: dict | None = None,
 ) -> str:
@@ -263,8 +268,8 @@ def scenario_workspace(
                 "ownerUserId": owner_user_id,
                 "lastActivityAt": "2026-06-26T09:00:00+00:00",
                 "activeIdleExpiresAt": ACTIVE_SESSION_EXPIRES_AT,
-                "artifactRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
-                "materialRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
+                "artifactRetentionExpiresAt": RETENTION_EXPIRES_AT,
+                "materialRetentionExpiresAt": RETENTION_EXPIRES_AT,
                 "sealedArtifactIds": [],
             },
             "materials": list(materials or []),
@@ -641,7 +646,7 @@ def terminal_owner_cookie_client(
         session.flush()
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
+        expires_at=TOKEN_EXPIRES_AT,
     )
     if status == "sealed":
         authenticate_owner(client, token)
@@ -895,7 +900,7 @@ def test_auth_consume_token_rejects_lifecycle_expired_session(tmp_path):
     create_stage_session(client, workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
+        expires_at=TOKEN_EXPIRES_AT,
     )
 
     response = client.post(
@@ -1505,7 +1510,7 @@ def test_expired_active_workbench_cannot_write_even_with_valid_token(tmp_path):
     create_stage_session(client, workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
+        expires_at=TOKEN_EXPIRES_AT,
     )
 
     response = client.post(
@@ -4176,12 +4181,12 @@ def test_sealed_token_can_download_until_retention_expires(tmp_path):
     create_stage_session(
         client,
         status="sealed",
-        artifact_retention_expires_at="2026-07-26T09:00:00+00:00",
+        artifact_retention_expires_at=RETENTION_EXPIRES_AT,
         sealed_artifact_ids=[artifact_id],
     )
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 7, 26, 9, 0, tzinfo=UTC),
+        expires_at=TOKEN_EXPIRES_AT,
     )
 
     response = client.get(
@@ -4324,7 +4329,7 @@ def test_download_endpoint_maps_archived_workbench_to_gone(tmp_path):
     create_stage_session(client, status="archived", workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
+        expires_at=TOKEN_EXPIRES_AT,
     )
 
     response = client.get(

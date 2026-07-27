@@ -398,7 +398,10 @@ def test_mark_sealed_keeps_owner_token_readable_until_artifact_retention(tmp_pat
 
     service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW + timedelta(minutes=1))
 
-    consumed = BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token)
+    consumed = BuildWorkbenchTokenService(engine).consume_token(
+        entry.owner_token.token,
+        now=NOW + timedelta(minutes=2),
+    )
     assert consumed.ok is True
     record = _stage_session(engine, entry.stage_session_id)
     session_data = _workbench_session(record)
@@ -433,7 +436,10 @@ def test_finalize_model_sealed_converges_lifecycle(tmp_path):
         now=NOW + timedelta(minutes=4),
     )
 
-    consumed = BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token)
+    consumed = BuildWorkbenchTokenService(engine).consume_token(
+        entry.owner_token.token,
+        now=NOW + timedelta(minutes=5),
+    )
     record = _stage_session(engine, entry.stage_session_id)
     session_data = _workbench_session(record)
     assert record.status == "sealed"
