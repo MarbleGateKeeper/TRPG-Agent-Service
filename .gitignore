@@ -1,0 +1,14 @@
+.venv/
+.pytest*/
+.tmp/
+.env
+.env.*
+!.env.example
+*.egg-info/
+__pycache__/
+*.py[cod]
+data/
+output/
+.idea/
+.vscode/
+.DS_Store

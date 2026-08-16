@@ -29,9 +29,7 @@ class MemoryEmbeddingConfig:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    trpg_artifact_root: Path = Field(
-        default=Path(r"C:\Projects\TRPG-Service\data\artifacts")
-    )
+    trpg_artifact_root: Path = Field(default=Path("data/artifacts"))
     trpg_db_url: str = "sqlite:///data/trpg-service.db"
 
     model_provider: str = "fake"
